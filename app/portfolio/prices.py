@@ -1,0 +1,138 @@
+"""Price refresh from Yahoo Finance (read-only quotes). Records when prices were last updated."""
+from __future__ import annotations
+
+from datetime import datetime
+
+from . import db
+import json
+import math
+
+from .classify import BUILTIN, COINS, CRYPTO, yf_setup
+
+
+def yahoo_candidates(symbol: str, group: str | None) -> list[str]:
+    """Yahoo symbols to try for one holding. Coins are SYMBOL-USD on Yahoo; a bare SOL is a stock there."""
+    s = symbol.upper()
+    if s in COINS:
+        ids = list(COINS[s][1])
+        # BTC / ETH are also fund tickers: try both and keep the quote nearest your current price.
+        return ids + ([s] if BUILTIN.get(s) == CRYPTO and s in ("BTC", "ETH") else [])
+    if group == CRYPTO and "-" not in s:
+        return [s, f"{s}-USD"]  # a crypto fund, or a coin we don't know: try both
+    return [s]
+
+
+def pick_price(quotes: dict[str, float], candidates: list[str], current: float | None) -> float | None:
+    found = [(c, quotes[c]) for c in candidates if quotes.get(c)]
+    if not found:
+        return None
+    if len(found) > 1 and current and current > 0:
+        return min(found, key=lambda cq: abs(math.log(cq[1] / current)))[1]
+    return found[0][1]
+
+
+def _fetch_last_price(yf, symbol: str) -> float | None:
+    """Single-ticker fallback using the quote summary."""
+    try:
+        info = yf.Ticker(symbol).info or {}
+    except Exception:  # noqa: BLE001
+        return None
+    for k in ("regularMarketPrice", "currentPrice", "navPrice", "previousClose"):
+        v = info.get(k)
+        if v:
+            return float(v)
+    return None
+
+
+def _batch_last_close(yf, symbols: list[str]) -> dict[str, float]:
+    """Latest daily close for many tickers in one request."""
+    import pandas as pd
+    try:
+        data = yf.download(symbols, period="5d", interval="1d", progress=False, auto_adjust=False, threads=True)
+    except Exception:  # noqa: BLE001
+        return {}
+    if data is None or data.empty or "Close" not in data:
+        return {}
+    close = data["Close"]
+    if isinstance(close, pd.Series):
+        close = close.to_frame(symbols[0])
+    last = close.ffill().iloc[-1]
+    return {str(k): float(v) for k, v in last.items() if pd.notna(v) and v > 0}
+
+
+def refresh_prices(fetch=None) -> dict:
+    """Update every held ticker's price. Returns {'updated', 'total', 'failed', 'error'}."""
+    h = db.holdings_df()
+    syms = sorted(set(h["symbol"]))
+    group_of = dict(zip(h["symbol"], h["group"]))
+    current = h.groupby("symbol")["price"].median().to_dict()
+    cands = {s: yahoo_candidates(s, group_of.get(s)) for s in syms}
+    # Coins with several possible Yahoo ids (e.g. SGB) are alternatives: try them in order and stop at the
+    # first that has a price, starting with the one that worked last time. Others (BTC/ETH, unknown crypto)
+    # are compared, so all of their ids are fetched.
+    remembered = _remembered_ids()
+    alt = {s for s in syms if s.upper() in COINS and s.upper() not in ("BTC", "ETH") and len(cands[s]) > 1}
+    for s in alt:
+        if remembered.get(s) in cands[s]:
+            cands[s] = [remembered[s]] + [c for c in cands[s] if c != remembered[s]]
+    all_ids = sorted({c for s, cs in cands.items() for c in (cs[:1] if s in alt else cs)})
+    quotes: dict[str, float] = {}
+    if fetch is None:
+        yf = yf_setup()
+        if yf is None:
+            return {"updated": 0, "total": len(syms), "failed": syms,
+                    "error": "The Yahoo Finance library is missing. Download the full app zip again to get it."}
+        quotes = _batch_last_close(yf, all_ids) if all_ids else {}
+        fetch = lambda s: _fetch_last_price(yf, s)  # noqa: E731
+    prices = {}
+    for s in syms:
+        for c in cands[s]:
+            if s in alt and any(quotes.get(x) for x in cands[s]):
+                break
+            if c not in quotes:
+                p = fetch(c)
+                if p:
+                    quotes[c] = p
+        if s in alt:
+            hit = next((c for c in cands[s] if quotes.get(c)), None)
+            if hit and remembered.get(s) != hit:
+                remembered[s] = hit
+                db.set_setting("yahoo_ids", json.dumps(remembered))
+        p = pick_price(quotes, cands[s], current.get(s))
+        if p:
+            prices[s] = p
+    db.update_prices(prices)
+    if prices:
+        mark_prices_updated("Yahoo Finance")
+    failed = [s for s in syms if s not in prices]
+    err = None
+    if syms and not prices:
+        err = "Couldn't get any prices from Yahoo Finance. Check your internet connection and try again."
+    return {"updated": len(prices), "total": len(syms), "failed": failed, "error": err}
+
+
+def _remembered_ids() -> dict[str, str]:
+    """Which Yahoo id last worked for each coin that has several, e.g. {"SGB": "SGB12186-USD"}."""
+    try:
+        return dict(json.loads(db.get_setting("yahoo_ids", "") or "{}"))
+    except (ValueError, TypeError):
+        return {}
+
+
+def mark_prices_updated(source: str) -> None:
+    db.set_setting("prices_updated_at", datetime.now().isoformat(timespec="minutes"))
+    db.set_setting("prices_source", source)
+
+
+def prices_as_of(short: bool = False) -> str:
+    """'Prices as of Dec 24, 11:40 PM (Yahoo Finance)'. short=True leaves out the source (see prices_source())."""
+    ts = db.get_setting("prices_updated_at")
+    if not ts:
+        return "Prices: from your last import or manual entry"
+    t = datetime.fromisoformat(ts)
+    when = f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M} {t:%p}"  # no %-d: it fails on Windows
+    return f"Prices as of {when}" if short else f"Prices as of {when} ({prices_source()})"
+
+
+def prices_source() -> str:
+    return db.get_setting("prices_source", "unknown") or "unknown"

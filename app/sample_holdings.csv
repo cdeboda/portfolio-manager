@@ -1,0 +1,7 @@
+account,last_4,symbol,shares,price,avg_cost,group
+Brokerage,1234,VTI,40,290.00,220.00,US Stocks
+Brokerage,1234,VXUS,30,66.00,60.00,International Stocks
+Brokerage,1234,BND,20,73.00,75.00,Bonds
+Roth IRA,5678,VTI,15,290.00,250.00,US Stocks
+Roth IRA,5678,VXUS,60,66.00,58.00,International Stocks
+Savings,9012,SGOV,250,100.50,100.30,Cash Equivalents

@@ -1,0 +1,1805 @@
+"""Portfolio rebalancer: a local Streamlit app that SUGGESTS trades. It never places them.
+
+Run:  streamlit run app.py
+"""
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from portfolio import autoimport, db, sectors
+from portfolio.db import COMBINED_SCOPE
+from portfolio.classify import is_coin, suggest_groups
+from portfolio.prices import prices_as_of, prices_source, refresh_prices
+from portfolio.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
+from portfolio.rebalance import (
+    UNASSIGNED,
+    allocation_table,
+    blended_targets,
+    by_ticker,
+    cash_needed,
+    rollup_ticker_targets,
+    values_after,
+    current_by_group,
+    goal_progress,
+    plan_group_trades,
+    symbol_trades,
+)
+
+st.set_page_config(page_title="Portfolio Rebalancer", layout="wide")
+
+
+def _sticky_tabs_css() -> None:
+    """Keep the tab bar and each tab's heading visible while scrolling."""
+    st.markdown(f"""<style>
+    /* The sticky bars take the page background from the app itself (every element between them and .stApp
+       inherits it), so switching between light and dark mode updates them instantly with no hard-coded color. */
+    .stApp *:has([role="tablist"]), .stApp *:has(h2.sticky-tab-heading) {{ background-color: inherit; }}
+    /* tab bar (Dashboard, Holdings, ...) sticks just under Streamlit's top bar */
+    [data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"] {{
+        position: sticky; top: 3.75rem; z-index: 990; background-color: inherit;
+    }}
+    /* each tab's main heading sticks just under the tab bar */
+    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stElementContainer"]:has(h2.sticky-tab-heading),
+    [data-testid="stTabs"] [role="tabpanel"] .element-container:has(h2.sticky-tab-heading) {{
+        position: sticky; top: calc(3.75rem + 2.5rem); z-index: 980; background-color: inherit;
+        padding-bottom: 0.6rem; margin-bottom: 0.5rem;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.28);
+        box-shadow: 0 10px 12px -10px rgba(0, 0, 0, 0.3);  /* soft edge so scrolled content reads as underneath */
+    }}
+    h2.sticky-tab-heading {{ margin: 0; padding: 0.5rem 0 0.25rem 0; }}
+    /* A tab header with its account dropdown pinned beside the title */
+    .stApp *:has([class*="st-key-tabhdr_"]) {{ background-color: inherit; }}
+    /* the sticky box is the layout wrapper around the keyed container (the container itself fills it exactly) */
+    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stLayoutWrapper"]:has(> [class*="st-key-tabhdr_"]) {{
+        position: sticky; top: calc(3.75rem + 2.5rem); z-index: 980; background-color: inherit;
+        padding: 0.25rem 0 0.6rem 0; margin-bottom: 0.5rem;
+        border-bottom: 1px solid rgba(128, 128, 128, 0.28);
+        box-shadow: 0 10px 12px -10px rgba(0, 0, 0, 0.3);
+    }}
+    h2.pinned-tab-heading {{ margin: 0; padding: 0.5rem 0 0 0; }}
+    h2.pinned-tab-heading .tab-sub {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; }}
+    /* Tighter sidebar: less padding at the top, slimmer dividers, no gap for the hidden folder watcher */
+    [data-testid="stSidebarUserContent"] {{ padding-top: 1.5rem; }}
+    [data-testid="stSidebar"] hr {{ margin: 0.4rem 0; }}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.6rem; }}
+    [data-testid="stSidebar"] [data-testid="stElementContainer"]:has(> :empty),
+    [data-testid="stSidebar"] [data-testid="stElementContainer"]:empty {{ display: none; }}
+    [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {{ padding-top: 0.25rem; }}
+    h2.sticky-tab-heading .tab-sub {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; }}
+    /* Main tabs: folder-style tabs; the selected one is filled with the theme color and joins the page */
+    .st-key-main_tabs > div > [role="tablist"], .st-key-main_tabs [data-baseweb="tab-list"] {{
+        gap: 0.3rem; padding: 0.35rem 0 0 0; border-bottom: 2px solid rgba(128, 128, 128, 0.35);
+    }}
+    .st-key-main_tabs [role="tab"] {{
+        padding: 0.45rem 1.1rem; height: auto; margin-bottom: -2px;
+        border: 1px solid rgba(128, 128, 128, 0.3) !important; border-bottom: none !important;
+        border-radius: 0.6rem 0.6rem 0 0; box-shadow: none !important;
+        background-color: rgba(128, 128, 128, 0.08); transition: background-color 0.15s;
+    }}
+    .st-key-main_tabs [role="tab"] p {{ font-size: 1.05rem; }}
+    .st-key-main_tabs [role="tab"]:hover {{ background-color: rgba(128, 128, 128, 0.16); }}
+    .st-key-main_tabs [role="tab"][aria-selected="true"] {{
+        background-color: currentColor; border-color: currentColor !important;  /* the tab's color is the theme color */
+    }}
+    .st-key-main_tabs [role="tab"][aria-selected="true"] p {{ color: #fff; font-weight: 700; }}
+    .st-key-main_tabs [role="tab"]::after, .st-key-main_tabs [role="tab"]::before,
+    .st-key-main_tabs .react-aria-SelectionIndicator,
+    .st-key-main_tabs [data-baseweb="tab-highlight"], .st-key-main_tabs [data-baseweb="tab-border"] {{ display: none; }}
+    /* Hide Streamlit's own top-right menu (its theme picker would override Settings > Appearance) and Deploy button */
+    [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], .stAppDeployButton {{ display: none !important; }}
+    /* Cash to add: the Available cash link sits right under its entry box */
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] {{ gap: 0.25rem; }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] .cash-acct {{ font-size: 0.875rem; line-height: 1.5rem; }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stMarkdownContainer"],
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stMarkdownContainer"] p {{
+        margin: 0; padding: 0;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stElementContainer"] {{ margin: 0; }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"]:last-child [data-testid="stButton"] {{
+        display: flex; justify-content: flex-end;
+    }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] {{ min-height: 0; padding: 0; }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] p {{ font-size: 0.8rem; line-height: 1.5rem; margin: 0; }}
+    [data-testid="stSidebar"] .st-key-refresh_box {{ gap: 0.2rem; }}
+    /* Dashboard sections: bordered cards with a shaded header band, kept compact */
+    [class*="st-key-dsec_"] {{ padding: .75rem .9rem .5rem !important; gap: .6rem; }}
+    [class*="st-key-dsec_"] [data-testid="stHeading"] h3 {{
+        background: rgba(128, 128, 128, .12); border-radius: .5rem;
+        padding: .4rem .75rem !important; margin: 0 0 .5rem !important;
+    }}
+    [class*="st-key-dsec_"] [data-testid="stHeading"] {{ margin: 0 !important; }}
+    [class*="st-key-dsec_"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
+    /* "Target by" sits right above its choices */
+    [class*="st-key-dsec_"] [data-testid="stRadioGroup"] {{ min-height: 0 !important; padding-top: 0 !important; }}
+    [data-testid="stSidebar"] .sb-app-name {{
+        font-size: 1.35rem; font-weight: 700; line-height: 1.3; margin: -3rem 2.5rem 0.6rem 0;  /* up into the empty header row */
+    }}
+    .st-key-settings_links {{ display: none !important; }}
+    /* Getting started steps above the tabs */
+    .st-key-getting_started {{ border: 1px solid rgba(128, 128, 128, .3); border-radius: .7rem;
+        padding: .6rem .9rem .2rem; margin-bottom: .4rem; }}
+    .st-key-getting_started .gs-title {{ font-weight: 700; font-size: .95rem; margin-bottom: .35rem; }}
+    .st-key-getting_started .gs-steps {{ display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }}
+    .st-key-getting_started .gs-step {{ display: inline-flex; align-items: center; gap: .35rem; font-size: .85rem;
+        padding: .15rem .6rem .15rem .25rem; border-radius: 1rem; background: rgba(128, 128, 128, .12); }}
+    .st-key-getting_started .gs-step b {{ display: inline-flex; justify-content: center; align-items: center;
+        width: 1.25rem; height: 1.25rem; border-radius: 50%; font-size: .75rem; background: rgba(128, 128, 128, .25); }}
+    .st-key-getting_started .gs-done {{ opacity: .65; }}
+    .st-key-getting_started .gs-current {{ outline: 2px solid currentColor; outline-offset: -1px; font-weight: 600; }}
+    .st-key-getting_started .gs-step i {{ font-weight: 400; opacity: .8; }}
+    .st-key-getting_started .gs-arrow {{ opacity: .4; }}
+    /* Sidebar footer (disclaimer + version) sits at the bottom of the sidebar, or right after the rest if it scrolls */
+    [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; }}
+    [data-testid="stSidebarUserContent"] {{ flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }}
+    [data-testid="stSidebarUserContent"] > div {{ flex: 1 0 auto; display: flex; flex-direction: column; }}
+    [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] {{ flex: 1 0 auto; }}
+    [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_footer),
+    [data-testid="stSidebar"] .st-key-sb_footer {{ margin-top: auto; }}
+    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; gap: .2rem; }}
+    /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
+    .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
+    .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
+    /* Settings cog sits at the right end of the sticky tab bar and takes no space of its own */
+    [data-testid="stLayoutWrapper"]:has(> .st-key-settings_cog) {{
+        position: sticky; top: 3.75rem; z-index: 995; height: 0; overflow: visible;
+        margin-bottom: -1rem;  /* cancel the block gap so the cog lines up with the tab bar, scrolled or not */
+    }}
+    .st-key-settings_cog {{ display: flex; flex-direction: row; justify-content: flex-end; height: 0; }}
+    .st-key-settings_cog [data-testid="stElementContainer"] {{ width: auto !important; }}
+    .st-key-settings_cog button {{ font-size: 1.35rem; padding: 0.1rem 0.25rem; min-height: 2.4rem; }}
+    .st-key-settings_cog button span {{ font-size: 1.5rem; }}
+    </style>""", unsafe_allow_html=True)
+
+
+def tab_heading(text: str, account: str | None = None, select=None):
+    """Sticky tab heading; `account` (the tab's selected account) is shown after the title.
+
+    With `select` (a function that draws the tab's account dropdown), the dropdown is pinned in the sticky
+    header next to the title and its value is returned.
+    """
+    import html
+    import re as _re
+    sub = f' <span class="tab-sub">· {html.escape(account)}</span>' if account else ""
+    if select is None:
+        st.markdown(f'<h2 class="sticky-tab-heading">{text}{sub}</h2>', unsafe_allow_html=True)
+        return None
+    slug = _re.sub(r"[^a-z0-9]+", "_", text.lower())
+    with st.container(key=f"tabhdr_{slug}"):
+        c1, c2 = st.columns([3, 1.3], vertical_alignment="bottom")
+        c1.markdown(f'<h2 class="pinned-tab-heading">{text}{sub}</h2>', unsafe_allow_html=True)
+        with c2:
+            return select()
+
+
+_sticky_tabs_css()
+db.init_db()
+
+# ---- appearance (Settings > Appearance) ----
+FONT_SIZES = {"Small": 14, "Default": 16, "Large": 18, "Extra large": 20}
+
+
+# Theme colors: (light mode shade, dark mode shade). "Default" keeps Streamlit's own color.
+THEME_COLORS = {
+    "Default": None,
+    "Blue": ("#1f6feb", "#4c8dff"),
+    "Teal": ("#0e7c86", "#2bb3bf"),
+    "Green": ("#1a7f37", "#3fb950"),
+    "Purple": ("#7c4dcc", "#a07cf0"),
+    "Orange": ("#c2560c", "#f0883e"),
+    "Gray": ("#57606a", "#9aa4ae"),
+}
+THEMES = {"Use system default": "system", "Light": "light", "Dark": "dark"}
+
+
+def _apply_appearance() -> None:
+    """Theme and text size from the saved settings. Streamlit picks up a theme change on the next run,
+    so if the browser isn't showing the chosen theme yet, rerun once. Going back to the system default
+    needs a page reload, because the browser keeps the last forced theme until then."""
+    from streamlit import config as _st_config
+    if st.query_params.get("open") == "appearance":  # reopened after the reload below
+        del st.query_params["open"]
+        st.session_state.update(settings_open=True, settings_section="Appearance")
+    want = db.get_setting("theme", "") or "system"
+    size = FONT_SIZES.get(db.get_setting("font_size", "Default"), 16)
+    changed = False
+    if want in ("light", "dark") and _st_config.get_option("theme.base") != want:
+        _st_config.set_option("theme.base", want)
+        changed = True
+    if want == "system" and _st_config.get_option("theme.base") is not None:
+        _st_config.set_option("theme.base", None)
+    # Theme color. With "Use system default" it is set per mode (theme.light.* / theme.dark.*) so the app
+    # still follows the computer; those per-mode options override theme.base, so a forced Light or Dark
+    # theme uses the plain theme.primaryColor instead.
+    shades = THEME_COLORS.get(db.get_setting("theme_color", "Default"))
+    wanted = {"theme.primaryColor": None, "theme.light.primaryColor": None, "theme.dark.primaryColor": None}
+    if shades and want == "system":
+        wanted.update({"theme.light.primaryColor": shades[0], "theme.dark.primaryColor": shades[1]})
+    elif shades:
+        wanted["theme.primaryColor"] = shades[1] if want == "dark" else shades[0]
+    for opt, val in wanted.items():
+        if _st_config.get_option(opt) != val:
+            _st_config.set_option(opt, val)
+            changed = True
+    # Text size is done with CSS, not theme.baseFontSize: any theme option makes Streamlit use a custom
+    # theme, which would stop "Use system default" from following the computer's light/dark setting.
+    if _st_config.get_option("theme.baseFontSize") is not None:
+        _st_config.set_option("theme.baseFontSize", None)
+    if size != 16:
+        st.markdown(f"<style>html {{ font-size: {size}px !important; }}</style>", unsafe_allow_html=True)
+    if st.session_state.pop("_reload_for_theme", False):
+        st.query_params["open"] = "appearance"
+        st.iframe("<script>setTimeout(() => window.parent.location.reload(), 150);</script>", height=1)
+        st.stop()
+    shown = getattr(getattr(st.context, "theme", None), "type", None)
+    if (changed or (want != "system" and shown and shown != want)) and not st.session_state.get("_appearance_retry"):
+        st.session_state["_appearance_retry"] = True
+        st.rerun()
+    st.session_state["_appearance_retry"] = False
+
+
+_apply_appearance()
+
+MONEY = st.column_config.NumberColumn(format="dollar")
+PCT = st.column_config.NumberColumn(format="%.1f%%")
+PTS = st.column_config.NumberColumn(format="%+.1f")
+
+
+def money(x: float) -> str:
+    return f"${x:,.2f}"
+
+
+def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
+    t = table.copy()
+    t["Status"] = t["Out of band"].map({True: "⚠️ Out of band", False: "OK"})
+    t = t.rename(columns={"Group": label})
+    # Biggest holdings first; targets you don't hold yet (value 0) follow, biggest target first.
+    t = t.sort_values(["Value", "Target value"], ascending=False, na_position="last", kind="stable")
+    t = t.drop(columns=["Out of band"])
+    cols = list(t.columns)
+    if "Target value" in cols and "Value" in cols:  # Target value sits right after Value
+        cols.remove("Target value")
+        cols.insert(cols.index("Value") + 1, "Target value")
+    if "After trades %" in cols:
+        # Current and after-trades values share a cell: "12.8% → 50.0%", "-37.2 → 0.0"; Target % comes first.
+        def _n(x: float, sign: bool = False) -> str:
+            x = 0.0 if abs(x) < 0.05 else x
+            return f"{x:+.1f}" if sign and x else f"{x:.1f}"
+        t["Current → after %"] = [f"{_n(c)}% → {_n(a)}%" for c, a in zip(t["Current %"], t["After trades %"])]
+        t["Drift → after (pts)"] = [f"{_n(d, True)} → {_n(a, True)}" for d, a in zip(t["Drift (pts)"], t["After drift (pts)"])]
+        for c in ("Current %", "After trades %", "Drift (pts)", "After drift (pts)"):
+            cols.remove(c)
+        i = cols.index("Target %") + 1
+        cols[i:i] = ["Current → after %", "Drift → after (pts)"]
+    st.dataframe(
+        t[cols],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Value": MONEY,
+            "Target value": MONEY,
+            "Current %": PCT,
+            "Target %": PCT,
+            "Drift (pts)": PTS,
+            "After trades %": PCT,
+            "After drift (pts)": PTS,
+            "Current → after %": st.column_config.TextColumn(alignment="right", 
+                help="Share of the account now → once every suggested trade below is placed."),
+            "Drift → after (pts)": st.column_config.TextColumn(alignment="right", 
+                help="Points away from target now → once every suggested trade below is placed."),
+        },
+    )
+
+
+TB_LABELS = ["Groups", "Individual tickers"]
+
+
+def target_by_radio(account_id: int, current: str, where: str) -> str:
+    """Groups / Individual tickers switch for one account. The database is the source of truth,
+    so the Dashboard and Targets tab switches always agree."""
+    key = f"tb_{where}_{account_id}"
+    st.session_state[key] = TB_LABELS[1] if current == "ticker" else TB_LABELS[0]
+    st.radio(
+        "Target by", TB_LABELS, horizontal=True, key=key,
+        on_change=lambda: db.set_target_by(account_id, "ticker" if st.session_state[key] == TB_LABELS[1] else "group"),
+        help="Groups: targets are % per asset class. Individual tickers: targets are % per ticker. "
+             "Both sets of targets are kept, so you can switch back and forth.",
+    )
+    return current
+
+
+def show_current_only(current: pd.Series, label: str = "Group") -> None:
+    """Current distribution when no targets are set yet."""
+    total = float(current.sum())
+    t = pd.DataFrame({label: current.index, "Value": current.values,
+                      "Current %": (current.values / total * 100) if total else 0.0})
+    st.dataframe(t.sort_values("Value", ascending=False), hide_index=True, width="stretch",
+                 column_config={"Value": MONEY, "Current %": PCT})
+
+
+PIE_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]  # fixed order
+PIE_OTHER = "#8c8c8c"
+
+
+def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
+    """Bars: one hue, % label at each bar end. Pie: the 7 biggest sectors plus Other. Hover tooltips on both.
+
+    Text colors are left to Streamlit's chart theme so they follow light/dark switches without a rerun.
+    """
+    import altair as alt
+
+    tip = [alt.Tooltip("Sector:N"), alt.Tooltip("Value:Q", format="$,.0f"),
+           alt.Tooltip("%:Q", format=".1f", title="% of holdings")]
+    if kind == "Pie":
+        data = summ[["Sector", "Value", "%"]].copy()
+        folded = len(data) > 8
+        if folded:  # more slices than distinct colors: fold the smallest into Other
+            top, rest = data.iloc[:7], data.iloc[7:]
+            data = pd.concat([top, pd.DataFrame({"Sector": [f"Other ({len(rest)} sectors)"],
+                                                 "Value": [rest["Value"].sum()], "%": [rest["%"].sum()]})],
+                             ignore_index=True)
+        data["Legend"] = data["Sector"] + "  " + data["%"].map(lambda v: f"{v:.1f}%")
+        colors = PIE_COLORS[:7] + [PIE_OTHER] if folded else PIE_COLORS[: len(data)]
+        chart = alt.Chart(data).mark_arc(innerRadius=70, padAngle=0.012, cornerRadius=3, strokeWidth=0).encode(
+            theta=alt.Theta("Value:Q", stack=True),
+            color=alt.Color("Legend:N", sort=list(data["Legend"]), title=None,
+                            scale=alt.Scale(domain=list(data["Legend"]), range=colors),
+                            legend=alt.Legend(orient="right", labelLimit=260, symbolType="circle")),
+            order=alt.Order("Value:Q", sort="descending"),
+            tooltip=tip,
+        ).properties(height=340)
+        st.altair_chart(chart, width="stretch")
+        if len(summ) > 8:
+            st.caption("The pie shows the 7 biggest sectors; the rest are grouped as Other. The table below has every sector.")
+        return
+    data = summ.assign(Label=summ["%"].map(lambda v: f"{v:.1f}%"))
+    order = list(data["Sector"])
+    base = alt.Chart(data).encode(
+        y=alt.Y("Sector:N", sort=order, title=None, axis=alt.Axis(labelLimit=220, ticks=False, domain=False)),
+        x=alt.X("%:Q", title="% of holdings", axis=alt.Axis(grid=True, gridOpacity=0.15, domain=False, tickCount=5)),
+        tooltip=tip,
+    )
+    bars = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=16)
+    labels = base.mark_text(align="left", dx=4, opacity=0.75).encode(text="Label:N")
+    st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
+
+
+def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
+    st.caption(f"What your holdings in {scope_label} add up to by sector. Funds are split by their own sector mix; "
+               "bonds, cash equivalents, crypto and commodities are their own rows. View only: no targets or trades.")
+    h = holdings[holdings["account_id"].isin(accts["id"])]
+    if h.empty or h["value"].sum() <= 0:
+        st.info("No holdings to show yet.")
+        return
+    need_any = sorted(set(h.loc[~h["group"].isin(sectors.NON_STOCK_GROUPS) & ~h["symbol"].map(is_coin), "symbol"]))
+    missing = sectors.symbols_needing_data(h)
+    net = db.get_setting("use_internet", "1") == "1"
+    days = int(float(db.get_setting("sector_auto_days", "30") or 0))
+    ts = sectors.last_updated()
+    stale = days > 0 and (ts is None or pd.Timestamp.now() - pd.Timestamp(ts) > pd.Timedelta(days=days))
+    unknown = sectors.symbols_needing_data(h, include_empty=True)
+    # What to fetch without a click: everything when the data is stale, else tickers never looked up (new holdings).
+    todo = []
+    if net and stale and need_any and not st.session_state.get("sector_auto_done"):
+        st.session_state["sector_auto_done"] = True  # once per session, even if Yahoo can't be reached
+        todo = need_any
+    elif net and missing and not st.session_state.get(f"sector_new_{','.join(missing)}"):
+        st.session_state[f"sector_new_{','.join(missing)}"] = True
+        todo = missing
+    if todo:
+        with st.spinner(f"Getting sector data for {len(todo)} ticker(s)..."):
+            res = sectors.refresh(todo)
+        if res["error"]:
+            st.error(res["error"])
+        unknown = sectors.symbols_needing_data(h, include_empty=True)
+    ts = sectors.last_updated()
+    if ts:
+        t = pd.Timestamp(ts)
+        st.caption(f"Sector data as of {t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M} {t:%p} (Yahoo Finance). "
+                   "New tickers are looked up automatically; **Refresh sector data** is in [⚙️ Settings > Market data](?go=settings-market-data--sector).")
+    else:
+        st.caption("No sector data saved yet. Use **Refresh sector data** in [⚙️ Settings > Market data](?go=settings-market-data--sector).")
+    if unknown:
+        st.info(f"{len(unknown)} ticker(s) count as Unknown: " + ", ".join(unknown[:12])
+                + (" ..." if len(unknown) > 12 else "") + ". **Refresh sector data** in [⚙️ Settings > Market data](?go=settings-market-data--sector) looks them up "
+                "again. A few, like some newer or specialty funds, may have no sector data on Yahoo at all.")
+    expo = sectors.exposure(h, sectors.load_weights())
+    summ = sectors.summary(expo)
+    if "sector_chart_kind" not in st.session_state:
+        st.session_state["sector_chart_kind"] = db.get_setting("sector_chart_kind", "Bars")
+    kind = st.segmented_control(
+        "Chart", ["Bars", "Pie"], key="sector_chart_kind",
+        on_change=lambda: db.set_setting("sector_chart_kind", st.session_state["sector_chart_kind"] or "Bars"),
+    ) or "Bars"
+    sector_chart(summ, kind)
+    st.dataframe(summ, hide_index=True, width="stretch", column_config={"Value": MONEY, "%": PCT})
+    with st.expander("Full breakdown by ticker"):
+        total = expo["Value"].sum()
+        full = expo.assign(**{"% of holdings": expo["Value"] / total * 100})
+        full = full.sort_values(["Sector", "Value"], ascending=[True, False])
+        st.dataframe(full, hide_index=True, width="stretch",
+                     column_config={"Value": MONEY, "% of holdings": PCT})
+
+
+def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None, **kwargs):
+    """A data_editor that saves itself after each change (no Save button).
+
+    `check(edited)` returns a reason the table can't be saved yet (e.g. a new row with no name), or None.
+    `save(edited)` writes it and returns a short message. After saving the editor starts fresh from the database.
+    With `confirm_deletes`, removing rows waits for a confirm click (used for accounts, which take holdings with them).
+    """
+    ver_key = f"{key_base}__ver"
+    key = f"{key_base}__{st.session_state.get(ver_key, 0)}"
+    edited = st.data_editor(data, key=key, **kwargs)
+    state = st.session_state.get(key) or {}
+    if not (state.get("edited_rows") or state.get("added_rows") or state.get("deleted_rows")):
+        return edited
+
+    def _reset() -> None:
+        st.session_state[ver_key] = st.session_state.get(ver_key, 0) + 1
+
+    problem = check(edited) if check else None
+    if problem:
+        st.warning(f"Not saved yet: {problem}", icon="⏳")
+        st.button("Undo changes", key=f"{key}__undo", on_click=_reset)
+        return edited
+    if confirm_deletes and state.get("deleted_rows"):
+        st.warning(confirm_deletes.format(n=len(state["deleted_rows"])), icon="⚠️")
+        c1, c2, _ = st.columns([1, 1, 4])
+        if c1.button("Yes, delete", key=f"{key}__yes", type="primary"):
+            st.session_state["saved_toast"] = save(edited)
+            _reset()
+            st.rerun()
+        c2.button("Cancel", key=f"{key}__no", on_click=_reset)
+        return edited
+    st.session_state["saved_toast"] = save(edited)
+    _reset()
+    st.rerun()
+
+
+def _blank(series: pd.Series) -> pd.Series:
+    return series.isna() | series.astype(str).str.strip().eq("")
+
+
+def _set_cash_to_add(account_id: int, amount: float) -> None:
+    st.session_state[f"dep_{account_id}"] = round(float(amount), 2)
+
+
+def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float) -> None:
+    """Buy-only helper: how much cash would reach the targets without selling."""
+    need = cash_needed(cur, tg, threshold)
+    exact, band, blocked = need["exact"], need["in_band"], need["blocked"]
+    with st.container(border=True):
+        st.markdown("**Cash needed to rebalance without selling**")
+        if blocked:
+            names = ", ".join(blocked[:6]) + (f" and {len(blocked) - 6} more" if len(blocked) > 6 else "")
+            st.caption(f"{names} {'has' if len(blocked) == 1 else 'have'} a 0% target, so the targets "
+                       "can't be hit exactly without selling. The number below gets everything within the drift threshold.")
+        rows = [] if blocked else [("Hit every target exactly", exact)]
+        rows.append((f"Get everything within ±{threshold:g} pts", band))
+        cols = st.columns(len(rows))
+        for col, (label, amt) in zip(cols, rows):
+            if amt is None:
+                col.metric(label, "Not possible")
+                col.caption("A 0% target can't get within 0 pts without selling. Raise the drift threshold in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--drift).")
+                continue
+            col.metric(label, money(amt))
+            if amt > 0.005:
+                col.button(f"Use {money(amt)}", key=f"use_{a.id}_{label}", on_click=_set_cash_to_add,
+                           args=(a.id, amt), help="Puts this amount in Cash to add for this account.")
+            else:
+                col.caption("Already there: no cash needed.")
+
+
+BUY_BG, SELL_BG = "rgba(34, 197, 94, 0.18)", "rgba(239, 68, 68, 0.18)"
+BUY_FG, SELL_FG = "#15803d", "#b91c1c"
+
+
+def _trade_row_style(row: pd.Series) -> list[str]:
+    bg = BUY_BG if row["Action"] == "BUY" else SELL_BG
+    fg = BUY_FG if row["Action"] == "BUY" else SELL_FG
+    return [f"background-color: {bg}; color: {fg}; font-weight: 600" if col in ("Action", "Amount ($)")
+            else f"background-color: {bg}" for col in row.index]
+
+
+def show_trades(trades: pd.DataFrame, show_gain: bool = True) -> None:
+    """Trade table with buys tinted green and sells tinted red. Est. gain is hidden where it can't apply."""
+    t = trades.copy()
+    if not show_gain:
+        t = t.drop(columns=["Est. gain ($)"])
+    fmt = {"Amount ($)": "${:,.2f}", "Price": "${:,.2f}", "Est. gain ($)": "${:,.2f}", "Est. shares": "{:,.4f}"}
+    styled = (
+        t.style.apply(_trade_row_style, axis=1)
+        .format({k: v for k, v in fmt.items() if k in t.columns}, na_rep="")
+    )
+    st.dataframe(styled, hide_index=True, width="stretch")
+
+
+# ---------------- sidebar ----------------
+accounts = db.accounts_df()
+active = accounts[accounts["excluded"] == 0]
+excluded = accounts[accounts["excluded"] == 1]
+
+use_internet = db.get_setting("use_internet", "1") == "1"
+threshold = float(db.get_setting("drift_threshold", "5"))
+min_trade = float(db.get_setting("min_trade", "25"))
+min_holding = float(db.get_setting("min_holding", "0") or 0)
+NET_OFF = "Internet lookups are turned off in [Settings > Market data](?go=settings-market-data--internet)."
+
+MODES = ["Full rebalance", "Buy only (no sells)"]
+
+
+def _flag(key: str, default: str = "0") -> bool:
+    return db.get_setting(key, default) == "1"
+
+
+def _cfg_widget_value(key: str, default):
+    """Seed a settings widget once from the database (avoids the 'enter it twice' problem)."""
+    k = f"cfg_{key}"
+    if k not in st.session_state:
+        st.session_state[k] = default
+    return k
+
+
+def _save_cfg(key: str, kind: str = "str") -> None:
+    v = st.session_state[f"cfg_{key}"]
+    if kind == "bool":
+        v = "1" if v else "0"
+    db.set_setting(key, v)
+    if key in _CFG_HIGHLIGHT:
+        _hl_clear(_CFG_HIGHLIGHT[key])
+    st.session_state["settings_changed"] = True  # redraw the page behind the dialog
+
+
+def _close_settings() -> None:
+    st.session_state["settings_open"] = False
+    st.session_state.pop("settings_hl", None)
+
+
+# Settings links in messages: [text](#<slug>). Each slug opens Settings at a section and highlights one
+# setting there until it is changed, another section is picked, or Settings closes.
+SETTINGS_LINKS = {
+    "settings": (None, None),
+    "settings-accounts": ("Accounts", "accounts"),
+    "settings-accounts--pending": ("Accounts", "pending"),
+    "settings-accounts--goals": ("Accounts", "goals"),
+    "settings-import": ("Import", "import"),
+    "settings-groups": ("Groups", "groups"),
+    "settings-market-data": ("Market data", None),
+    "settings-market-data--sector": ("Market data", "sector"),
+    "settings-market-data--internet": ("Market data", "internet"),
+    "settings-rebalancing": ("Rebalancing", None),
+    "settings-rebalancing--drift": ("Rebalancing", "drift"),
+    "settings-rebalancing--min-holding": ("Rebalancing", "min_holding"),
+    "settings-backup": ("Backup", "restore"),
+}
+_CFG_HIGHLIGHT = {"drift_threshold": "drift", "min_holding": "min_holding", "use_internet": "internet"}
+
+
+def _open_settings_link(slug: str) -> None:
+    section, target = SETTINGS_LINKS[slug]
+    st.session_state["settings_open"] = True
+    if section:
+        st.session_state["settings_section"] = section
+    if target:
+        st.session_state["settings_hl"] = target
+    else:
+        st.session_state.pop("settings_hl", None)
+
+
+# Fallback for Settings links when the page script is blocked (e.g. Brave Shields): the link's
+# ?go=settings-... address reloads the page and this opens Settings there instead.
+if st.query_params.get("go") in SETTINGS_LINKS:
+    _open_settings_link(st.query_params["go"])
+    del st.query_params["go"]
+
+
+def _hl_clear(target: str) -> None:
+    if st.session_state.get("settings_hl") == target:
+        del st.session_state["settings_hl"]
+
+
+def _primary_color() -> str:
+    dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+    shades = THEME_COLORS.get(db.get_setting("theme_color", "Default")) or ("#c53948", "#cf4250")
+    return shades[1 if dark else 0]
+
+
+def _hl(target: str):
+    """A container for a setting that a Settings link can point at; outlined while it is the link's target."""
+    return st.container(key=f"hl_{target}")
+
+
+def _hl_css() -> None:
+    """Outline the setting a Settings link pointed at (drawn once at the top of the dialog)."""
+    target = st.session_state.get("settings_hl")
+    if target:
+        c = _primary_color()
+        st.markdown(f"<style>.st-key-hl_{target} {{ outline: 2px solid {c}; outline-offset: .4rem; "
+                    f"border-radius: .4rem; background: {c}1a; box-shadow: 0 0 0 .4rem {c}1a; }}</style>",
+                    unsafe_allow_html=True)
+
+
+APP_DIR = Path(__file__).resolve().parent
+SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Market data", "Rebalancing", "Appearance", "Backup", "About"]
+SETTINGS_DIVIDERS = ("Appearance", "About")  # a faint line above these: setup | app-wide | about
+
+
+def _doc_path(name: str) -> Path | None:
+    """README.md / CHANGELOG.md sit one level above the app folder (portable build), or beside app.py (source)."""
+    for p in (APP_DIR.parent / name, APP_DIR / name):
+        if p.is_file():
+            return p
+    return None
+
+
+def app_version() -> tuple[str, str]:
+    """(version, release date) from app/VERSION.txt: line 1 is the version (like 1.0.0), line 2 the date."""
+    try:
+        lines = [x.strip() for x in (APP_DIR / "VERSION.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
+    except OSError:
+        return "development copy", ""
+    return (lines[0] if lines else "unknown"), (lines[1] if len(lines) > 1 else "")
+
+
+def latest_changes() -> tuple[str, str]:
+    """(heading, bullet list) of the newest section in CHANGELOG.md, for the About tab."""
+    p = _doc_path("CHANGELOG.md")
+    if p is None:
+        return "", ""
+    head, lines = "", []
+    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("## "):
+            if head:
+                break
+            head = line[3:].strip()
+        elif head and line.strip():
+            lines.append(line)
+    return head, "\n".join(lines)
+
+
+def _pkg_version(name: str) -> str:
+    from importlib.metadata import PackageNotFoundError, version
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return "not installed"
+
+
+def _ungrouped_tickers() -> list[str]:
+    """Tickers you hold that have no group yet (they're left out of group targets)."""
+    sg = db.symbol_groups_df()
+    return sorted(sg.loc[sg["group"].isna(), "symbol"])
+
+
+def setup_steps() -> list[dict]:
+    """Each step: key, label, done, optional, next (what to do, with a link)."""
+    h = db.holdings_df()
+    pend = db.pending_df()
+    need_groups = _ungrouped_tickers()
+    no_targets = []
+    for a in active.itertuples():
+        scope = db.account_scope(int(a.id))
+        t = (db.get_ticker_targets if a.target_by == "ticker" else db.get_targets)(scope)
+        if abs(sum(t.values()) - 100) > 0.01:
+            no_targets.append(a.name)
+    steps = [
+        dict(key="accounts", label="Add accounts", done=not accounts.empty, optional=False,
+             next="Add your accounts (name and tax type; last 4 is optional) in "
+                  "[⚙️ Settings > Accounts](?go=settings-accounts)."),
+        dict(key="import", label="Import holdings", done=len(h) > 0 and pend.empty, optional=False,
+             next=(f"Move the {len(pend)} imported holding(s) waiting for an account in "
+                   "[⚙️ Settings > Accounts](?go=settings-accounts--pending)." if len(pend) else
+                   "Import a CSV, or turn on automatic import, in [⚙️ Settings > Import](?go=settings-import). "
+                   "You can also type holdings on the Holdings tab.")),
+        dict(key="groups", label="Assign groups", done=len(h) > 0 and not need_groups, optional=False,
+             next=f"Give your {len(need_groups)} ungrouped ticker(s) a group in [⚙️ Settings > Groups](?go=settings-groups). "
+                  "Suggest groups can do most of it."),
+        dict(key="targets", label="Set targets", done=bool(len(active)) and not no_targets, optional=False,
+             next="Set target percentages that add up to 100% for " + (", ".join(no_targets) or "each account")
+                  + " on the [Targets tab](#tab-targets)."),
+    ]
+    return steps
+
+
+def _settings_nav_css() -> None:
+    st.markdown("""<style>
+    /* Settings: the left-hand section list looks like a menu, not a set of radio buttons */
+    .st-key-settings_nav [data-testid="stRadio"] [role="radiogroup"] { gap: 0.15rem; flex-direction: column; }
+    .st-key-settings_nav [data-testid="stRadio"] [role="radiogroup"] > * { align-self: stretch; }
+    .st-key-settings_nav [data-testid="stRadio"] label {
+        width: 100%; margin: 0; padding: 0.45rem 0.75rem; border-radius: 0.5rem; cursor: pointer;
+    }
+    .st-key-settings_nav [data-testid="stRadioOption"] > div > div:not([data-testid="stMarkdownContainer"]) {
+        display: none;  /* the circle */
+    }
+    .st-key-settings_nav [data-testid="stRadio"] label:hover { background: rgba(128, 128, 128, 0.12); }
+    .st-key-settings_nav [data-testid="stRadioOption"][data-selected="true"],
+    .st-key-settings_nav [data-testid="stRadio"] label:has(input:checked) {
+        background: rgba(128, 128, 128, 0.22); font-weight: 600;
+    }
+    .st-key-settings_nav { border-right: 1px solid rgba(128, 128, 128, 0.28); padding-right: 0.75rem; min-height: 100%; }
+    </style>""", unsafe_allow_html=True)
+    rules = "".join(
+        f'.st-key-settings_nav [role="radiogroup"] > :nth-child({SETTINGS_SECTIONS.index(n) + 1}) '
+        "{ margin-top: 0.9rem; position: relative; }"
+        f'.st-key-settings_nav [role="radiogroup"] > :nth-child({SETTINGS_SECTIONS.index(n) + 1})::before '
+        '{ content: ""; position: absolute; left: 0.75rem; right: 0.75rem; top: -0.5rem; '
+        "border-top: 1px solid rgba(128, 128, 128, 0.25); }"
+        for n in SETTINGS_DIVIDERS)
+    st.markdown(f"<style>{rules}</style>", unsafe_allow_html=True)
+
+
+def _settings_accounts() -> None:
+    st.subheader("Accounts")
+    st.caption(
+        "Tax type labels every trade as Taxable or Roth. Tick **Excluded** to keep an account out of rebalancing "
+        "(it still shows on the Dashboard, Holdings and Sectors). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
+        "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
+    )
+    if accounts.empty:
+        st.warning("**Add an account to get started.** Type its name in the empty row below, then pick its tax type.")
+    a_df = accounts.copy()
+    a_df["excluded"] = a_df["excluded"].astype(bool)
+    a_df["goal_date"] = pd.to_datetime(a_df["goal_date"], errors="coerce")
+    def _check_accts(e: pd.DataFrame) -> str | None:
+        if _blank(e["name"]).any():
+            return "give the new account a name."
+        if e["name"].astype(str).str.strip().str.lower().duplicated().any():
+            return "two accounts have the same name."
+        return None
+
+    def _save_accts(e: pd.DataFrame) -> str:
+        _hl_clear("accounts")
+        db.save_accounts(e)
+        return "Accounts saved."
+
+    with _hl("accounts"):
+        autosave_editor(
+            a_df, "acct_edit", _save_accts, _check_accts,
+            confirm_deletes="Delete {n} account(s)? Their holdings are deleted too. This can't be undone "
+                            "(except from a backup in [⚙️ Settings > Backup](?go=settings-backup)).",
+            num_rows="dynamic", hide_index=True, width="stretch",
+            column_order=["name", "number", "tax_type", "excluded", "cash"],
+            column_config={
+                "name": st.column_config.TextColumn("Name", required=True),
+                "number": st.column_config.TextColumn("Last 4", help="Last 4 digits of the account number. Optional: "
+                                                       "it helps imports match rows to this account."),
+                "tax_type": st.column_config.SelectboxColumn("Tax type", options=["taxable", "roth"], required=True, default="taxable"),
+                "excluded": st.column_config.CheckboxColumn("Excluded", default=False,
+                                                         help="Never rebalanced: no targets, trades or Cash to add."),
+                "cash": st.column_config.NumberColumn("Cash", min_value=0.0, format="dollar", default=0.0),
+            },
+        )
+    st.caption("Changes save automatically. Removing an account asks first, because its holdings are deleted too.")
+    _goals_table()
+    _pending_panel()
+
+
+def _goals_table() -> None:
+    """Savings goals: one row per account; entering a goal amount makes the account a savings goal."""
+    if accounts.empty:
+        return
+    st.markdown("**Savings goals**")
+    st.caption("Enter a goal amount to track an account as a savings goal on the Dashboard. "
+               "The name and date are optional; with a date it shows how much to save each month.")
+    g = accounts[["id", "name", "goal_name", "goal_amount", "goal_date"]].copy()
+    g["goal_date"] = pd.to_datetime(g["goal_date"], errors="coerce")
+
+    def _save_goals(e: pd.DataFrame) -> str:
+        _hl_clear("goals")
+        db.save_goals(e)
+        return "Goals saved."
+
+    with _hl("goals"):
+        autosave_editor(
+            g, "goal_edit", _save_goals, None,
+            hide_index=True, width="stretch", num_rows="fixed",
+            column_order=["name", "goal_name", "goal_amount", "goal_date"],
+            disabled=["name"],
+            column_config={
+                "name": st.column_config.TextColumn("Account"),
+                "goal_name": st.column_config.TextColumn("Goal name", help="Optional, e.g. House down payment."),
+                "goal_amount": st.column_config.NumberColumn("Goal amount", min_value=0.0, format="dollar",
+                                                            help="Enter an amount to show this account as a savings goal."),
+                "goal_date": st.column_config.DateColumn("Goal date", help="Optional. Shows the monthly saving needed."),
+            },
+        )
+
+
+def _pending_panel() -> None:
+    """Imported rows that matched no account: pick an account for them, or delete them."""
+    p = db.pending_df()
+    if p.empty:
+        _hl_clear("pending")
+        return
+    st.divider()
+    with _hl("pending"):
+        st.warning(f"**{len(p)} imported holding(s) have no account yet.** They aren't counted anywhere until "
+                   "you move them to an account. Tick the rows, pick an account, then Move.")
+        _ver = st.session_state.get("pending_ver", 0)
+        view = p.assign(Move=st.session_state.get("pending_all_ver") == _ver, source=p["source"].fillna("—"))[["Move", "symbol", "shares", "price", "value", "source"]]
+        ed = st.data_editor(
+            view, hide_index=True, width="stretch", key=f"pending_edit_{st.session_state.get('pending_ver', 0)}",
+            disabled=["symbol", "shares", "price", "value", "source"],
+            column_config={"Move": st.column_config.CheckboxColumn("Select", width="small"),
+                           "symbol": "Ticker", "shares": "Shares", "price": st.column_config.NumberColumn("Price", format="dollar"),
+                           "value": st.column_config.NumberColumn("Value", format="dollar"),
+                           "source": st.column_config.TextColumn("Account in the file", help="How the file named the account, if it did.")},
+        )
+        picked = list(p.loc[ed["Move"].values, "id"])
+        names = dict(zip(accounts["name"], accounts["id"]))
+        row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+        dest = row.selectbox("Move to", list(names), index=None, placeholder="Choose an account",
+                             key="pending_dest", disabled=not names, width=260)
+        row.button("Select all", width="content", key="pending_all",
+                   on_click=lambda: st.session_state.update(pending_ver=st.session_state.get("pending_ver", 0) + 1,
+                                                            pending_all_ver=st.session_state.get("pending_ver", 0) + 1))
+        if row.button(f"Move {len(picked) or ''} to account".replace("  ", " "), type="primary", width="content",
+                      disabled=not (picked and dest), key="pending_move"):
+            n = db.move_pending(picked, int(names[dest]))
+            st.session_state["pending_ver"] = st.session_state.get("pending_ver", 0) + 1
+            st.session_state["flash"] = ("success", f"Moved {len(picked)} row(s) to {dest} ({n} holding(s)).")
+            st.session_state["settings_changed"] = True
+            st.rerun()
+        if row.button("Delete selected", width="content", disabled=not picked, key="pending_del"):
+            db.delete_pending(picked)
+            st.session_state["pending_ver"] = st.session_state.get("pending_ver", 0) + 1
+            st.session_state["settings_changed"] = True
+            st.rerun()
+        if not names:
+            st.caption("Add an account above first, then move these into it.")
+
+
+def _settings_groups() -> None:
+    groups = db.groups_df()
+    sg = db.symbol_groups_df()
+    st.subheader("Groups")
+    _need = sorted(sg.loc[sg["group"].isna(), "symbol"])
+    if _need:
+        st.warning(f"**{len(_need)} ticker(s) have no group yet:** " + ", ".join(_need[:12])
+                   + (f" and {len(_need) - 12} more" if len(_need) > 12 else "") + ". Use Suggest groups below to fill them in.")
+    if not _need:
+        _hl_clear("groups")
+    with _hl("groups"), st.expander(f"Suggest groups automatically{f' ({len(_need)} need a group)' if _need else ''}",
+                     icon=":material/auto_awesome:" if _need else None,
+                     expanded=bool(_need) or bool(st.session_state.get("group_suggestions"))):
+        st.caption("Checks a built-in list of common ETFs and funds first, then Yahoo Finance's fund category "
+                   "(or the company's country for individual stocks). Nothing changes until you apply.")
+        recheck = st.checkbox("Also re-check tickers that already have a group")
+        use_net = st.checkbox("Look up tickers that aren't in the built-in list on Yahoo Finance", value=use_internet,
+                              disabled=not use_internet, help=NET_OFF if not use_internet else None)
+        to_check = sorted(sg["symbol"]) if recheck else sorted(sg.loc[sg["group"].isna(), "symbol"])
+        st.caption(f"{len(to_check)} ticker(s) to check." if to_check else "Every ticker already has a group.")
+        if st.button("Suggest groups", disabled=not to_check, type="primary" if _need else "secondary"):
+            with st.spinner("Looking up tickers..."):
+                st.session_state["group_suggestions"] = suggest_groups(to_check, use_internet=use_net)
+                st.session_state.pop("sugg_select", None)
+        sugg = st.session_state.get("group_suggestions")
+        if sugg:
+            s_df = pd.DataFrame(sugg)
+            s_df.insert(1, "Current group", s_df["Ticker"].map(dict(zip(sg["symbol"], sg["group"]))))
+            s_df.insert(0, "Apply", s_df["Suggested group"].notna() & (s_df["Suggested group"] != s_df["Current group"]))
+            options = list(dict.fromkeys([*groups["name"], *s_df["Suggested group"].dropna()]))
+            sel_all = st.session_state.get("sugg_select")  # None = default ticks, True = all, False = none
+            if sel_all is not None:
+                s_df["Apply"] = s_df["Suggested group"].notna() & sel_all
+
+            def _select(v: bool) -> None:
+                st.session_state["sugg_select"] = v
+                st.session_state["sugg_ver"] = st.session_state.get("sugg_ver", 0) + 1  # resets the table's ticks
+
+            with st.container(horizontal=True, gap="small"):  # buttons sized to their text
+                st.button("Select all", on_click=_select, args=(True,), width="content",
+                          help="Ticks every row that has a suggested group.")
+                st.button("Select none", on_click=_select, args=(False,), width="content")
+            s_edit = st.data_editor(
+                s_df, hide_index=True, key=f"sugg_edit_{st.session_state.get('sugg_ver', 0)}", width="stretch",
+                disabled=["Ticker", "Current group", "Name", "Source"],
+                column_config={"Apply": st.column_config.CheckboxColumn(width="small"),
+                               "Suggested group": st.column_config.SelectboxColumn(options=options)},
+            )
+            chosen = s_edit[s_edit["Apply"] & s_edit["Suggested group"].notna()]
+            new_groups = sorted(set(chosen["Suggested group"]) - set(groups["name"]))
+            if new_groups:
+                st.caption("Applying will also create the group(s): " + ", ".join(new_groups) + ".")
+            _btns = st.container(horizontal=True, gap="small")
+            if _btns.button("Apply checked", type="primary", disabled=chosen.empty, width="content"):
+                if new_groups:
+                    db.save_groups(pd.concat([groups, pd.DataFrame({"name": new_groups})], ignore_index=True))
+                db.save_symbol_groups(chosen.rename(columns={"Ticker": "symbol", "Suggested group": "group"})[["symbol", "group"]])
+                del st.session_state["group_suggestions"]
+                st.success(f"Saved groups for {len(chosen)} ticker(s).")
+                st.rerun()
+            if _btns.button("Discard suggestions", width="content"):
+                del st.session_state["group_suggestions"]
+                st.rerun()
+
+    st.caption("A group is an asset class such as US Stocks. The preferred ticker is what buys go into "
+               "(leave blank to use the largest holding in that group). Uninvested cash is not a group; "
+               "use Cash Equivalents only for cash-like funds such as SGOV.")
+    def _check_groups(e: pd.DataFrame) -> str | None:
+        if _blank(e["name"]).any():
+            return "give the new group a name."
+        if e["name"].astype(str).str.strip().str.lower().duplicated().any():
+            return "two groups have the same name."
+        return None
+
+    def _save_groups(e: pd.DataFrame) -> str:
+        db.save_groups(e)
+        return "Groups saved."
+
+    autosave_editor(
+        groups, "groups_edit", _save_groups, _check_groups, num_rows="dynamic", hide_index=True,
+        column_config={"name": st.column_config.TextColumn("Group", required=True),
+                       "preferred_symbol": st.column_config.TextColumn("Preferred ticker for buys")},
+    )
+
+    st.subheader("Which group each ticker belongs to")
+
+    def _save_sg(e: pd.DataFrame) -> str:
+        db.save_symbol_groups(e)
+        return "Ticker groups saved."
+
+    autosave_editor(
+        sg, "sg_edit", _save_sg, lambda e: "give the new row a ticker." if _blank(e["symbol"]).any() else None,
+        hide_index=True, num_rows="dynamic",
+        column_config={"symbol": st.column_config.TextColumn("Ticker"),
+                       "group": st.column_config.SelectboxColumn("Group", options=list(groups["name"]))},
+    )
+    st.caption("Changes save automatically.")
+
+
+def _settings_import_file() -> None:
+    st.subheader("Import a file")
+    names = dict(zip(accounts["name"], accounts["id"]))
+    if not names:
+        st.info("You have no accounts yet. You can still import: every row is kept with no account until you "
+                "add one in [Settings > Accounts](?go=settings-accounts) and move them there.")
+    st.caption(
+        "Columns: symbol and shares are required; price, avg_cost, account, last_4 and group are optional. "
+        "Broker exports (Robinhood, Fidelity, Schwab, Vanguard, E*TRADE and others) usually import as-is: "
+        "title lines, totals and disclaimer rows are skipped, and an account column like 'Roth IRA ••••5678' "
+        "is split into name and last 4. "
+        "Use the account column for the account name (e.g. Roth IRA) and last_4 for the last 4 digits "
+        "of the account number (e.g. 1234). Either one is enough; last_4 wins if both are given. "
+        "Rows with symbol CASH become the account's cash."
+    )
+    st.download_button("Download CSV template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
+    if "import_msg" in st.session_state:
+        st.success(st.session_state.pop("import_msg"))
+    up = _hl("import").file_uploader("CSV file", type=["csv"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
+    how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
+    if up is not None:
+        try:
+            parsed, warns = parse_holdings_csv(up.getvalue())
+        except Exception as e:  # noqa: BLE001
+            st.error(f"Could not read that CSV: {e}")
+            parsed, warns = None, []
+        for w in warns:
+            st.warning(w)
+        if parsed is not None:
+            no_acct = _blank(parsed["account"]) & _blank(parsed["last_4"])
+            parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None)
+            for w in acct_warns:
+                st.warning(w)
+            ready = True
+            skip = pd.Series(False, index=parsed.index)
+            if no_acct.any():
+                SKIP, LATER = "Skip these rows", "Decide later (keep them with no account)"
+                _syms = list(dict.fromkeys(parsed.loc[no_acct, "symbol"].astype(str)))
+                st.info(f"**{int(no_acct.sum())} row(s) have no account:** " + ", ".join(_syms[:15])
+                        + (" ..." if len(_syms) > 15 else "") + ". Which account should they go to?")
+                pick = st.selectbox("Account for rows with no account", [*names, LATER, SKIP],
+                                    index=None if names else 0,
+                                    placeholder="Choose an account", label_visibility="collapsed",
+                                    key=f"imp_noacct_{st.session_state.get('upload_n', 0)}",
+                                    help="Decide later keeps them in Settings > Accounts, where you can move them "
+                                         "to an account any time. They aren't counted until then.")
+                if pick is None:
+                    ready = False
+                elif pick == SKIP:
+                    skip = no_acct
+                elif pick != LATER:
+                    parsed.loc[no_acct, "account_id"] = int(names[pick])
+            if (~no_acct).any():
+                st.caption("Other rows go to the account in each row (last_4 first, then account name).")
+            st.dataframe(parsed, hide_index=True, width="stretch")
+            if not ready:
+                st.caption("Choose an account above (or Skip these rows) to import.")
+            if st.button("Import", type="primary", disabled=not ready):
+                keep = parsed[~skip]
+                total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
+                held = int(keep["account_id"].isna().sum())
+                _hl_clear("import")
+                st.session_state["import_msg"] = (f"Imported {total} holding(s) from {up.name}."
+                                                  + (f" {held} row(s) with no account are waiting in Settings > Accounts."
+                                                     if held else ""))
+                st.session_state["upload_n"] = st.session_state.get("upload_n", 0) + 1  # clears the file box
+                st.rerun()
+
+
+def _settings_import() -> None:
+    _settings_import_file()
+    st.divider()
+    _settings_autoimport()
+
+
+def _settings_autoimport() -> None:
+    st.subheader("Automatic import")
+    cfg = autoimport.settings()
+    st.toggle("Import holdings automatically", key=_cfg_widget_value("auto_import", cfg["enabled"]),
+              on_change=_save_cfg, args=("auto_import", "bool"),
+              help="Checks the folder below when the app opens and about once a minute. When the newest CSV "
+                   "with the name text in its file name is newer than the last import, it is imported: each "
+                   "account in the file has its holdings replaced, and other accounts are left alone.")
+    c1, c2 = st.columns([3, 1])
+    c1.text_input("Folder to watch", key=_cfg_widget_value("watch_folder", db.get_setting("watch_folder", "")),
+                  placeholder=autoimport.data_folder(), on_change=_save_cfg, args=("watch_folder",),
+                  help="Leave blank for the app's data folder.")
+    c2.text_input("File name contains", key=_cfg_widget_value("watch_pattern", cfg["pattern"]),
+                  on_change=_save_cfg, args=("watch_pattern",))
+    cfg = autoimport.settings()
+    if not os.path.isdir(cfg["folder"]):
+        st.warning(f"That folder doesn't exist: {cfg['folder']}")
+    nf = autoimport.newest_file(cfg["folder"], cfg["pattern"])
+    st.caption(f"Watching **{cfg['folder']}**. "
+               + (f"Newest matching file: {nf.name}." if nf else f"No CSV with \"{cfg['pattern']}\" in its name there yet."))
+    last = autoimport.last_import()
+    if last["summary"]:
+        st.caption("Last auto-import: " + last["summary"])
+    if st.button("Import now", help="Imports the newest matching file even if it hasn't changed."):
+        r = autoimport.check(force=True)
+        (st.success if r and r["ok"] else st.warning)(r["message"] if r else "Nothing to import.")
+        for w in (r or {}).get("warnings", []):
+            st.warning(w)
+
+
+
+def _settings_rebalancing() -> None:
+    st.subheader("Rebalancing defaults")
+    c1, c2 = st.columns(2)
+    with c1:
+        _hl("drift").number_input("Drift threshold (percentage points)", min_value=0.0, max_value=50.0, step=0.5,
+                    key=_cfg_widget_value("drift_threshold", threshold), on_change=_save_cfg, args=("drift_threshold",),
+                    help="A group is out of band when its share of the account is this many points away from target.")
+    c2.number_input("Ignore trades smaller than ($)", min_value=0.0, step=5.0,
+                    key=_cfg_widget_value("min_trade", min_trade), on_change=_save_cfg, args=("min_trade",))
+    c1.selectbox("Default mode", MODES, key=_cfg_widget_value("default_mode", db.get_setting("default_mode", MODES[0])),
+                 on_change=_save_cfg, args=("default_mode",))
+    with c2:
+        _hl("min_holding").number_input("Ignore holdings worth less than ($)", min_value=0.0, step=10.0,
+                    key=_cfg_widget_value("min_holding", min_holding), on_change=_save_cfg, args=("min_holding",),
+                    help="0 = off. Holdings below this value with no target (or a 0% target) are left out of "
+                         "balances, drift and trades, so they're never sold. Checked per account. "
+                         "Holdings that have a target always count.")
+    st.caption("Default mode is used when the app opens. You can still switch Mode in the sidebar.")
+
+
+
+def _settings_appearance() -> None:
+    st.subheader("Appearance")
+    cur = db.get_setting("theme", "") or "system"
+    if "cfg_theme" not in st.session_state:
+        st.session_state["cfg_theme"] = next(k for k, v in THEMES.items() if v == cur)
+
+    def _save_theme() -> None:
+        new = THEMES[st.session_state["cfg_theme"]]
+        old = db.get_setting("theme", "") or "system"
+        db.set_setting("theme", new)
+        if new == "system" and old != "system":
+            st.session_state["_reload_for_theme"] = True  # the page reloads once to pick up the system theme
+        st.session_state["settings_changed"] = True
+
+    st.radio("Theme", list(THEMES), key="cfg_theme", horizontal=True, on_change=_save_theme,
+             help="Use system default follows your computer's light or dark setting.")
+    st.radio("Theme color", list(THEME_COLORS), horizontal=True,
+             key=_cfg_widget_value("theme_color", db.get_setting("theme_color", "Default")),
+             on_change=_save_cfg, args=("theme_color",),
+             help="Accent color for buttons, the selected tab, checkboxes and other highlights.")
+    _dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+    # a color dot in front of each choice
+    st.markdown("<style>" + "".join(
+        f'.st-key-cfg_theme_color [role=radiogroup] > :nth-child({n}) [data-testid=stMarkdownContainer] p::before'
+        f'{{content:"";display:inline-block;width:.75rem;height:.75rem;border-radius:50%;margin-right:.35rem;'
+        f'vertical-align:-.05rem;background:{(v or ("#c53948", "#cf4250"))[1 if _dark else 0]}}}'
+        for n, (k, v) in enumerate(THEME_COLORS.items(), 1)) + "</style>", unsafe_allow_html=True)
+    st.select_slider("Text size", options=list(FONT_SIZES),
+                     key=_cfg_widget_value("font_size", db.get_setting("font_size", "Default")),
+                     on_change=_save_cfg, args=("font_size",),
+                     help="Makes all text and controls in the app larger or smaller.")
+    st.caption("Saved in your data folder, so it carries over to updates.")
+
+
+def _settings_market() -> None:
+    st.subheader("Market data")
+    _hl("internet").toggle("Use internet lookups (Yahoo Finance)", key=_cfg_widget_value("use_internet", use_internet),
+              on_change=_save_cfg, args=("use_internet", "bool"),
+              help="Turn off to stop every Yahoo call: Refresh prices, sector data and Suggest groups' lookups.")
+    st.checkbox("Refresh prices when the app starts", key=_cfg_widget_value("auto_refresh_prices", _flag("auto_refresh_prices")),
+                on_change=_save_cfg, args=("auto_refresh_prices", "bool"))
+    st.number_input("Refresh sector data automatically when it's older than (days, 0 = never)",
+                    min_value=0, max_value=365, step=1,
+                    key=_cfg_widget_value("sector_auto_days", int(db.get_setting("sector_auto_days", "30"))),
+                    on_change=_save_cfg, args=("sector_auto_days",),
+                    help="Checked when you open the Sectors tab.")
+    sc1, sc2 = st.columns([1, 3])
+    with sc1:
+        _sector_clicked = _hl("sector").button(
+            "Refresh sector data", disabled=not use_internet, width="stretch", on_click=_hl_clear, args=("sector",),
+                  help=NET_OFF if not use_internet else
+                  "Gets sector data from Yahoo Finance for every stock and fund you hold, including ones "
+                  "showing as Unknown.")
+    if _sector_clicked:
+        _hold = db.holdings_df()
+        _syms = sorted(set(_hold.loc[~_hold["group"].isin(sectors.NON_STOCK_GROUPS) & ~_hold["symbol"].map(is_coin),
+                                     "symbol"]))
+        with st.spinner(f"Getting sector data for {len(_syms)} ticker(s)..."):
+            res = sectors.refresh(_syms)
+        if res["error"]:
+            st.error(res["error"])
+        elif res["missing"]:
+            st.warning(f"Updated {res['updated']} ticker(s). No sector data on Yahoo for: "
+                       + ", ".join(res["missing"]) + ". They show as Unknown.")
+        else:
+            st.success(f"Updated sector data for {res['updated']} ticker(s).")
+    _sts = sectors.last_updated()
+    if _sts:
+        _t = pd.Timestamp(_sts)
+        sc2.caption(f"Sector data as of {_t:%b} {_t.day}, {_t.hour % 12 or 12}:{_t:%M} {_t:%p}.")
+
+
+
+def _settings_data() -> None:
+    st.subheader("Backup & restore")
+    st.caption(f"Your data is saved in **{os.path.abspath(db.db_path())}**. App updates never touch it.")
+    st.download_button("Back up my data", db.backup_bytes(),
+                       file_name=f"portfolio-backup-{pd.Timestamp.now():%Y-%m-%d}.db",
+                       mime="application/octet-stream")
+    up = _hl("restore").file_uploader("Restore from a backup", type=["db"], key="restore_file")
+    if up is not None:
+        st.warning("Restoring replaces all your accounts, holdings, targets and settings with the backup's. "
+                   "Your current data is kept as portfolio-before-restore.db in the data folder.")
+        if st.button("Restore this backup", type="primary"):
+            try:
+                kept = db.restore_from_bytes(up.getvalue())
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                for k in [k for k in st.session_state if k.startswith(("cfg_", "dep_", "tb_"))]:
+                    del st.session_state[k]
+                st.session_state["flash"] = ("success", f"Restored. Your previous data was saved as {kept}.")
+                _close_settings()
+                st.rerun()
+
+
+
+def _settings_about() -> None:
+    ver, released = app_version()
+    st.subheader("About")
+    st.markdown(f"**Portfolio Rebalancer {ver}**" + (f" · released {released}" if released else ""))
+    st.caption("Suggests rebalancing trades for your accounts. It never connects to a broker and never "
+               "places orders: you place any trades yourself.")
+    if db.get_setting("setup_hidden", "0") == "1" and not all(x["done"] for x in setup_steps() if not x["optional"]):
+        if st.button("Show the Getting started steps", icon=":material/checklist:"):
+            db.set_setting("setup_hidden", "0")
+            st.session_state["settings_changed"] = True
+            st.rerun()
+    _head, _changes = latest_changes()
+    if _changes:
+        with st.expander(f"What's new in {_head}"):
+            st.markdown(_changes)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Your files**")
+        st.caption(f"Data: {os.path.abspath(db.db_path())}  \nApp: {APP_DIR}")
+        if hasattr(os, "startfile") and st.button("Open data folder", help="Opens the folder in File Explorer."):
+            os.startfile(os.path.dirname(os.path.abspath(db.db_path())))  # Windows only; the app runs locally
+    with c2:
+        st.markdown("**Market data**")
+        _sts = sectors.last_updated()
+        _sec = ""
+        if _sts:
+            _t = pd.Timestamp(_sts)
+            _sec = f"{_t:%b} {_t.day}, {_t.year}"
+        st.caption(f"{prices_as_of()}  \nSector data: {_sec or 'none yet'}  \n"
+                   f"Source: Yahoo Finance (internet lookups {'on' if use_internet else 'off'})")
+    import platform
+    st.caption(f"Python {platform.python_version()} · Streamlit {_pkg_version('streamlit')} · "
+               f"pandas {_pkg_version('pandas')} · yfinance {_pkg_version('yfinance')}")
+    for label, name in (("Changelog", "CHANGELOG.md"), ("README", "README.md")):
+        with st.expander(label):
+            p = _doc_path(name)
+            if p is None:
+                st.caption(f"{name} wasn't found next to the app folder.")
+                continue
+            with st.container(height=420, border=False):
+                _txt = p.read_text(encoding="utf-8", errors="replace")
+                st.markdown(re.sub(r"\A\s*# [^\n]*\n", "", _txt))  # the tab already names the file
+
+
+@st.dialog("Settings", width=1000, on_dismiss=_close_settings)
+def settings_dialog() -> None:
+    _settings_nav_css()
+    _hl_css()
+    nav, main = st.columns([1, 4], gap="medium")
+    with nav.container(key="settings_nav"):
+        _badges = {"Groups": len(_ungrouped_tickers()) or None,
+                   "Accounts": len(db.pending_df()) or ("" if accounts.empty else None)}
+        section = st.radio("Section", SETTINGS_SECTIONS, key="settings_section", label_visibility="collapsed",
+                           on_change=lambda: st.session_state.pop("settings_hl", None),
+                           format_func=lambda x: x if _badges.get(x) is None else f"{x}  ⚠️ {_badges[x]}".rstrip())
+    with main:
+        {"Accounts": _settings_accounts, "Import": _settings_import, "Groups": _settings_groups, "Rebalancing": _settings_rebalancing, "Market data": _settings_market,
+         "Appearance": _settings_appearance, "Backup": _settings_data, "About": _settings_about}[section]()
+
+    st.divider()
+    if st.button("Done", type="primary"):
+        _close_settings()
+        st.rerun()
+    if st.session_state.pop("settings_changed", False):
+        # A change inside the dialog only reruns the dialog. Rerun the whole page so values behind it
+        # (cash needed, trades, drift) update right away; the dialog stays open because settings_open is set.
+        st.rerun(scope="app")
+
+
+# ---- auto-import (watched folder) ----
+def _report_import(r: dict) -> None:
+    st.session_state["flash"] = ("success" if r["ok"] else "warning", r["message"])
+    st.session_state["flash_warnings"] = r.get("warnings", [])
+
+
+_r = autoimport.check()
+if _r:
+    _report_import(_r)
+    accounts = db.accounts_df()
+    active = accounts[accounts["excluded"] == 0]
+    excluded = accounts[accounts["excluded"] == 1]
+
+
+@st.fragment(run_every=60)
+def _watch_folder() -> None:
+    r = autoimport.check()
+    if r:
+        _report_import(r)
+        st.rerun(scope="app")
+
+
+with st.sidebar:
+    if use_internet and _flag("auto_refresh_prices") and not st.session_state.get("auto_refreshed"):
+        st.session_state["auto_refreshed"] = True
+        with st.spinner("Refreshing prices..."):
+            res = refresh_prices()
+        if res["error"]:
+            st.warning(res["error"])
+
+    st.markdown('<div class="sb-app-name">Portfolio Rebalancer</div>', unsafe_allow_html=True)
+    if "mode_label" not in st.session_state:
+        _m = db.get_setting("default_mode", MODES[0])
+        st.session_state["mode_label"] = _m if _m in MODES else MODES[0]
+    st.subheader("Mode", help="Buy only puts the cash you add into underweight groups and never sells.")
+    mode_label = st.radio("Mode", MODES, key="mode_label", label_visibility="collapsed")
+    mode = "deposits" if mode_label.startswith("Buy") else "full"
+
+    st.divider()
+    st.subheader("Cash to add", help="Optional. Uninvested cash isn't counted in balances or targets. Enter how "
+                 "much cash (already in the account or a new deposit) to put into this rebalance.")
+    deposits = {}
+    if active.empty:
+        st.caption("Your accounts show up here once you add them.")
+    _picked = st.session_state.get("dash_acct", "All accounts")  # the Dashboard's Account picker
+    for a in active.itertuples():
+        if _picked != "All accounts" and a.name != _picked:
+            continue
+        with st.container(key=f"cashbox_{a.id}"):  # account name + clickable available cash on one line, box below
+            n_col, c_col = st.columns([1, 1], vertical_alignment="center", gap="small")
+            n_col.markdown(f'<div class="cash-acct">{a.name} ($)</div>', unsafe_allow_html=True)
+            c_col.button(
+                f"{money(float(a.cash or 0))} available", key=f"usecash_{a.id}", type="tertiary",
+                on_click=_set_cash_to_add, args=(a.id, float(a.cash or 0)), disabled=not a.cash,
+                help="Uninvested cash in this account. Click to put it in the box below.",
+            )
+            deposits[a.id] = st.number_input(
+                f"{a.name} ($)", min_value=0.0, step=100.0, key=f"dep_{a.id}", label_visibility="collapsed",
+            )
+
+    st.divider()
+    with st.container(key="refresh_box"):  # button with its "Prices as of" line tucked right under it
+        _refresh = st.button("🔄 Refresh prices", width="stretch", disabled=not use_internet,
+                             help=NET_OFF if not use_internet else
+                             "Gets the latest price for every ticker you hold from Yahoo Finance. Quotes may be delayed.")
+        _refresh_msg = None
+        if _refresh:
+            with st.spinner("Refreshing prices..."):
+                res = refresh_prices()
+            if res["error"]:
+                _refresh_msg = f"⚠️ {res['error']}"
+            else:
+                _refresh_msg = f"✅ Updated {res['updated']} of {res['total']} prices."
+                if res["failed"]:
+                    _refresh_msg += " No price for " + ", ".join(res["failed"]) + "."
+        st.caption(prices_as_of(short=True), help=f"Source: {prices_source()}")
+        if _refresh_msg:
+            st.caption(_refresh_msg)
+    _watch_folder()
+    # Footer pinned to the bottom of the sidebar (see .st-key-sb_footer in _sticky_tabs_css)
+    with st.container(key="sb_footer"):
+        st.caption("This app suggests trades only. It never connects to a broker or places orders.")
+        _ver, _rel = app_version()
+        with st.container(key="sidebar_version"):
+            st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
+                      help="About this version", key="version_about",
+                      on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
+
+if st.session_state.get("settings_open"):
+    settings_dialog()
+
+if "saved_toast" in st.session_state:
+    st.toast(st.session_state.pop("saved_toast"), icon="✅")
+
+if "flash" in st.session_state:
+    _kind, _msg = st.session_state.pop("flash")
+    (st.success if _kind == "success" else st.warning)(_msg)
+    for _w in st.session_state.pop("flash_warnings", []):
+        st.warning(_w)
+
+# A key keeps the open tab when a one-time message above the tabs appears or goes away.
+# ---- Getting started: setup steps above the tabs, checked off from your data; gone once you're set up ----
+def _getting_started() -> None:
+    steps = setup_steps()
+    required = [x for x in steps if not x["optional"]]
+    if all(x["done"] for x in required) or db.get_setting("setup_hidden", "0") == "1":
+        return
+    nxt = next(x for x in required if not x["done"])
+    chips = []
+    for i, x in enumerate(steps, 1):
+        cls = "done" if x["done"] else ("current" if x is nxt else "todo")
+        mark = "✓" if x["done"] else str(i)
+        chips.append(f'<span class="gs-step gs-{cls}"><b>{mark}</b>{x["label"]}'
+                     + (' <i>(optional)</i>' if x["optional"] else "") + "</span>")
+    with st.container(key="getting_started"):
+        c1, c2 = st.columns([12, 1], vertical_alignment="top")
+        c1.markdown('<div class="gs-title">Getting started</div><div class="gs-steps">'
+                    + '<span class="gs-arrow">›</span>'.join(chips) + "</div>", unsafe_allow_html=True)
+        c1.markdown(f"**Next:** {nxt['next']}")
+        c2.button("Hide", key="gs_hide", type="tertiary", help="Hide these steps. Bring them back in Settings > About.",
+                  on_click=lambda: db.set_setting("setup_hidden", "1"))
+
+
+_getting_started()
+
+# Settings cog: a zero-height sticky strip laid over the right end of the tab bar (see _sticky_tabs_css)
+with st.container(key="settings_cog"):
+    st.button(":material/settings:", key="open_settings", type="tertiary", help="Settings",
+              on_click=lambda: st.session_state.update(settings_open=True))
+
+# "Settings" links in messages: write them as markdown links to ?go=settings or ?go=settings-<section>, e.g.
+# [⚙️ Settings > Groups](?go=settings-groups). A small script catches clicks on those links and presses
+# one of these hidden buttons, which opens Settings at that section without reloading the page.
+with st.container(key="settings_links"):
+    for _slug in SETTINGS_LINKS:
+        st.button(_slug, key="goto_" + _slug.replace("-", "_"), on_click=_open_settings_link, args=(_slug,))
+    st.iframe("""<script>
+const d = window.parent.document;
+if (!d.__anyStep) {  // number boxes accept any amount; the +/- buttons still move by their step
+  d.__anyStep = true;
+  const fix = () => d.querySelectorAll('input[type=number]').forEach(i => { if (i.getAttribute("step") !== "any") i.setAttribute("step", "any"); });
+  new MutationObserver(fix).observe(d.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["step"]});
+  fix();
+}
+if (!d.__settingsLinks) {
+  d.__settingsLinks = true;
+  d.addEventListener("click", (e) => {
+    const t = e.target.closest && e.target.closest('a[href^="#tab-"]');
+    if (t) {  // jump to a main tab, e.g. #tab-targets
+      e.preventDefault(); e.stopPropagation();
+      const name = t.getAttribute("href").slice(5).toLowerCase();
+      const tab = [...d.querySelectorAll('.st-key-main_tabs [role=tab]')].find(x => x.innerText.trim().toLowerCase() === name);
+      if (tab) { tab.click(); tab.scrollIntoView({block: "nearest"}); }
+      return;
+    }
+    const a = e.target.closest && e.target.closest('a[href^="?go=settings"]');
+    if (!a) return;
+    e.preventDefault(); e.stopPropagation();
+    const key = a.getAttribute("href").slice(4).replace(/-/g, "_");
+    const b = d.querySelector(".st-key-goto_" + key + " button");
+    if (b) b.click();
+  }, true);
+}
+</script>""", height=1)
+tab_dash, tab_sect, tab_hold, tab_targets = st.tabs(
+    ["Dashboard", "Sectors", "Holdings", "Targets"], key="main_tabs")
+
+ALL = "All accounts"
+_acct_options = [ALL, *active["name"]]
+for _k in ("dash_acct", "sect_acct"):  # an account renamed or removed since last time
+    if st.session_state.get(_k) not in _acct_options:
+        st.session_state[_k] = st.session_state.get("dash_acct") if st.session_state.get("dash_acct") in _acct_options else ALL
+
+
+COMBINED_LABEL = "Combined targets (optional)"
+_active_names = list(active["name"])
+_all_names = list(accounts["name"])
+_target_labels = {a.name: f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxable'})" for a in active.itertuples()}
+
+
+def _sync_acct(src: str, dst: str | None = None) -> None:
+    """Dashboard, Sectors, Holdings and Targets share one account choice. Called when any of them changes.
+
+    "All accounts" goes with the Combined targets; an excluded account only exists on Holdings,
+    so the other tabs show All accounts for it. Tabs that can't show the choice keep what they had.
+    """
+    val = st.session_state[src]
+    if src == "targets_for":
+        name = ALL if val == COMBINED_LABEL else next((n for n, lab in _target_labels.items() if lab == val), None)
+    else:
+        name = val
+    if name is None:
+        return
+    for key in ("dash_acct", "sect_acct"):
+        if key != src:
+            st.session_state[key] = name if name in _active_names else ALL
+    if src != "hold_acct" and name in _all_names:
+        st.session_state["hold_acct"] = name
+    if src != "targets_for":
+        if name == ALL:
+            st.session_state["targets_for"] = COMBINED_LABEL
+        elif name in _target_labels:
+            st.session_state["targets_for"] = _target_labels[name]
+
+
+if not st.session_state.get("_acct_linked"):  # first run: line every tab up with the Dashboard's choice
+    st.session_state["_acct_linked"] = True
+    _sync_acct("dash_acct")
+
+holdings = db.holdings_df()
+groups = db.groups_df()
+preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["preferred_symbol"].notna(), None)))
+
+# ---------------- dashboard ----------------
+with tab_dash:
+    acct_choice = tab_heading("Dashboard", st.session_state.get("dash_acct", ALL), lambda: st.selectbox(
+        "Account", _acct_options, key="dash_acct", label_visibility="collapsed", on_change=_sync_acct, args=("dash_acct",),
+        help="Show one account, or everything (savings goals, not-rebalanced accounts, overall view and every account). "
+             "Trades are suggestions only: place any orders yourself in your brokerage app.",
+    ))
+    show_all = acct_choice == ALL
+
+    # Savings goals (any account with a goal amount) and excluded accounts without one
+    _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
+    goal_accts = accounts[_has_goal]
+    not_reb = excluded[~_has_goal.loc[excluded.index]] if len(excluded) else excluded
+
+    def _acct_value(a) -> tuple[float, pd.DataFrame]:
+        h = holdings[holdings["account_id"] == a.id]
+        return float(h["value"].sum()) + float(a.cash or 0), h
+
+    if show_all and len(goal_accts):
+        with st.container(border=True, key="dsec_goals"):
+            st.subheader("Savings goals")
+            cols = st.columns(max(len(goal_accts), 1))
+            for col, a in zip(cols, goal_accts.itertuples()):
+                value, h = _acct_value(a)
+                gp = goal_progress(value, a.goal_amount, a.goal_date)
+                with col:
+                    label = a.goal_name if isinstance(a.goal_name, str) and a.goal_name.strip() else a.name
+                    num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
+                    st.metric(f"{label}{num}", money(value), help=", ".join(h["symbol"]) or None)
+                    st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
+                    if gp["per_month"]:
+                        st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
+                                   f"for {gp['months_left']} months to reach it by {a.goal_date}.")
+                    elif gp["remaining"] == 0:
+                        st.caption("Goal reached.")
+                    else:
+                        st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
+                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
+                    if a.excluded:
+                        st.caption("Not rebalanced.")
+    if show_all and len(not_reb):
+        with st.container(border=True, key="dsec_notreb"):
+            st.subheader("Not rebalanced")
+            cols = st.columns(max(len(not_reb), 1))
+            for col, a in zip(cols, not_reb.itertuples()):
+                value, h = _acct_value(a)
+                num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
+                col.metric(f"{a.name}{num}", money(value), help=", ".join(h["symbol"]) or None)
+
+    # Per account data
+    _sg = db.symbol_groups_df().dropna(subset=["group"])
+    sym_group = dict(zip(_sg["symbol"], _sg["group"]))
+    per_acct = {}
+    unassigned_parts = []
+    for a in active.itertuples():
+        ha = holdings[holdings["account_id"] == a.id]
+        acct_tg = (db.get_ticker_targets if a.target_by == "ticker" else db.get_targets)(db.account_scope(a.id))
+        ignored = ha.iloc[0:0]
+        if min_holding > 0 and len(ha):
+            # Small leftovers with no target are left out entirely; anything with a target always counts.
+            key_col = ha["symbol"] if a.target_by == "ticker" else ha["group"]
+            has_target = key_col.map(lambda k: float(acct_tg.get(k, 0) or 0) > 0)
+            small = ha.groupby("symbol")["value"].transform("sum").fillna(0) < min_holding
+            ignored = ha[small & ~has_target]
+            ha = ha[~(small & ~has_target)]
+        if a.target_by != "ticker":
+            unassigned_parts.append(ha[ha["group"] == UNASSIGNED])
+        if a.target_by == "ticker":
+            h = by_ticker(ha)
+            tg = db.get_ticker_targets(db.account_scope(a.id))
+            pref = {sym: sym for sym in tg}
+            g_cur = current_by_group(ha)  # by real group, for the overall view
+            g_tg = rollup_ticker_targets(tg, sym_group)
+        else:
+            h = ha[ha["group"] != UNASSIGNED]
+            tg = db.get_targets(db.account_scope(a.id))
+            pref = preferred
+            g_cur, g_tg = None, tg
+        cur = current_by_group(h)
+        per_acct[a.id] = dict(a=a, h=h, cur=cur, tg=tg, pref=pref, ignored=ignored,
+                              g_cur=cur if g_cur is None else g_cur, g_tg=g_tg)
+    unassigned = pd.concat(unassigned_parts) if unassigned_parts else holdings.iloc[0:0]
+
+    _pend = db.pending_df()
+    if len(_pend):
+        st.warning(f"{len(_pend)} imported holding(s) have no account, so they aren't counted: "
+                   + ", ".join(list(dict.fromkeys(_pend["symbol"]))[:12])
+                   + ". Move them to an account in [⚙️ Settings > Accounts](?go=settings-accounts--pending).")
+    if len(unassigned):
+        st.warning(
+            "These holdings have no group yet, so they are left out of rebalancing: "
+            + ", ".join(sorted(set(unassigned["symbol"])))
+            + ". Assign them in [⚙️ Settings > Groups](?go=settings-groups), where Suggest groups can fill them in for you."
+        )
+
+    # Overall (All accounts only)
+    if show_all and len(active):
+        with st.container(border=True, key="dsec_overall"):
+            st.subheader("Overall: current vs. target")
+            all_ticker = bool(per_acct) and all(v["a"].target_by == "ticker" for v in per_acct.values())
+            cur_key, tg_key = ("cur", "tg") if all_ticker else ("g_cur", "g_tg")
+            unit = "ticker" if all_ticker else "group"
+            overall = (pd.concat([v[cur_key] for v in per_acct.values()]).groupby(level=0).sum()
+                       if per_acct else pd.Series(dtype=float))
+            implied = blended_targets([(float(v[cur_key].sum()), v[tg_key]) for v in per_acct.values() if v[tg_key]])
+            # Combined targets (Targets tab > Combined targets) win when set; otherwise the mix of each account's targets.
+            combined_t = db.get_ticker_targets(COMBINED_SCOPE) if all_ticker else db.get_targets(COMBINED_SCOPE)
+            if combined_t:
+                overall_t, note = combined_t, "Compared with your combined targets (Targets tab, Combined targets)."
+            else:
+                overall_t, note = implied, ("Compared with the value-weighted mix of each account's targets "
+                                            "(set combined targets on the Targets tab to compare with those instead).")
+            st.caption(f"Total distribution across {', '.join(active['name'])}, by {unit}. {note} "
+                       "Trades are still suggested per account below.")
+            if not all_ticker and any(v["a"].target_by == "ticker" for v in per_acct.values()):
+                st.caption("Accounts that target individual tickers are rolled up here by each ticker's group.")
+            c1, c2 = st.columns([1, 3])
+            c1.metric("Invested total", money(float(overall.sum())),
+                      help="Holdings in the accounts that get rebalanced. Uninvested cash and accounts that aren't "
+                           "rebalanced aren't included.")
+            if overall.sum() > 0:
+                with c2:
+                    if overall_t:
+                        show_allocation(allocation_table(overall, overall_t, threshold), label="Ticker" if all_ticker else "Group")
+                    else:
+                        show_current_only(overall, "Ticker" if all_ticker else "Group")
+
+    # Per account
+    all_trades = []
+    for v in per_acct.values():
+        a, h, cur, tg = v["a"], v["h"], v["cur"], v["tg"]
+        if not show_all and a.name != acct_choice:
+            continue
+        with st.container(border=True, key=f"dsec_acct_{a.id}"):
+            tax = "Roth" if a.tax_type == "roth" else "Taxable"
+            st.subheader(f"{a.name} · {tax}")
+            target_by_radio(int(a.id), a.target_by, "dash")
+            value = float(cur.sum())
+            add = float(deposits.get(a.id, 0.0))
+            cash_note = f"Invested {money(value)} · Uninvested cash {money(float(a.cash or 0))} (not counted)"
+            if add:
+                cash_note += f" · Adding {money(add)} to this rebalance"
+            st.caption(cash_note)
+            ign = v["ignored"]
+            if len(ign):
+                ign = ign.groupby("symbol")["value"].sum().fillna(0).sort_values(ascending=False)
+                st.caption(f"Ignored (under {money(min_holding)}, no target): "
+                           + ", ".join(f"{sym} {money(val)}" for sym, val in ign.items())
+                           + ". Change this in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--min-holding).")
+            if add > float(a.cash or 0) + 0.005:
+                st.warning(f"You're adding {money(add)}, more than the {money(float(a.cash or 0))} cash in this account. "
+                           "Deposit the difference before placing the buys.")
+            label = "Ticker" if a.target_by == "ticker" else "Group"
+            if not tg:
+                st.warning(f"No {'ticker' if a.target_by == 'ticker' else 'group'} targets set for this account yet. "
+                           "Set them on the Targets tab to get trade suggestions.")
+                if value > 0:
+                    show_current_only(cur, label)
+                continue
+            changes, why = plan_group_trades(cur, tg, cash_in=deposits.get(a.id, 0.0), mode=mode, threshold=threshold)
+            trades = symbol_trades(changes, h, account=a.name, tax_type=a.tax_type, preferred=v["pref"], min_trade=min_trade)
+            if value > 0 or len(trades):
+                after = values_after(cur, trades) if len(trades) else None
+                show_allocation(allocation_table(cur, tg, threshold, after=after),
+                                label="Ticker" if a.target_by == "ticker" else "Group")
+                if after is not None:
+                    st.caption("The → columns show where each line is now and where it would land if you place every suggested trade below.")
+            st.markdown(f"**Suggestion:** {why}")
+            if mode == "deposits" and value > 0:
+                show_cash_needed(a, cur, tg, threshold)
+            if a.target_by == "ticker" and len(trades):
+                # trades were planned per ticker; show each ticker's real group
+                trades["Group"] = trades["Symbol"].map(lambda x: sym_group.get(x, UNASSIGNED))
+            if len(trades):
+                show_trades(trades, show_gain=a.tax_type != "roth")  # gains only matter in taxable accounts
+                buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
+                sells = -trades.loc[trades["Amount ($)"] < 0, "Amount ($)"].sum()
+                st.caption(f"Buys {money(buys)} · Sells {money(sells)}")
+                all_trades.append(trades)
+            elif changes:
+                st.caption("All suggested trades are below your minimum trade size.")
+
+    if all_trades:
+        combined_trades = pd.concat(all_trades, ignore_index=True)
+        st.download_button(
+            "Download suggested trades (CSV)",
+            combined_trades.to_csv(index=False).encode(),
+            file_name=f"suggested_trades_{pd.Timestamp.today():%Y-%m-%d}.csv",
+            mime="text/csv",
+        )
+
+# ---------------- sectors ----------------
+with tab_sect:
+    sect_choice = tab_heading("Sectors", st.session_state.get("sect_acct", ALL), lambda: st.selectbox(
+        "Account", _acct_options, key="sect_acct", label_visibility="collapsed", on_change=_sync_acct, args=("sect_acct",),
+        help="The same account choice as the Dashboard, Holdings and Targets tabs.",
+    ))
+    show_sectors(holdings, active if sect_choice == ALL else active[active["name"] == sect_choice],
+                 "all accounts" if sect_choice == ALL else sect_choice)
+
+# ---------------- holdings ----------------
+with tab_hold:
+    names = dict(zip(accounts["name"], accounts["id"]))
+    if st.session_state.get("hold_acct") not in names:
+        st.session_state.pop("hold_acct", None)
+    if accounts.empty:
+        tab_heading("Holdings")
+        st.info("Add an account in [⚙️ Settings > Accounts](?go=settings-accounts) first.")
+    else:
+        acct_name = tab_heading(
+            "Holdings", st.session_state.get("hold_acct", next(iter(names))),
+            lambda: st.selectbox("Account", list(names), key="hold_acct", label_visibility="collapsed", on_change=_sync_acct, args=("hold_acct",),
+                                 help="The same account choice as the Dashboard, Sectors and Targets tabs."))
+        acct_id = int(names[acct_name])
+
+        st.caption("To import a CSV, use [⚙️ Settings > Import](?go=settings-import). A row with symbol CASH sets the account's uninvested cash (shown in [⚙️ Settings > Accounts](?go=settings-accounts)) "
+                   "instead of becoming a holding.")
+        h = db.holdings_df(acct_id)
+        h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")  # biggest first
+        h = h[["symbol", "shares", "price", "avg_cost", "value"]].reset_index(drop=True)
+        def _check_holdings(e: pd.DataFrame) -> str | None:
+            e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
+            if _blank(e["symbol"]).any():
+                return "give the new row a symbol."
+            if e["shares"].isna().any():
+                return "enter a share count (for CASH, the dollar amount)."
+            return None
+
+        autosave_editor(
+            h, f"hold_edit_{acct_id}",
+            save=lambda e: f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}.",
+            check=_check_holdings,
+            num_rows="dynamic",
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "symbol": st.column_config.TextColumn("Symbol", required=True),
+                "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.6f"),
+                "price": st.column_config.NumberColumn("Price", min_value=0.0, format="dollar"),
+                "avg_cost": st.column_config.NumberColumn("Avg cost / share", min_value=0.0, format="dollar",
+                                                          help="Optional. Used to estimate taxable gains."),
+                "value": st.column_config.NumberColumn("Value", format="dollar",
+                                                       help="Shares × price. Updates after each change."),
+            },
+            disabled=["value"],
+        )
+        st.caption("Changes save automatically.")
+
+        st.caption("To update prices, use **Refresh prices** at the bottom of the sidebar.")
+
+# ---------------- targets & groups ----------------
+with tab_targets:
+    scopes = {f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxable'})": db.account_scope(a.id) for a in active.itertuples()}
+    scopes[COMBINED_LABEL] = COMBINED_SCOPE
+    if st.session_state.get("targets_for") not in scopes:
+        st.session_state.pop("targets_for", None)
+    scope_label = tab_heading(
+        "Targets", st.session_state.get("targets_for", next(iter(scopes))),
+        lambda: st.selectbox("Targets for", list(scopes), key="targets_for", label_visibility="collapsed", on_change=_sync_acct,
+                             args=("targets_for",), help="The same account choice as the other tabs. "
+                             "All accounts on the Dashboard goes with Combined targets. "
+                             "Groups (in [⚙️ Settings > Groups](?go=settings-groups)) apply to every account."))
+
+    scope = scopes[scope_label]
+    acct_by = dict(zip(active["id"].map(db.account_scope), active["target_by"]))
+    all_ticker_accts = len(active) > 0 and (active["target_by"] == "ticker").all()
+
+    if scope == COMBINED_SCOPE:
+        target_by = "ticker" if all_ticker_accts else "group"
+        st.caption("Used by the Overall table on the Dashboard. Leave empty to use the mix of each account's targets. "
+                   + ("Every account targets tickers, so these are by ticker." if target_by == "ticker"
+                      else "These are by group (accounts that target tickers are rolled up by group there)."))
+    else:
+        acct_row = active[active["id"].map(db.account_scope) == scope].iloc[0]
+        target_by = target_by_radio(int(acct_row["id"]), acct_row["target_by"], "targets")
+
+    same_mode = [k for k, sc in scopes.items() if k != scope_label and
+                 (acct_by.get(sc) == target_by if sc != COMBINED_SCOPE else
+                  ("ticker" if all_ticker_accts else "group") == target_by)]
+    copy_from = st.selectbox("Start from another account's targets", ["(no)"] + same_mode, key="copy_from_sel")
+
+    def _check_targets(e: pd.DataFrame) -> str | None:
+        if target_by != "group" and _blank(e["Ticker"]).any():
+            return "give the new row a ticker."
+        tot = float(e["Target %"].fillna(0).sum())
+        if tot > 0 and abs(tot - 100) > 0.01:
+            return f"targets add up to {tot:.1f}%. They need to total 100% (or all 0 to clear them)."
+        return None
+
+    def _save_targets(e: pd.DataFrame) -> str:
+        labels = e["Group"] if target_by == "group" else e["Ticker"].astype(str).str.strip().str.upper()
+        tg = dict(zip(labels, e["Target %"].fillna(0)))
+        (db.save_targets if target_by == "group" else db.save_ticker_targets)(scope, tg)
+        return f"Targets saved for {scope_label}."
+
+    pct_col = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.5, format="%.1f")
+    # Read-only Current %: today's mix in this account (or all accounts for Combined targets).
+    if scope == COMBINED_SCOPE:
+        _scope_h = holdings[holdings["account_id"].isin(active["id"])]
+    else:
+        _scope_h = holdings[holdings["account_id"].map(db.account_scope) == scope]
+    _key = "group" if target_by == "group" else "symbol"
+    if target_by == "group":
+        _scope_h = _scope_h[_scope_h["group"] != UNASSIGNED]  # same as the Dashboard: no group, no share
+    _cur_val = _scope_h.groupby(_key)["value"].sum() if len(_scope_h) else pd.Series(dtype=float)
+    _cur_pct = (_cur_val / _cur_val.sum() * 100) if _cur_val.sum() > 0 else _cur_val * 0
+    cur_col = st.column_config.NumberColumn("Current %", format="%.1f", help="Today's share of this account's "
+                                            "invested value. Read only.")
+    if target_by == "group":
+        current_t = db.get_targets(scope) if copy_from == "(no)" else db.get_targets(scopes[copy_from])
+        t_df = pd.DataFrame({"Group": groups["name"],
+                             "Current %": [float(_cur_pct.get(g, 0.0)) for g in groups["name"]],
+                             "Target %": [current_t.get(g, 0.0) for g in groups["name"]]})
+        t_edit = autosave_editor(t_df, f"t_edit_{scope}_{copy_from}", _save_targets, _check_targets,
+                                 hide_index=True, disabled=["Group", "Current %"],
+                                 column_config={"Current %": cur_col, "Target %": pct_col})
+    else:
+        current_t = db.get_ticker_targets(scope) if copy_from == "(no)" else db.get_ticker_targets(scopes[copy_from])
+        if scope == COMBINED_SCOPE:
+            held = holdings[holdings["account_id"].isin(active["id"])]["symbol"]
+        else:
+            held = holdings[holdings["account_id"].map(db.account_scope) == scope]["symbol"]
+        syms = list(dict.fromkeys([*sorted(set(held)), *sorted(current_t)]))
+        t_df = pd.DataFrame({"Ticker": syms, "Current %": [float(_cur_pct.get(x, 0.0)) for x in syms],
+                             "Target %": [current_t.get(x, 0.0) for x in syms]})
+        st.caption("Add a row to target a ticker you don't own yet; buys go straight into it. "
+                   "Leave a ticker at 0 to sell out of it in a full rebalance.")
+        t_edit = autosave_editor(t_df, f"tt_edit_{scope}_{copy_from}", _save_targets, _check_targets,
+                                 hide_index=True, num_rows="dynamic", disabled=["Current %"],
+                                 column_config={"Ticker": st.column_config.TextColumn(required=True),
+                                                "Current %": cur_col, "Target %": pct_col})
+
+    total = float(t_edit["Target %"].fillna(0).sum())
+    st.caption(f"Total: {total:.1f}%. Changes save automatically once the total is 100%.")
+    if copy_from != "(no)":
+        if st.button(f"Use {copy_from}'s targets for {scope_label}", type="primary",
+                     disabled=(total > 0 and abs(total - 100) > 0.01)):
+            st.toast(_save_targets(t_edit), icon="✅")
+            st.session_state.pop("copy_from_sel", None)
+            st.rerun()
+
+# ---------------- accounts ----------------

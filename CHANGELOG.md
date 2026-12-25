@@ -1,0 +1,197 @@
+# Changelog
+
+Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
+
+## 1.5.3 (Dec 25)
+- Number boxes (drift threshold, ignore amounts, cash to add) accept any amount instead of only multiples of their +/− step.
+
+## 1.5.2 (Dec 25)
+- Settings links now still work when a browser blocks the page script (e.g. Brave Shields): they open Settings in a new tab.
+- Import recognizes more broker cash labels as uninvested cash (Fidelity FCASH/CORE**, Cash & Equivalents, Uninvested cash, Settled cash and others).
+
+## 1.5.1 (Dec 25)
+- Dashboard tables: current and after-trades values now share a column ("12.8% → 50.0%", "-37.2 → 0.0"), so the table has two fewer columns. Target % comes before them.
+
+## 1.5.0 (Dec 25)
+- Excluded and savings goals are now separate. *Excluded* only keeps an account out of rebalancing; any account with a goal amount (excluded or not) shows as a savings goal. Excluded accounts without a goal appear in a new "Not rebalanced" card on the Dashboard.
+- Getting started no longer has the optional savings goal step.
+- Settings > Accounts: goal name, amount and date moved to their own Savings goals table below the accounts table, so the accounts table fits a laptop screen. "Account # (last 4)" is now "Last 4".
+
+## 1.4.0 (Dec 25)
+- New "Getting started" steps above the tabs: add accounts, import holdings, assign groups, set targets (plus an optional savings goal). Each step checks itself off from your data and links to the right place; the box disappears once you're set up. Hide it any time; Settings > About brings it back.
+- A new install starts with no accounts and nothing specific to one person: example text, the CSV template, the sample file and the README use made-up accounts and numbers. Your existing data isn't changed.
+- Account last 4 is optional (some accounts, like crypto exchanges, don't have one); accounts match by name too.
+- Imported rows with no matching account are no longer dropped: they wait in Settings > Accounts, where you can move them to an account or delete them. Automatic import keeps them this way; a manual import offers "Decide later" alongside picking an account. They're never counted or traded until moved.
+- Settings > Accounts shows ⚠️ in the menu when holdings are waiting for an account (with the count) or when there are no accounts, and the Dashboard warns with a link.
+- You can import before adding any accounts; rows wait with no account until you add one.
+- Mentions of Settings in messages (e.g. "Settings > Accounts") are now links that open Settings at that section. The Dashboard's no-group warning uses one instead of a separate button.
+- Following one of those links outlines the setting it refers to (e.g. the drift threshold) until you change it, pick another section, or close Settings.
+- Sidebar: the disclaimer and version now sit at the bottom of the sidebar, below a faint divider.
+
+## 1.3.1 (Dec 25)
+- Dashboard: "Target by" sits directly above its choices, and section headers have a little space below them.
+
+## 1.3.0 (Dec 25)
+- Settings > Appearance: new Theme color choice (Default, Blue, Teal, Green, Purple, Orange, Gray), with a lighter shade in dark mode. Works with every theme setting.
+- Dashboard: each section (savings goals, overall, each account) is now a bordered card with a shaded header, with less empty space between sections.
+- Targets: removed the redundant "Target percentages" header.
+- Prices: coins with several possible Yahoo ids (like SGB) now try them one at a time and remember the one that works, so the console no longer shows "symbol may be delisted" errors.
+- Fixed a Streamlit deprecation warning in the console when switching back to the system theme.
+
+## 1.2.4 (Dec 25)
+- Suggest groups: Select all, Select none, Apply checked and Discard suggestions buttons show their full text.
+- When tickers have no group: Settings > Groups shows a count in the menu, a warning listing them, and Suggest groups opens automatically. The Dashboard warning has a button that jumps there.
+- Settings: Groups now comes before Market data.
+- Sidebar: a divider between Mode and Cash to add.
+
+## 1.2.3 (Dec 25)
+- Sidebar: the app name is at the top; "Mode" is now a heading the same size as "Cash to add", and the "Rebalancing settings" title is gone.
+- Stablecoins USDT (Tether) and USDC are now recognized: priced from Yahoo (USDT-USD, USDC-USD) and grouped as Crypto.
+- Settings: Market data moved up next to Import, and faint dividers now separate the setup sections, the app-wide ones (Appearance, Backup) and About.
+
+## 1.2.2 (Dec 24)
+- Sidebar: "Prices as of" fits on one line; hover it to see the source (Yahoo Finance or CSV import).
+- Sidebar: the available cash amount lines up with the account name.
+- Main tabs restyled as folder tabs; the selected tab is filled with the theme color.
+- Hid Streamlit's own top-right menu and Deploy button, so Settings > Appearance is the one place to choose the theme.
+- Settings > Appearance: the Dark mode switch is now a Theme choice of Use system default, Light or Dark.
+
+## 1.2.1 (Dec 24)
+- Sidebar: Cash to add is more compact. Each account's available cash is a clickable amount on the same line as the account name, with the entry box below.
+- Sidebar: the "Prices as of" line sits right under Refresh prices.
+
+## 1.2.0 (Dec 24)
+- "Combined view (optional)" in the Targets account list is renamed "Combined targets (optional)".
+- The app version now shows in small text at the bottom of the sidebar; click it to open Settings > About.
+- Removed the Overall view setting (sidebar and Settings). The Dashboard's Overall table now uses your combined targets when set, and the mix of each account's targets otherwise.
+- Refresh prices moved to the bottom of the sidebar.
+- Drift threshold removed from the sidebar again; it's in ⚙️ Settings > Rebalancing.
+- Import a file: rows with no account are no longer sent to an account automatically. The app lists them and asks which account they go to (or skip them); Import waits until you choose.
+- Settings: "Data & backup" is renamed "Backup".
+- About: What's new, Changelog and README are collapsed by default; click one to expand it.
+- Settings > Groups: Suggest groups automatically is now at the top, collapsed until you click it.
+- Main tabs are now larger outlined buttons; the selected tab is filled and bold so it's obvious which one you're on (light and dark mode).
+- New Settings > Appearance: Dark mode switch and a Text size slider (Small, Default, Large, Extra large). Both are saved and apply right away.
+
+## 1.1.0 (Dec 24)
+- Setup moved into ⚙️ Settings: the Accounts tab is now Settings > Accounts, groups and ticker groups (with Suggest groups) are Settings > Groups, and CSV import joins automatic import in Settings > Import.
+- The main tabs are now Dashboard, Sectors, Holdings and Targets. Holdings is just your holdings table.
+- Settings opens from a cog icon at the right end of the tab bar (it stays visible while scrolling) instead of a sidebar button.
+
+## 1.0.0 (Dec 24)
+- Settings: sections are now tabs down the left side (Auto-import, Rebalancing, Market data, Data & backup, About).
+- New About tab: version, where your files are, market data dates, library versions, a short what's-new summary, and the changelog and README right in the app.
+- Drift threshold is back in the sidebar under Rebalancing settings (still in Settings too; the two stay in step).
+- The launcher is renamed to "Portfolio Rebalancer.bat".
+- Version numbers now look like 1.0.0.
+- Faster start: the bundled Python now comes precompiled (full zip only; download it once to get this).
+- The browser now opens only once the app is ready, so you no longer have to refresh a "can't connect" page.
+
+## #44 (Dec 18)
+- Fixed: Songbird (SGB) prices; it now uses Yahoo's SGB12186-USD (or SGB1-USD) listing.
+
+## #43 (Dec 18)
+- Targets & groups: read-only Current % column next to Target % (today's mix for the selected account).
+- README and CHANGELOG now sit in the main Portfolio Rebalancer folder, next to the Start file (no longer inside app). The old README.txt quick start is merged into README.md.
+
+## #42 (Dec 18)
+- Fixed: a new Holdings row (like CASH) vanished before you could enter its shares; it now waits until shares are filled in.
+- Added this changelog.
+- Holdings tab table: read-only Value column (shares × price), sorted by value, high to low.
+
+## #41 (Dec 18)
+- Account dropdown pinned in the frozen header on Dashboard, Sectors, Holdings and Targets & groups.
+- Removed the "Suggested trades only" box from the Dashboard (the note stays in the sidebar).
+
+## #40
+- Dashboard table: Target value moved right after Value.
+
+## #39
+- Dashboard table back to its earlier column order (the #38 reorder and Difference column removed).
+
+## #38
+- Dashboard table columns reordered and a Difference ($) column added. Undone in #39.
+
+## #37
+- Price refresh result is a one-line note instead of a box.
+- Tighter sidebar spacing.
+- Cash to add explanation moved into a tooltip.
+
+## #36
+- One account choice shared by Dashboard, Sectors, Holdings and Targets (and the sidebar's Cash to add).
+
+## #35
+- Frozen tab headings show the selected account.
+
+## #34
+- Dashboard holdings tables sorted by value, high to low.
+
+## #33
+- Settings window set to 1000px wide.
+
+## #32
+- New setting: ignore holdings worth less than a set value (untargeted holdings only, per account).
+- Settings window narrowed to medium width.
+
+## #31
+- Fixed: tabs jumped back to Dashboard after a one-time message at the top disappeared.
+
+## #30
+- Crypto coins (BTC, ETH, SOL, ADA, BNB, DOGE, XRP, SGB, ONE and ~30 more) built in: grouped as Crypto, priced from Yahoo's coin quotes (SOL-USD, not the SOL stock), counted as Crypto in Sectors.
+
+## #29
+- Settings opens as a centered window again (side panel removed).
+
+## #28
+- Suggest groups recognizes crypto and gold/silver funds by fund name when Yahoo's category is missing or misleading.
+
+## #27
+- Settings changes update the page behind it immediately; Settings stays open.
+- Fixed: "Get everything within ±X pts" cash amount was too low (underweight holdings weren't counted). Shows "Not possible" when a 0% target makes it unreachable.
+
+## #26
+- Refresh prices moved back to the top of the sidebar.
+
+## #25
+- Tables save automatically as you edit (no Save buttons). Targets save once they total 100%; deleting an account asks first.
+- Refresh sector data moved into Settings; new tickers get sector data automatically.
+- Fixed: tickers Yahoo didn't answer for were stuck as Unknown in Sectors.
+
+## #24
+- Select all / Select none for suggested groups.
+
+## #23
+- Sectors: Bars / Pie chart switch.
+- Fixed: frozen headers kept a dark background after switching to light mode.
+
+## #22
+- Settings window (⚙️ at the bottom of the sidebar): auto-import, rebalancing defaults, market data, backup and restore.
+- Auto-import: the newest CSV with "holdings" in its name in the data folder (or a chosen folder) is imported when it changes.
+- Sectors moved to its own tab.
+- Uploaded CSV clears after a manual import.
+- Commas in all dollar values; clearer edge under the frozen headers.
+
+## #21
+- CSV import reads most broker exports as-is (Schwab, Fidelity, Vanguard, E*TRADE and others): loose header matching, title/total/disclaimer rows skipped, total cost basis turned into average cost, combined "Roth IRA ••••5678" account values split.
+
+## #20
+- Sectors view: holdings by sector, looking through funds to their own sector mix.
+
+## #19
+- Dashboard shows the current distribution even with no targets.
+- Groups / Individual tickers switch on the Dashboard.
+
+## Earlier (Dec 17)
+- First version: holdings by hand or CSV, group targets and drift threshold, current vs. target overall and per account, Taxable/Roth trade labels, Buy only mode, a savings account as a savings goal, trades suggested only.
+- Portable Windows app (no Python install) with a small app-only update zip.
+- CSV `account` and `last_4` columns.
+- Everything editable saved in the data folder.
+- Optional per-ticker targets.
+- Dashboard account picker.
+- Suggest groups (built-in list of ~310 funds with names, Yahoo for the rest), Crypto and Commodities groups.
+- Uninvested cash kept out of balances and targets; sidebar Cash to add with clickable Available cash.
+- Buy/sell rows colored green/red; After trades % preview; real group shown on trades.
+- Refresh prices with as-of time and an on-start option.
+- Est. gain hidden for Roth.
+- Cash needed to reach targets in Buy only mode.
+- Settings save on first entry; frozen tabs and headings; Target percentages above Groups.

@@ -1,0 +1,621 @@
+import pandas as pd
+import pytest
+
+from portfolio import db
+from portfolio.importer import parse_holdings_csv, resolve_accounts
+from portfolio.rebalance import (
+    allocation_table,
+    blended_targets,
+    current_by_group,
+    by_ticker,
+    cash_needed,
+    goal_progress,
+    plan_group_trades,
+    rollup_ticker_targets,
+    symbol_trades,
+    values_after,
+)
+
+TARGETS = {"US Stocks": 60, "International Stocks": 30, "Bonds": 10}
+
+
+def holdings(rows):
+    df = pd.DataFrame(rows, columns=["symbol", "group", "shares", "price", "avg_cost"])
+    df["value"] = df["shares"] * df["price"]
+    return df
+
+
+def test_allocation_and_drift():
+    cur = pd.Series({"US Stocks": 7000.0, "International Stocks": 2000.0, "Bonds": 1000.0})
+    t = allocation_table(cur, TARGETS, threshold=5).set_index("Group")
+    assert t.loc["US Stocks", "Drift (pts)"] == pytest.approx(10)
+    assert t.loc["US Stocks", "Out of band"]
+    assert not t.loc["Bonds", "Out of band"]
+
+
+def test_full_rebalance_balances_and_hits_target():
+    cur = pd.Series({"US Stocks": 7000.0, "International Stocks": 2000.0, "Bonds": 1000.0})
+    ch, _ = plan_group_trades(cur, TARGETS, mode="full", threshold=5)
+    assert sum(ch.values()) == pytest.approx(0)
+    assert ch["US Stocks"] == pytest.approx(-1000)
+    assert ch["International Stocks"] == pytest.approx(1000)
+
+
+def test_within_band_no_trades():
+    cur = pd.Series({"US Stocks": 6200.0, "International Stocks": 2900.0, "Bonds": 900.0})
+    ch, why = plan_group_trades(cur, TARGETS, mode="full", threshold=5)
+    assert ch == {}
+    assert "within" in why
+
+
+def test_deposits_only_never_sells_and_spends_exactly_deposit():
+    cur = pd.Series({"US Stocks": 7000.0, "International Stocks": 2000.0, "Bonds": 1000.0})
+    ch, _ = plan_group_trades(cur, TARGETS, mode="deposits", cash_in=500)
+    assert all(v >= 0 for v in ch.values())
+    assert sum(ch.values()) == pytest.approx(500)
+    assert "US Stocks" not in ch  # overweight group gets nothing
+    assert ch["International Stocks"] > ch["Bonds"]
+
+
+def test_deposits_only_large_deposit_reaches_target():
+    cur = pd.Series({"US Stocks": 7000.0, "International Stocks": 2000.0, "Bonds": 1000.0})
+    ch, _ = plan_group_trades(cur, TARGETS, mode="deposits", cash_in=5000)
+    after = {g: cur.get(g, 0) + ch.get(g, 0) for g in TARGETS}
+    assert sum(ch.values()) == pytest.approx(5000)
+    assert after["International Stocks"] / 15000 == pytest.approx(0.3, abs=1e-9)
+
+
+def test_cash_only_counts_when_added():
+    cur = current_by_group(holdings([("VTI", "US Stocks", 10, 100, None), ("BND", "Bonds", 10, 100, None)]))
+    t = {"US Stocks": 50, "Bonds": 50}
+    ch, why = plan_group_trades(cur, t, mode="deposits")
+    assert ch == {} and "Cash to add" in why
+    ch, _ = plan_group_trades(cur, t, mode="deposits", cash_in=1000)
+    assert ch == {"US Stocks": pytest.approx(500), "Bonds": pytest.approx(500)}
+
+
+def test_full_rebalance_with_cash_in_nets_to_cash_in():
+    cur = pd.Series({"US Stocks": 7000.0, "Bonds": 3000.0})
+    ch, _ = plan_group_trades(cur, {"US Stocks": 50, "Bonds": 50}, mode="full", cash_in=2000)
+    assert sum(ch.values()) == pytest.approx(2000)
+    assert ch["US Stocks"] == pytest.approx(-1000) and ch["Bonds"] == pytest.approx(3000)
+
+
+def test_targets_must_sum_to_100():
+    ch, why = plan_group_trades(pd.Series({"US Stocks": 1.0}), {"US Stocks": 90})
+    assert ch == {} and "100" in why
+
+
+def test_taxable_sells_lowest_gain_first_and_labels():
+    h = holdings([
+        ("VTI", "US Stocks", 10, 100, 50),   # big gain
+        ("ITOT", "US Stocks", 10, 100, 110),  # loss
+    ])
+    tr = symbol_trades({"US Stocks": -500}, h, account="Brokerage", tax_type="taxable", preferred={})
+    assert list(tr["Symbol"]) == ["ITOT"]
+    assert tr["Tax"].iloc[0] == "Taxable"
+    assert tr["Est. gain ($)"].iloc[0] == pytest.approx(-50)
+
+
+def test_roth_label_and_preferred_buy():
+    h = holdings([("VXUS", "International Stocks", 10, 60, None)])
+    tr = symbol_trades({"International Stocks": 300}, h, account="Roth IRA", tax_type="roth",
+                       preferred={"International Stocks": "IXUS"})
+    assert tr.iloc[0]["Symbol"] == "IXUS" and tr.iloc[0]["Tax"] == "Roth"
+
+
+def test_min_trade_filter():
+    h = holdings([("VTI", "US Stocks", 10, 100, None)])
+    tr = symbol_trades({"US Stocks": 10}, h, account="x", tax_type="roth", preferred={}, min_trade=25)
+    assert tr.empty
+
+
+def test_blended_targets():
+    b = blended_targets([(3000, {"US Stocks": 100}), (1000, {"Bonds": 100})])
+    assert b == {"US Stocks": 75, "Bonds": 25}
+
+
+def test_goal_progress():
+    gp = goal_progress(20000, 50000, "2028-06-01", today=pd.Timestamp("2026-12-01"))
+    assert gp["remaining"] == 30000 and gp["months_left"] == 18
+    assert gp["per_month"] == pytest.approx(30000 / 18)
+
+
+def test_csv_aliases():
+    csv = "Account Number,Symbol,Quantity,Last Price,Average Cost\n...9012,sgov,\"1,000\",$100.40,$100.10\n"
+    df, warns = parse_holdings_csv(csv)
+    assert df.loc[0, "symbol"] == "SGOV" and df.loc[0, "shares"] == 1000 and df.loc[0, "price"] == 100.40
+    assert df.loc[0, "last_4"] == "9012" and df.loc[0, "account"] is None
+    assert not warns
+
+
+ACCTS = pd.DataFrame({"id": [1, 2, 3], "name": ["Brokerage", "Roth IRA", "Savings"],
+                      "number": ["1234", None, "9012"]})
+
+
+def test_account_and_last4_columns():
+    csv = ("account,last_4,symbol,shares\n"
+           "brokerage,,VTI,1\n"          # name only
+           ",9012,SGOV,1\n"                # last 4 only
+           "Savings,9012,SGOV,2\n"   # both agree
+           "Roth IRA,1234,VXUS,1\n"        # conflict -> skipped
+           "Roth IRA,9999,VXUS,1\n"        # unknown last 4, name fallback
+           "Brokerage 2,,QQQ,1\n"          # unknown name -> skipped
+           ",,BND,1\n")                    # neither -> default
+    df, _ = parse_holdings_csv(csv)
+    ids, warns = resolve_accounts(df, ACCTS, default_id=1)
+    assert list(ids) == [1, 3, 3, None, 2, None, 1]
+    assert len(warns) == 3
+
+
+def test_last4_leading_zero_restored():
+    df, _ = parse_holdings_csv("last_4,symbol,shares\n42,VTI,1\n")
+    assert df.loc[0, "last_4"] == "0042"
+
+
+def test_db_roundtrip_and_9012_excluded(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "t.db"))
+    db.init_db()
+    accts = db.accounts_df()
+    savings = accts[accts["number"] == "9012"].iloc[0]
+    assert savings["excluded"] == 1
+    assert db.find_account("...9012") == savings["id"]
+    db.replace_holdings(int(savings["id"]), pd.DataFrame([{"symbol": "sgov", "shares": 10, "price": 100}]))
+    h = db.holdings_df(int(savings["id"]))
+    assert h.loc[0, "group"] == "Cash Equivalents" and h.loc[0, "value"] == 1000
+    db.save_targets("acct:1", {"US Stocks": 100, "Bonds": 0})
+    assert db.get_targets("acct:1") == {"US Stocks": 100}
+
+
+def test_ticker_targets_rebalance():
+    h = by_ticker(holdings([("VTI", "US Stocks", 10, 100, 80), ("VOO", "US Stocks", 10, 100, 90),
+                            ("OLD", "US Stocks", 5, 100, 120)]))
+    cur = current_by_group(h)
+    ch, _ = plan_group_trades(cur, {"VTI": 60, "VOO": 30, "SCHD": 10}, mode="full", threshold=5)
+    assert ch["OLD"] == pytest.approx(-500)          # not in targets -> sold
+    assert ch["SCHD"] == pytest.approx(250)          # new ticker bought
+    tr = symbol_trades(ch, h, account="Roth IRA", tax_type="roth", preferred={"VTI": "VTI", "VOO": "VOO", "SCHD": "SCHD"})
+    assert {"OLD", "SCHD"} <= set(tr["Symbol"])
+    assert tr.loc[tr["Symbol"] == "OLD", "Action"].iloc[0] == "SELL"
+    assert tr.loc[tr["Symbol"] == "SCHD", "Action"].iloc[0] == "BUY"
+
+
+def test_rollup_ticker_targets():
+    r = rollup_ticker_targets({"VTI": 50, "VOO": 20, "VXUS": 30},
+                              {"VTI": "US Stocks", "VOO": "US Stocks"})
+    assert r == {"US Stocks": 70, "Unassigned": 30}
+
+
+def test_migration_and_ticker_targets(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "old.db"
+    old_schema = db.SCHEMA.replace(",\n    target_by   TEXT NOT NULL DEFAULT 'group'   -- 'group' or 'ticker'", "")
+    con = sqlite3.connect(path); con.executescript(old_schema)
+    con.execute("INSERT INTO accounts(name, tax_type) VALUES ('My Roth', 'roth')"); con.commit(); con.close()
+    monkeypatch.setenv("PORTFOLIO_DB", str(path))
+    db.init_db()
+    a = db.accounts_df()
+    assert list(a["name"]) == ["My Roth"] and a.loc[0, "target_by"] == "group"   # data kept, column added
+    db.set_target_by(1, "ticker")
+    db.save_ticker_targets("acct:1", {"vti": 90, "cash": 10, "": 5, "X": 0})
+    assert db.get_ticker_targets("acct:1") == {"VTI": 90}
+    assert db.accounts_df().loc[0, "target_by"] == "ticker"
+
+
+from portfolio.classify import category_to_group, suggest_groups
+
+
+@pytest.mark.parametrize("cat,qt,country,expected", [
+    ("Large Blend", "ETF", None, "US Stocks"),
+    ("Foreign Large Blend", "ETF", None, "International Stocks"),
+    ("Diversified Emerging Mkts", "MUTUALFUND", None, "International Stocks"),
+    ("Intermediate Core Bond", "ETF", None, "Bonds"),
+    ("World Bond-USD Hedged", "ETF", None, "Bonds"),
+    ("Ultrashort Bond", "ETF", None, "Cash Equivalents"),
+    (None, "MONEYMARKET", None, "Cash Equivalents"),
+    (None, "EQUITY", "United States", "US Stocks"),
+    (None, "EQUITY", "Taiwan", "International Stocks"),
+    ("Digital Assets", "ETF", None, "Crypto"),
+    ("Commodities Focused", "ETF", None, "Commodities"),
+    ("Commodities Broad Basket", "ETF", None, "Commodities"),
+    ("Equity Precious Metals", "ETF", None, "Commodities"),
+    (None, "CRYPTOCURRENCY", None, "Crypto"),
+    ("Moderate Allocation", "MUTUALFUND", None, None),
+    (None, "ETF", None, None),
+])
+def test_category_to_group(cat, qt, country, expected):
+    assert category_to_group(cat, qt, country) == expected
+
+
+def test_suggest_groups_builtin_then_yahoo():
+    calls = []
+
+    def fake(sym):
+        calls.append(sym)
+        return {"AAPL": {"quoteType": "EQUITY", "country": "United States", "longName": "Apple Inc."},
+                "XYZW": None}.get(sym)
+
+    rows = {r["Ticker"]: r for r in suggest_groups(["vti", "SGOV", "AAPL", "XYZW"], fetch=fake)}
+    assert rows["VTI"]["Suggested group"] == "US Stocks" and rows["VTI"]["Source"] == "Built-in list"
+    assert rows["SGOV"]["Suggested group"] == "Cash Equivalents"
+    assert suggest_groups(["IBIT"], fetch=fake)[0]["Suggested group"] == "Crypto"
+    assert suggest_groups(["IAU"], fetch=fake)[0]["Suggested group"] == "Commodities"
+    assert rows["AAPL"]["Suggested group"] == "US Stocks" and rows["AAPL"]["Name"] == "Apple Inc."
+    assert rows["XYZW"]["Suggested group"] is None
+    assert calls == ["AAPL", "XYZW"]  # built-in tickers have a name and group, so no internet needed
+    assert rows["VTI"]["Name"]
+    offline = suggest_groups(["AAPL"], use_internet=False, fetch=fake)
+    assert offline[0]["Suggested group"] is None and len(calls) == 2
+
+
+def test_cash_rows_become_account_cash(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "c.db"))
+    db.init_db()
+    df = pd.DataFrame([
+        {"symbol": "VOO", "shares": 2, "price": 500, "avg_cost": 400},
+        {"symbol": "CASH", "shares": 1946.26, "price": 1, "avg_cost": None},
+    ])
+    db.replace_holdings(2, df)
+    assert list(db.holdings_df(2)["symbol"]) == ["VOO"]
+    assert db.accounts_df().set_index("id").loc[2, "cash"] == pytest.approx(1946.26)
+    db.save_symbol_groups(pd.DataFrame([{"symbol": "CASH", "group": "Cash"}]))
+    assert "CASH" not in set(db.symbol_groups_df()["symbol"])
+    # no CASH row in a later import leaves cash alone
+    db.replace_holdings(2, df.iloc[:1])
+    assert db.accounts_df().set_index("id").loc[2, "cash"] == pytest.approx(1946.26)
+
+
+def test_migration_moves_old_cash_holding(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "m.db"))
+    db.init_db()
+    with db.connect() as c:  # the way the older version stored it
+        c.execute("INSERT INTO holdings(account_id, symbol, shares, price) VALUES (2, 'CASH', 100, 1)")
+        c.execute("INSERT INTO holdings(account_id, symbol, shares, price) VALUES (2, 'VOO', 1, 500)")
+        c.execute("UPDATE accounts SET cash = 5 WHERE id = 2")
+        c.execute("INSERT INTO ticker_targets VALUES ('acct:2', 'CASH', 5), ('acct:2', 'Cash', 5), ('acct:2', 'VOO', 90)")
+    db.init_db()
+    assert list(db.holdings_df(2)["symbol"]) == ["VOO"]
+    assert db.accounts_df().set_index("id").loc[2, "cash"] == pytest.approx(105)
+    assert db.get_ticker_targets("acct:2") == {"VOO": 90}
+
+
+def test_cash_v2_migration(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "v1.db"
+    monkeypatch.setenv("PORTFOLIO_DB", str(path))
+    db.init_db()
+    with db.connect() as c:  # simulate a database from before this change
+        c.execute("DELETE FROM settings WHERE key = 'cash_v2'")
+        c.execute("UPDATE groups SET name = 'Cash' WHERE name = 'Cash Equivalents'")
+        c.execute("INSERT INTO targets VALUES ('acct:1', 'US Stocks', 90), ('acct:1', 'Cash', 10)")
+        c.execute("INSERT INTO ticker_targets VALUES ('acct:2', 'VOO', 95), ('acct:2', 'Cash', 5)")
+    db.init_db()
+    assert db.get_targets("acct:1") == {"US Stocks": 90}
+    assert db.get_ticker_targets("acct:2") == {"VOO": 95}
+    assert "Cash" not in set(db.groups_df()["name"]) and "Cash Equivalents" in set(db.groups_df()["name"])
+    assert dict(zip(db.symbol_groups_df()["symbol"], db.symbol_groups_df()["group"]))["SGOV"] == "Cash Equivalents"
+    db.init_db()  # runs once only
+    db.save_targets("acct:1", {"US Stocks": 90, "Cash Equivalents": 10})
+    db.init_db()
+    assert db.get_targets("acct:1") == {"US Stocks": 90, "Cash Equivalents": 10}
+
+
+def test_every_builtin_ticker_has_a_name():
+    from portfolio.classify import BUILTIN
+    from portfolio.fund_names import NAMES
+    assert set(BUILTIN) <= set(NAMES) and all(NAMES[t] for t in BUILTIN)
+
+
+def test_yahoo_fills_only_missing_values(monkeypatch):
+    import portfolio.classify as cl
+    monkeypatch.setitem(cl.BUILTIN, "NEWX", "US Stocks")      # group known, name missing
+    fake = lambda s: {"quoteType": "ETF", "category": "Foreign Large Blend", "longName": "New Fund X"}
+    r = cl.suggest_groups(["NEWX"], fetch=fake)[0]
+    assert r["Name"] == "New Fund X" and r["Suggested group"] == "US Stocks"   # built-in group kept
+    assert r["Source"] == "Built-in list + Yahoo: name"
+
+
+def test_after_trades_preview():
+    h = holdings([("VTI", "US Stocks", 70, 100, None), ("BND", "Bonds", 30, 100, None)])
+    cur = current_by_group(h)
+    t = {"US Stocks": 50, "Bonds": 50}
+    ch, _ = plan_group_trades(cur, t, mode="full", cash_in=1000)
+    tr = symbol_trades(ch, h, account="x", tax_type="roth", preferred={})
+    after = values_after(cur, tr)
+    tbl = allocation_table(cur, t, 5, after=after).set_index("Group")
+    assert tbl.loc["US Stocks", "After trades %"] == pytest.approx(50)
+    assert tbl.loc["Bonds", "After drift (pts)"] == pytest.approx(0)
+    assert after.sum() == pytest.approx(11000)
+
+
+def test_refresh_prices(tmp_path, monkeypatch):
+    from portfolio.prices import prices_as_of, refresh_prices
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.replace_holdings(1, pd.DataFrame([{"symbol": "VTI", "shares": 1, "price": 100},
+                                         {"symbol": "ZZZZ", "shares": 1, "price": 5}]))
+    assert prices_as_of().startswith("Prices: from your last import")
+    res = refresh_prices(fetch=lambda s: {"VTI": 123.45}.get(s))
+    assert res["updated"] == 1 and res["failed"] == ["ZZZZ"] and res["error"] is None
+    h = db.holdings_df(1).set_index("symbol")
+    assert h.loc["VTI", "price"] == 123.45 and h.loc["ZZZZ", "price"] == 5
+    assert prices_as_of().startswith("Prices as of ") and "Yahoo Finance" in prices_as_of()
+    bad = refresh_prices(fetch=lambda s: None)
+    assert bad["updated"] == 0 and bad["error"]
+
+
+def test_cash_needed_reaches_targets_without_selling():
+    cur = pd.Series({"US Stocks": 7000.0, "Bonds": 3000.0})
+    t = {"US Stocks": 50, "Bonds": 50}
+    n = cash_needed(cur, t, threshold=5)
+    assert n["exact"] == pytest.approx(4000)                 # 14,000 total -> 7,000 / 7,000
+    assert n["in_band"] == pytest.approx(7000 / 0.55 - 10000)
+    ch, _ = plan_group_trades(cur, t, mode="deposits", cash_in=n["exact"])
+    assert ch == {"Bonds": pytest.approx(4000)}
+    n0 = cash_needed(pd.Series({"US Stocks": 9000.0, "OLD": 1000.0}), {"US Stocks": 100}, threshold=5)
+    assert n0["exact"] == 0 and n0["blocked"] == ["OLD"] and n0["in_band"] == pytest.approx(10000)
+
+
+def test_sector_weights_from_yahoo():
+    from portfolio.sectors import weights_from_yahoo
+    assert weights_from_yahoo({"quoteType": "EQUITY", "sector": "Technology"}, None, None) == {"Technology": 1.0}
+    assert weights_from_yahoo({"quoteType": "EQUITY"}, None, None) == {}
+    w = weights_from_yahoo({"quoteType": "MUTUALFUND"},
+                           {"technology": 0.5, "healthcare": 0.5},
+                           {"stockPosition": 0.6, "bondPosition": 0.38, "cashPosition": 0.02})
+    assert w == pytest.approx({"Technology": 0.3, "Health Care": 0.3, "Bonds": 0.38, "Cash Equivalents": 0.02})
+
+
+def test_sector_exposure_and_refresh(tmp_path, monkeypatch):
+    from portfolio import sectors
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "s.db"))
+    db.init_db()
+    h = pd.DataFrame({"symbol": ["VOO", "NVDA", "BND", "XYZ"], "group": ["US Stocks", "US Stocks", "Bonds", "US Stocks"],
+                      "value": [10000.0, 3000.0, 2000.0, 500.0], "account_id": [1, 1, 1, 1]})
+    data = {"VOO": {"Technology": 0.33, "Financials": 0.67}, "NVDA": {"Technology": 1.0}, "XYZ": {}}
+    res = sectors.refresh(["VOO", "NVDA", "XYZ"], fetch=lambda s: data.get(s))
+    assert res["updated"] == 3 and res["missing"] == ["XYZ"]
+    assert sectors.symbols_needing_data(h) == []          # XYZ saved as empty: no endless re-asking
+    summ = sectors.summary(sectors.exposure(h, sectors.load_weights())).set_index("Sector")
+    assert summ.loc["Technology", "Value"] == pytest.approx(3300 + 3000)
+    assert summ.loc["Bonds", "Value"] == 2000 and summ.loc["Unknown", "Value"] == 500
+    assert summ["%"].sum() == pytest.approx(100)
+    assert summ.loc["Technology", "Biggest contributors"].startswith("VOO $3.3k, NVDA $3.0k")
+    off = sectors.refresh(["VOO"], fetch=lambda s: None)
+    assert off["error"] and sectors.load_weights()["VOO"]  # offline keeps saved data
+
+
+def test_broker_headers_schwab_style():
+    csv = ('"Positions for account Brokerage ...4321 as of 09:41 PM ET"\n""\n'
+           '"Symbol","Description","Qty (Quantity)","Price","Mkt Val (Market Value)","Cost Basis"\n'
+           '"VTI","VANGUARD","10","$280.50","$2,805.00","$2,100.00"\n'
+           '"AAPL","APPLE","5","N/A","$1,000.00","--"\n'
+           '"Cash & Cash Investments","--","--","--","$512.34","--"\n'
+           '"Account Total","--","--","--","$4,317.34","$2,100.00"\n')
+    df, warns = parse_holdings_csv(csv)
+    assert list(df["symbol"]) == ["VTI", "AAPL", "CASH"]
+    assert set(df["last_4"]) == {"4321"}
+    vti = df.iloc[0]
+    assert vti["avg_cost"] == 210.0 and vti["price"] == 280.5
+    assert df.iloc[1]["price"] == 200.0  # from market value / shares
+    assert df.iloc[2]["shares"] * df.iloc[2]["price"] == 512.34
+    assert any("title line" in w for w in warns)
+
+
+def test_broker_headers_fidelity_style():
+    csv = ("Account Number,Account Name,Symbol,Description,Quantity,Last Price,Current Value,Cost Basis Total,"
+           "Average Cost Basis\n"
+           "Z12344321,Brokerage,SPAXX**,MONEY MARKET,,,$1234.56,,\n"
+           "Z12344321,Brokerage,FXAIX,500 INDEX,12.5,$210.00,$2625.00,$2000.00,\n"
+           "Z12344321,Brokerage,Pending Activity,,,,$-50.00,,\n\n"
+           '"The data and information in this spreadsheet is provided to you solely for your use"\n')
+    df, _ = parse_holdings_csv(csv)
+    assert list(df["symbol"]) == ["SPAXX", "FXAIX"]
+    assert list(df["last_4"]) == ["4321", "4321"] and list(df["account"]) == ["Brokerage", "Brokerage"]
+    assert df.iloc[0]["shares"] == 1234.56 and df.iloc[0]["price"] == 1.0
+    assert df.iloc[1]["avg_cost"] == 160.0
+
+
+def test_combined_account_name_and_number():
+    from portfolio.importer import split_account
+    assert split_account("Roth IRA ••••5678") == ("Roth IRA", "5678")
+    assert split_account("Brokerage (4321)") == ("Brokerage", "4321")
+    assert split_account("Brokerage-XXXX4321") == ("Brokerage", "4321")
+    assert split_account("Z12344321") == (None, "4321")
+    assert split_account("401k") == ("401k", None)
+    df, _ = parse_holdings_csv("Account,Symbol,Quantity,Price\nRoth IRA ••••5678,VOO,2,650\n")
+    assert df.iloc[0]["account"] == "Roth IRA" and df.iloc[0]["last_4"] == "5678"
+
+
+def test_auto_import_watches_folder(tmp_path, monkeypatch):
+    import os
+    import time
+    from portfolio import autoimport, db as _db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    _db.init_db()
+    _db.replace_holdings(2, pd.DataFrame({"symbol": ["VXUS"], "shares": [5], "price": [60], "avg_cost": [None]}))
+    assert autoimport.check() is None  # nothing to import yet
+    f = tmp_path / "My_Holdings.csv"
+    f.write_text("symbol,quantity,price,account,last_4\nVOO,2,600,Brokerage,\nCASH,100,1,Brokerage,\n")
+    r = autoimport.check()
+    assert r["ok"] and "Brokerage" in r["message"]
+    h = _db.holdings_df()
+    assert set(h.loc[h["account_id"] == 1, "symbol"]) == {"VOO"}
+    assert set(h.loc[h["account_id"] == 2, "symbol"]) == {"VXUS"}  # accounts not in the file are untouched
+    assert float(_db.accounts_df().set_index("id").loc[1, "cash"]) == 100
+    assert autoimport.check() is None  # same file, not imported again
+    f.write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    assert autoimport.check()["ok"]
+    assert set(_db.holdings_df().query("account_id == 1")["symbol"]) == {"VTI"}
+    # A file whose rows match no account leaves holdings alone and keeps the rows with no account.
+    g = tmp_path / "other holdings.csv"
+    g.write_text("symbol,quantity,account\nVOO,1,Nobody\n")
+    os.utime(g, (time.time() + 10, time.time() + 10))
+    r = autoimport.check()
+    assert not r["ok"] and set(_db.holdings_df().query("account_id == 1")["symbol"]) == {"VTI"}
+    p = _db.pending_df()
+    assert list(p["symbol"]) == ["VOO"] and p.loc[0, "source"] == "Nobody" and "Settings > Accounts" in r["message"]
+    _db.set_setting("auto_import", "0")
+    assert autoimport.check() is None
+
+
+def test_backup_and_restore(tmp_path, monkeypatch):
+    from portfolio import db as _db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    _db.init_db()
+    _db.set_setting("drift_threshold", "7")
+    snap = _db.backup_bytes()
+    _db.set_setting("drift_threshold", "9")
+    kept = _db.restore_from_bytes(snap)
+    assert _db.get_setting("drift_threshold") == "7"
+    assert (tmp_path / "portfolio-before-restore.db").exists() and kept.endswith("portfolio-before-restore.db")
+    import pytest
+    with pytest.raises(ValueError):
+        _db.restore_from_bytes(b"not a database")
+
+
+def test_sector_fetch_retries_instead_of_saving_empty(tmp_path, monkeypatch):
+    from portfolio import sectors
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+
+    class Empty:  # Yahoo answered with nothing (e.g. rate limited)
+        info = {}
+
+    class FundBroken:
+        info = {"quoteType": "ETF"}
+
+        @property
+        def funds_data(self):
+            raise RuntimeError("timeout")
+
+    class YF:
+        def __init__(self, t):
+            self.t = t
+
+        def Ticker(self, s):
+            return self.t
+    assert sectors._fetch_yahoo(YF(Empty()), "RDDT") is None
+    assert sectors._fetch_yahoo(YF(FundBroken()), "VTI") is None
+    h = pd.DataFrame({"symbol": ["AAA", "BBB", "CCC"], "group": ["US Stocks"] * 3})
+    sectors.save_weights("AAA", {"Technology": 1.0})
+    sectors.save_weights("BBB", {})
+    assert sectors.symbols_needing_data(h) == ["CCC"]
+    assert sectors.symbols_needing_data(h, include_empty=True) == ["BBB", "CCC"]
+
+
+def test_cash_needed_in_band_buys_up_underweight_lines():
+    # Underweight lines must reach target - threshold, not just overweight lines get diluted.
+    cur = pd.Series({"VOO": 12.2, "VGT": 4.3, "VXUS": 2.9, "OLD": 80.6})
+    n = cash_needed(cur, {"VOO": 50, "VGT": 30, "VXUS": 20}, threshold=10)
+    total = 100 + n["in_band"]
+    assert abs(n["in_band"] - 706) < 0.01  # OLD must fall to 10%: total 806
+    assert 80.6 / total == pytest.approx(0.10)
+    # bigger threshold, less cash
+    assert cash_needed(cur, {"VOO": 50, "VGT": 30, "VXUS": 20}, threshold=20)["in_band"] < n["in_band"]
+    # 0% target and a 0 threshold: impossible without selling
+    assert cash_needed(cur, {"VOO": 50, "VGT": 30, "VXUS": 20}, threshold=0)["in_band"] is None
+    # 60/40 vs 50/50 within 5 pts: A must fall to 55%
+    m = cash_needed(pd.Series({"A": 60.0, "B": 40.0}), {"A": 50, "B": 50}, threshold=5)
+    assert abs(m["in_band"] - (60 / 0.55 - 100)) < 0.01
+
+
+def test_crypto_and_gold_funds_by_name():
+    from portfolio.classify import name_to_group, suggest_groups
+    assert name_to_group("Calamos Bitcoin Structured Alt Protection ETF - January", "ETF") == "Crypto"
+    assert name_to_group("Grayscale Ethereum Mini Trust ETF", "ETF") == "Crypto"
+    assert name_to_group("abrdn Physical Silver Shares ETF", "ETF") == "Commodities"
+    assert name_to_group("Goldman Sachs ActiveBeta U.S. Large Cap Equity ETF", "ETF") is None
+    assert name_to_group("Bitcoin Depot Inc", "EQUITY") is None  # a stock stays a stock
+    info = {"ZZBT": {"quoteType": "ETF", "category": "Derivative Income",
+                     "longName": "Some Bitcoin Buffer ETF"}}
+    row = suggest_groups(["ZZBT"], fetch=lambda s: info.get(s))[0]
+    assert row["Suggested group"] == "Crypto" and "fund name" in row["Source"]
+
+
+def test_crypto_coins_grouped_priced_and_in_sectors(tmp_path, monkeypatch):
+    from portfolio import prices, sectors
+    from portfolio.classify import suggest_groups
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    rows = {r["Ticker"]: r for r in suggest_groups(["SOL", "ADA", "SGB", "ONE"], use_internet=False)}
+    assert all(r["Suggested group"] == "Crypto" for r in rows.values())
+    assert rows["SOL"]["Name"] == "Solana" and rows["ONE"]["Name"] == "Harmony"
+    db.replace_holdings(1, pd.DataFrame({"symbol": ["SOL", "BTC", "VTI"], "shares": [2, 0.01, 1],
+                                         "price": [180, 95000, 300], "avg_cost": [None] * 3}))
+    quotes = {"SOL-USD": 190.0, "SOL": 2.1, "BTC-USD": 100000.0, "BTC": 45.0, "VTI": 310.0}
+    res = prices.refresh_prices(fetch=lambda s: quotes.get(s))
+    got = dict(zip(db.holdings_df()["symbol"], db.holdings_df()["price"]))
+    assert got == {"BTC": 100000.0, "SOL": 190.0, "VTI": 310.0} and res["failed"] == []
+    # Ungrouped coins count as Crypto in Sectors and are never looked up there.
+    h = db.holdings_df()
+    assert sectors.symbols_needing_data(h) == ["VTI"]
+    expo = sectors.exposure(h, {"VTI": {"Technology": 1.0}})
+    assert set(expo.loc[expo["Symbol"].isin(["SOL", "BTC"]), "Sector"]) == {"Crypto"}
+
+
+def test_coin_with_several_yahoo_ids_stops_at_first_hit(tmp_path, monkeypatch):
+    from portfolio import prices
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.replace_holdings(1, pd.DataFrame({"symbol": ["SGB"], "shares": [100], "price": [0.005], "avg_cost": [None]}))
+    asked = []
+    quotes = {"SGB1-USD": 0.006}
+    res = prices.refresh_prices(fetch=lambda s: asked.append(s) or quotes.get(s))
+    assert res["failed"] == [] and asked == ["SGB12186-USD", "SGB1-USD"]  # SGB-USD never tried
+    asked.clear()
+    prices.refresh_prices(fetch=lambda s: asked.append(s) or quotes.get(s))
+    assert asked == ["SGB1-USD"]  # starts with the id that worked last time
+
+
+def test_rows_with_no_account_are_held_then_moved(tmp_path, monkeypatch):
+    from portfolio import autoimport
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.replace_holdings(1, pd.DataFrame({"symbol": ["VTI"], "shares": [1], "price": [300], "avg_cost": [None]}))
+    parsed, _ = parse_holdings_csv("symbol,shares,price,account\nVOO,2,600,\nCASH,50,1,\nQQQ,1,500,Brokerage 2\n")
+    parsed["account_id"], _ = resolve_accounts(parsed, db.accounts_df(), None)
+    autoimport.apply_import(parsed, replace=True)
+    p = db.pending_df()
+    assert sorted(p["symbol"]) == ["CASH", "QQQ", "VOO"]
+    assert p.set_index("symbol").loc["QQQ", "source"] == "Brokerage 2"
+    autoimport.apply_import(parsed, replace=True)  # importing again doesn't duplicate
+    assert len(db.pending_df()) == 3
+    ids = list(p.loc[p["symbol"].isin(["VOO", "CASH"]), "id"])
+    db.move_pending(ids, 1)
+    h = db.holdings_df(1)
+    assert set(h["symbol"]) == {"VTI", "VOO"}  # added; the account's other holdings stay
+    assert float(db.accounts_df().set_index("id").loc[1, "cash"]) == 50
+    assert list(db.pending_df()["symbol"]) == ["QQQ"]
+    db.delete_pending(list(db.pending_df()["id"]))
+    assert db.pending_df().empty
+
+
+def test_goals_saved_separately_from_accounts(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    a = db.accounts_df()
+    db.save_goals(pd.DataFrame({"id": [a.loc[0, "id"]], "goal_name": ["Trip"], "goal_amount": [5000.0], "goal_date": ["2027-06-01"]}))
+    # editing the accounts table (no goal columns) keeps the goal
+    db.save_accounts(a[["id", "name", "number", "tax_type", "excluded", "cash"]].assign(cash=10.0))
+    r = db.accounts_df().set_index("id").loc[a.loc[0, "id"]]
+    assert r["goal_amount"] == 5000 and r["goal_name"] == "Trip" and r["cash"] == 10
+    # a new account added in the accounts table gets no goal
+    db.save_accounts(pd.concat([a[["id", "name", "number", "tax_type", "excluded", "cash"]],
+                                pd.DataFrame([{"name": "Crypto", "tax_type": "taxable"}])], ignore_index=True))
+    assert db.accounts_df().set_index("name").loc["Crypto", "goal_amount"] is None or pd.isna(db.accounts_df().set_index("name").loc["Crypto", "goal_amount"])
+
+
+@pytest.mark.parametrize("label", ["Cash & Cash Investments", "FCASH**", "CORE**", "Cash & Equivalents",
+                                   "Uninvested cash", "$CASH", "USD", "Cash"])
+def test_broker_cash_labels_become_cash(label):
+    df, _ = parse_holdings_csv(f"Symbol,Quantity,Price,Market Value\nVOO,1,500,500\n{label},,,123.45\n")
+    cash = df[df["symbol"] == "CASH"]
+    assert len(cash) == 1 and cash["shares"].iloc[0] == pytest.approx(123.45)
+    assert set(df["symbol"]) == {"VOO", "CASH"}
+
+
+def test_core_ticker_without_stars_is_not_cash():
+    df, _ = parse_holdings_csv("Symbol,Quantity,Price\nCORE,3,10\nSPAXX,50,1\n")
+    assert set(df["symbol"]) == {"CORE", "SPAXX"}

@@ -1,0 +1,66 @@
+# Portfolio Rebalancer
+
+A local Streamlit app that **suggests** rebalancing trades for your accounts. It never connects to a broker and never places orders. Everything is stored in a local SQLite file (`portfolio.db`, next to `app.py`).
+
+## Portable app (start here)
+
+1. Unzip this folder anywhere (Desktop, Documents, a USB stick). Keep the folder together.
+2. Double-click **Portfolio Rebalancer.bat**.
+3. Your browser opens at http://localhost:8765 as soon as the app is ready.
+4. To stop the app, close the black command window.
+
+Nothing is installed on the PC. Python and every library live in the `python` folder. Your accounts, holdings, targets and settings are saved in `data\portfolio.db`: back up or copy that one file to keep your data.
+
+**Updating:** unzip the app update into this folder and let it replace the files it contains. Keep the `data` folder. The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`.
+
+If Windows SmartScreen warns about the .bat file, choose "More info" then "Run anyway".
+
+## Run it from source (optional)
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+It opens at http://localhost:8501. Set `PORTFOLIO_DB=/path/to/file.db` to keep the database somewhere else.
+
+## First-time setup
+
+The **Getting started** steps above the tabs walk you through this and check each step off as you go. They disappear once you're set up.
+
+1. **⚙️ Settings > Accounts.** Add each account you want to track: a name, its tax type (Taxable or Roth), and optionally the last 4 digits of the account number (some accounts, like crypto exchanges, don't have one; the name is enough). Tick *Excluded* for an account that should never be rebalanced. Enter a *Goal amount* on any account (excluded or not) to track it as a savings goal, such as a house fund or an emergency fund; a goal date adds how much to save each month. Enter any uninvested cash.
+2. **Holdings.** Enter holdings by hand on the Holdings tab, or import a CSV in ⚙️ Settings > Import. `sample_holdings.csv` shows the format: `account,last_4,symbol,shares,price,avg_cost,group`. Only `symbol` and `shares` are required. `account` is the account name and `last_4` is the last 4 digits of the account number (masked numbers like `...1234` work). Either one identifies the account; if both are given, `last_4` is used and the row is skipped if the name points at a different account. Exports from most brokers (Robinhood, Fidelity, Schwab, Vanguard, E*TRADE and others) import as-is: header names are matched loosely, title lines above the table and total, pending and disclaimer rows are skipped, a total cost basis column is turned into an average cost, and an account column holding both name and number (like `Roth IRA ••••5678`) is split into name and last 4. Rows with symbol `CASH` set the account's uninvested cash instead of becoming a holding.
+3. **⚙️ Settings > Groups, then the Targets tab.** Click **Suggest groups** to fill in groups automatically (a built-in list of ~310 common ETFs and funds, including crypto and gold/commodity ETFs, then Yahoo Finance's fund category for anything else); review and apply. Or put each ticker in a group by hand (US Stocks, International Stocks, Bonds, Cash Equivalents for funds like SGOV, Crypto, Commodities for gold and other commodity funds, or your own), optionally choose a preferred ticker for buys, then set target percentages for each account on the Targets tab. Targets must add up to 100%.
+4. **Targeting individual tickers (optional).** On the Targets tab, switch an account's *Target by* to *Individual tickers* to set a % per ticker instead of per group. You can add tickers you don't own yet. Group and ticker targets are both kept, so you can switch back. In the overall view, ticker-targeted accounts are rolled up by each ticker's group, unless every account targets tickers, in which case the overall view is by ticker.
+
+## How it works
+
+- **Excluded accounts** are never rebalanced: no targets, trades or Cash to add. On the Dashboard they appear under *Not rebalanced* (or under *Savings goals* if they have a goal amount).
+- **Savings goals:** any account with a goal amount shows its progress, and with a goal date the monthly saving needed to get there on time.
+- **Accounts are rebalanced separately:** each account (for example a taxable brokerage account and a Roth IRA) has its own targets and its own trades.
+- **Dashboard account picker:** choose *All accounts* (savings goals, accounts not rebalanced, overall view and every account) or a single account to see just its allocation and trades. New accounts appear in the picker automatically; excluded accounts stay in their own Dashboard card.
+- **Overall table** (Dashboard, All accounts): the total distribution of every non-excluded account together. It compares with your combined targets if you set them (Targets tab, *Combined targets*), otherwise with the value-weighted mix of each account's targets. Trades are still suggested per account, since money can't move between a Roth and a taxable account.
+- **Drift threshold** (in ⚙️ Settings) is in percentage points. In *Full rebalance* mode, if any group is out of band the whole account is brought back to target. If nothing is out of band, only the cash you add is invested.
+- **Buy only** mode never sells. It puts the cash you add into underweight groups, in proportion to how far below target each one is. It also shows how much cash you'd need to hit every target exactly, or to get everything within the drift threshold, with a button to use that amount.
+- **Tax labels:** every trade is marked Taxable or Roth. Taxable sells use the positions with the smallest gain first (losses before gains), show an estimated realized gain when you've entered average cost, and remind you about holding period and wash-sale rules. Roth sells note there's no tax impact.
+- **Uninvested cash** is not counted in balances, drift or targets. To use it, enter an amount under **Cash to add** in the sidebar (it shows each account's available cash). That amount can also include a new deposit; buys and sells then net out to exactly that amount.
+- Trades smaller than the minimum trade size are dropped. Share counts are estimates to 4 decimals for fractional shares.
+- **Refresh prices** (bottom of the sidebar) pulls current prices from Yahoo Finance and shows when prices were last updated. *Refresh prices when the app starts* is in Settings.
+- Tables (holdings, targets, groups, ticker groups, accounts) **save automatically** as you edit. Targets save once they total 100%; deleting an account asks first.
+- **Crypto coins** (BTC, ETH, SOL, ADA, BNB, DOGE, XRP, SGB, ONE and ~30 more) are built in: Suggest groups puts them in Crypto, prices come from Yahoo's coin quotes (SOL-USD, not the SOL stock), and Sectors counts them as Crypto.
+- **Sectors** (its own tab, same account choice as the Dashboard) shows what your holdings add up to by sector (as bars or a pie chart), looking through funds to their own sector mix. New tickers are looked up on Yahoo Finance automatically; *Refresh sector data* in Settings re-checks everything (including tickers showing as Unknown). Data is saved in the data folder, and Settings can refresh it automatically when it's older than a set number of days. View only.
+- **Ignore small holdings:** in Settings, set *Ignore holdings worth less than ($)*. Holdings below it with no target (or 0%) are left out of balances, drift and trades (never sold) and listed in a note under the account. Holdings with a target always count.
+- **⚙️ Settings** (the cog at the right end of the tab bar): Accounts, Import (CSV file and automatic import), Groups, rebalancing defaults (drift threshold, minimum trade, minimum holding size, default mode), market data (internet lookups, refresh options), Appearance (theme, theme color, text size), Backup (back up and restore your data), and About (version, what's new, changelog).
+- **Automatic import** (⚙️ Settings > Import): save a CSV with "holdings" in its name (like `My_Holdings.csv`) into the data folder, or another folder chosen in Settings. When the app opens, and about once a minute while it's open, the newest such file is imported if it changed since the last import. Each account in the file has its holdings replaced; other accounts are left alone. Rows that match no account wait in ⚙️ Settings > Accounts, where you can move them to an account or delete them; they aren't counted until then.
+- The suggested trades can be downloaded as CSV.
+
+## Tests
+
+```bash
+pip install pytest
+python -m pytest -q
+```
+
+This is a planning tool, not tax or investment advice. Check gains, lots and holding periods in your brokerage before selling in a taxable account.

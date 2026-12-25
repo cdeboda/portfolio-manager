@@ -1,0 +1,25 @@
+# Personal data: never commit
+data/*
+!data/.keep
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+holdings*.csv
+!app/sample_holdings.csv
+*backup*
+
+# Bundled portable Python and build output
+python/
+*.zip
+
+# Python / tooling
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.streamlit/secrets.toml
+.env
+.DS_Store
+Thumbs.db

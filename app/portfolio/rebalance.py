@@ -1,0 +1,315 @@
+"""Pure rebalancing logic. Suggests trades only; nothing here talks to a broker.
+
+Conventions
+-----------
+* Targets are percentages by group and should sum to 100.
+* Only invested holdings count. Uninvested account cash is left out of balances and targets;
+  the user chooses how much cash to add to a rebalance (`cash_in`).
+* Drift is measured in percentage points: current % minus target %.
+* Positive dollar amounts are buys, negative are sells.
+"""
+from __future__ import annotations
+
+import pandas as pd
+
+
+UNASSIGNED = "Unassigned"
+TAX_LABEL = {"taxable": "Taxable", "roth": "Roth"}
+
+
+def current_by_group(holdings: pd.DataFrame) -> pd.Series:
+    """Invested dollar value by group. `holdings` needs columns group and value."""
+    s = holdings.groupby("group")["value"].sum() if len(holdings) else pd.Series(dtype=float)
+    return s.astype(float)
+
+
+def allocation_table(current: pd.Series, targets: dict[str, float], threshold: float,
+                     after: pd.Series | None = None) -> pd.DataFrame:
+    """Current vs target for each group, with drift and an out-of-band flag.
+
+    With `after` (values once the suggested trades are done), adds After % and After drift columns."""
+    idx = [*targets.keys(), *current.index] + (list(after.index) if after is not None else [])
+    groups = list(dict.fromkeys(idx))
+    total = float(current.sum())
+    after_total = float(after.sum()) if after is not None else 0.0
+    rows = []
+    for g in groups:
+        cur = float(current.get(g, 0.0))
+        tgt = float(targets.get(g, 0.0))
+        cur_pct = cur / total * 100 if total else 0.0
+        drift = cur_pct - tgt
+        rows.append(
+            {
+                "Group": g,
+                "Value": cur,
+                "Current %": cur_pct,
+                "Target %": tgt,
+                "Drift (pts)": drift,
+                "Target value": tgt / 100 * total,
+                "Out of band": abs(drift) > threshold and total > 0,
+            }
+        )
+        if after is not None:
+            a_pct = float(after.get(g, 0.0)) / after_total * 100 if after_total else 0.0
+            rows[-1]["After trades %"] = a_pct
+            rows[-1]["After drift (pts)"] = a_pct - tgt
+    return pd.DataFrame(rows)
+
+
+def values_after(current: pd.Series, trades: pd.DataFrame) -> pd.Series:
+    """Holdings value by label once the suggested trades are done. `trades` uses the same labels in Group."""
+    if trades is None or trades.empty:
+        return current.astype(float)
+    delta = trades.groupby("Group")["Amount ($)"].sum()
+    return current.astype(float).add(delta, fill_value=0.0).clip(lower=0.0)
+
+
+def by_ticker(holdings: pd.DataFrame) -> pd.DataFrame:
+    """Treat every ticker as its own group, for accounts that target individual tickers."""
+    h = holdings.copy()
+    h["group"] = h["symbol"]
+    return h
+
+
+def rollup_ticker_targets(ticker_targets: dict[str, float], symbol_group: dict[str, str]) -> dict[str, float]:
+    """Turn ticker targets into group targets, using each ticker's group (Unassigned if none)."""
+    out: dict[str, float] = {}
+    for sym, pct in ticker_targets.items():
+        g = symbol_group.get(sym) or UNASSIGNED
+        out[g] = out.get(g, 0.0) + pct
+    return out
+
+
+def blended_targets(parts: list[tuple[float, dict[str, float]]]) -> dict[str, float]:
+    """Value-weighted mix of several accounts' targets: the implied overall target."""
+    total = sum(v for v, _ in parts)
+    out: dict[str, float] = {}
+    if total <= 0:
+        return out
+    for value, tg in parts:
+        for g, p in tg.items():
+            out[g] = out.get(g, 0.0) + p * value / total
+    return out
+
+
+def plan_group_trades(
+    current: pd.Series,
+    targets: dict[str, float],
+    *,
+    cash_in: float = 0.0,
+    mode: str = "full",
+    threshold: float = 5.0,
+) -> tuple[dict[str, float], str]:
+    """Dollar change per group. Buys and sells net out to `cash_in` (the cash added to this rebalance).
+
+    mode="full": if any group is out of band, move every group to target using the invested balance
+                 plus cash_in. If nothing is out of band, only cash_in is invested, without selling.
+    mode="deposits": never sell. cash_in goes to underweight groups, in proportion to how far
+                 below target each one is.
+    Returns (changes, explanation).
+    """
+    cash_in = max(float(cash_in or 0.0), 0.0)
+    current = current.astype(float)
+    invested = float(current.sum())
+    total = invested + cash_in
+    if total <= 0:
+        return {}, "Nothing to rebalance yet: no invested holdings and no cash added."
+    tsum = sum(targets.values())
+    if abs(tsum - 100) > 0.01:
+        return {}, f"Targets add up to {tsum:.1f}%, not 100%. Fix them on the Targets page."
+
+    drifted = [
+        g for g in set(targets) | set(current.index)
+        if invested > 0 and abs(float(current.get(g, 0.0)) / invested * 100 - targets.get(g, 0.0)) > threshold
+    ]
+
+    if mode == "full" and drifted:
+        changes = {
+            g: targets.get(g, 0.0) / 100 * total - float(current.get(g, 0.0))
+            for g in set(targets) | set(current.index)
+            if g != UNASSIGNED
+        }
+        extra = f" Includes ${cash_in:,.2f} of added cash." if cash_in else ""
+        return changes, "Out of band: " + ", ".join(sorted(drifted)) + ". Full rebalance back to target." + extra
+
+    if cash_in <= 0.005:
+        if mode == "full":
+            return {}, "Every group is within the drift threshold. Add cash in the sidebar to get buy suggestions."
+        return {}, "No cash added. Enter an amount under Cash to add in the sidebar to get buy suggestions."
+
+    shortfall = {g: max(0.0, targets[g] / 100 * total - float(current.get(g, 0.0))) for g in targets}
+    need = sum(shortfall.values())
+    changes: dict[str, float] = {}
+    if need >= cash_in:
+        for g, sh in shortfall.items():
+            if sh > 0:
+                changes[g] = cash_in * sh / need
+    else:
+        changes = {g: sh for g, sh in shortfall.items() if sh > 0}
+        rest = cash_in - need
+        for g, pct in targets.items():
+            changes[g] = changes.get(g, 0.0) + rest * pct / tsum
+    why = "Buy only, no sells: adding cash to underweight groups, in proportion to how far below target each one is."
+    if mode == "full":
+        why = "Every group is within the drift threshold, so only the added cash is invested (no sells)."
+    return changes, why
+
+
+def cash_needed(current: pd.Series, targets: dict[str, float], threshold: float = 0.0) -> dict:
+    """Cash to add so a buy-only rebalance reaches the targets without selling anything.
+
+    exact:   every targeted line lands exactly on target.
+    in_band: every line ends within the drift threshold (usually much less cash): overweight lines are diluted
+             and underweight lines are bought up to at least target minus threshold. None if no amount works.
+    blocked: held lines with a 0% target; only selling can bring those to 0, so `exact` ignores them
+             (they're still counted toward `in_band`, which only needs them under the threshold).
+    """
+    invested = float(current.astype(float).sum())
+    out = {"exact": 0.0, "in_band": 0.0, "blocked": []}
+    if invested <= 0 or abs(sum(targets.values()) - 100) > 0.01:
+        return out
+    need_exact, need_band = invested, invested
+    for g, v in current.items():
+        v = float(v)
+        if v <= 0:
+            continue
+        t = float(targets.get(g, 0.0))
+        if t > 0:
+            need_exact = max(need_exact, v / (t / 100))
+            need_band = max(need_band, v / ((t + threshold) / 100))
+        else:
+            out["blocked"].append(g)
+            if threshold > 0:
+                need_band = max(need_band, v / (threshold / 100))
+    # Underweight lines must also be bought up to (target - threshold). With total T after adding cash, the
+    # buys needed are sum(max(value, (target - threshold)% * T)) and that has to fit inside T. The left side
+    # grows more slowly than T, so search for the smallest T that fits.
+    vals = {g: max(float(v), 0.0) for g, v in current.items()}
+
+    def fits(total: float) -> bool:
+        floor = sum(max(v, max(float(targets.get(g, 0.0)) - threshold, 0.0) / 100 * total) for g, v in vals.items())
+        floor += sum(max(float(t) - threshold, 0.0) / 100 * total for g, t in targets.items() if g not in vals)
+        return floor <= total * (1 + 1e-9)
+
+    if out["blocked"] and threshold <= 0:
+        out["exact"] = max(need_exact - invested, 0.0)
+        out["in_band"] = None  # a 0%-target holding can't get within 0 pts without selling it
+        return out
+    lo, hi = need_band, need_band
+    while not fits(hi) and hi < invested * 1e6:
+        hi *= 2
+    if not fits(hi):
+        out["exact"] = max(need_exact - invested, 0.0)
+        out["in_band"] = None
+        return out
+    if not fits(lo):
+        for _ in range(100):
+            mid = (lo + hi) / 2
+            lo, hi = (lo, mid) if fits(mid) else (mid, hi)
+        need_band = hi
+    out["exact"] = max(need_exact - invested, 0.0)
+    out["in_band"] = max(min(need_band, need_exact if not out["blocked"] else need_band) - invested, 0.0)
+    return out
+
+
+def symbol_trades(
+    group_changes: dict[str, float],
+    holdings: pd.DataFrame,
+    *,
+    account: str,
+    tax_type: str,
+    preferred: dict[str, str | None],
+    min_trade: float = 0.0,
+    prices: dict[str, float] | None = None,
+) -> pd.DataFrame:
+    """Turn group-level dollar changes into ticker-level suggestions for one account.
+
+    Buys go to the group's preferred ticker, else the account's largest holding in that group.
+    Sells in a taxable account take the smallest gain per dollar first (losses before gains)
+    to keep realized gains low; Roth sells take the largest position first.
+    """
+    prices = dict(prices or {})
+    for r in holdings.itertuples():
+        prices.setdefault(r.symbol, r.price)
+    label = TAX_LABEL.get(tax_type, tax_type)
+    rows = []
+    for group, amt in sorted(group_changes.items(), key=lambda kv: kv[1]):  # sells first
+        if abs(amt) < max(min_trade, 0.01):
+            continue
+        in_group = holdings[holdings["group"] == group]
+        if amt > 0:
+            sym = preferred.get(group) or (
+                in_group.sort_values("value", ascending=False)["symbol"].iloc[0] if len(in_group) else None
+            )
+            price = prices.get(sym) if sym else None
+            rows.append(
+                _row(account, label, "BUY", sym or f"(pick a {group} fund)", group, amt, price, None,
+                     _buy_note(tax_type, sym, price))
+            )
+            continue
+        remaining = -amt
+        lots = in_group.copy()
+        if tax_type == "taxable":
+            lots["gain_ratio"] = lots.apply(
+                lambda r: (r.price - r.avg_cost) / r.price if pd.notna(r.avg_cost) and r.price else 0.0, axis=1
+            )
+            lots = lots.sort_values(["gain_ratio", "value"], ascending=[True, False])
+        else:
+            lots = lots.sort_values("value", ascending=False)
+        for r in lots.itertuples():
+            if remaining < 0.005:
+                break
+            take = min(remaining, r.value)
+            remaining -= take
+            shares = take / r.price if r.price else None
+            gain = (r.price - r.avg_cost) * shares if tax_type == "taxable" and pd.notna(r.avg_cost) and shares else None
+            if tax_type == "roth":
+                note = "Inside Roth: no tax on this sale."
+            elif gain is None:
+                note = "Taxable sale: add average cost to estimate the gain."
+            elif gain >= 0:
+                note = f"Taxable sale: est. realized gain ${gain:,.0f}. Check holding period (short vs long term)."
+            else:
+                note = f"Taxable sale: est. realized loss ${-gain:,.0f}. Watch wash-sale rules if you rebuy within 30 days."
+            rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note))
+    cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _buy_note(tax_type: str, sym: str | None, price: float | None) -> str:
+    base = "Roth: future growth tax-free." if tax_type == "roth" else "Taxable account buy."
+    if sym and not price:
+        base += " No price on file: enter the dollar amount instead of shares."
+    return base
+
+
+def _row(account, label, action, sym, group, amt, price, gain, note):
+    shares = round(abs(amt) / price, 4) if price else None
+    return {
+        "Account": account,
+        "Tax": label,
+        "Action": action,
+        "Symbol": sym,
+        "Group": group,
+        "Amount ($)": round(amt, 2),
+        "Est. shares": shares,
+        "Price": price,
+        "Est. gain ($)": round(gain, 2) if gain is not None else None,
+        "Note": note,
+    }
+
+
+def goal_progress(value: float, goal: float | None, goal_date: str | None, today: pd.Timestamp | None = None) -> dict:
+    """Progress toward a savings goal, plus the monthly saving needed to hit it on time."""
+    today = today or pd.Timestamp.today().normalize()
+    out = {"value": value, "goal": goal, "pct": None, "remaining": None, "months_left": None, "per_month": None}
+    if goal and goal > 0:
+        out["pct"] = min(value / goal, 1.0)
+        out["remaining"] = max(goal - value, 0.0)
+        if goal_date:
+            end = pd.Timestamp(goal_date)
+            months = (end.year - today.year) * 12 + (end.month - today.month)
+            out["months_left"] = months
+            if months > 0:
+                out["per_month"] = out["remaining"] / months
+    return out

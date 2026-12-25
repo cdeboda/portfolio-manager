@@ -1,0 +1,557 @@
+"""SQLite storage for accounts, holdings, groups, targets and settings."""
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+import pandas as pd
+
+DEFAULT_DB = Path(__file__).resolve().parent.parent / "portfolio.db"
+CASH_GROUP = "Cash"  # legacy: before update #6 this group also held uninvested cash
+CASH_EQUIV = "Cash Equivalents"  # optional group for cash-like funds such as SGOV
+# Symbols brokers use for uninvested cash. These rows become the account's cash, not a holding.
+CASH_SYMBOLS = ("CASH", "$CASH", "USD", "CASH & SWEEP", "CASH AND SWEEP", "CURRENCY")
+COMBINED_SCOPE = "combined"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    number      TEXT,
+    tax_type    TEXT NOT NULL CHECK (tax_type IN ('taxable', 'roth')),
+    excluded    INTEGER NOT NULL DEFAULT 0,
+    cash        REAL NOT NULL DEFAULT 0,
+    goal_name   TEXT,
+    goal_amount REAL,
+    goal_date   TEXT,
+    target_by   TEXT NOT NULL DEFAULT 'group'   -- 'group' or 'ticker'
+);
+CREATE TABLE IF NOT EXISTS holdings (
+    id         INTEGER PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    symbol     TEXT NOT NULL,
+    shares     REAL NOT NULL,
+    price      REAL NOT NULL,
+    avg_cost   REAL,
+    UNIQUE (account_id, symbol)
+);
+CREATE TABLE IF NOT EXISTS groups (
+    name             TEXT PRIMARY KEY,
+    preferred_symbol TEXT
+);
+CREATE TABLE IF NOT EXISTS symbol_groups (
+    symbol     TEXT PRIMARY KEY,
+    group_name TEXT NOT NULL REFERENCES groups(name) ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS targets (
+    scope      TEXT NOT NULL,           -- 'acct:<id>' or 'combined'
+    group_name TEXT NOT NULL REFERENCES groups(name) ON UPDATE CASCADE ON DELETE CASCADE,
+    pct        REAL NOT NULL,
+    PRIMARY KEY (scope, group_name)
+);
+CREATE TABLE IF NOT EXISTS ticker_targets (
+    scope  TEXT NOT NULL,               -- 'acct:<id>' or 'combined'
+    symbol TEXT NOT NULL,               -- a ticker, or 'Cash'
+    pct    REAL NOT NULL,
+    PRIMARY KEY (scope, symbol)
+);
+CREATE TABLE IF NOT EXISTS pending_holdings (   -- imported rows that matched no account, waiting to be assigned
+    id       INTEGER PRIMARY KEY,
+    symbol   TEXT NOT NULL,
+    shares   REAL NOT NULL,
+    price    REAL NOT NULL,
+    avg_cost REAL,
+    source   TEXT                          -- the account name / last 4 the file gave, if any
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+DEFAULT_SETTINGS = {
+    "drift_threshold": "5.0",  # percentage points
+    "min_trade": "25",  # dollars
+}
+
+
+def db_path() -> str:
+    return os.environ.get("PORTFOLIO_DB", str(DEFAULT_DB))
+
+
+@contextmanager
+def connect(path: str | None = None):
+    conn = sqlite3.connect(path or db_path())
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db(path: str | None = None) -> None:
+    """Create tables and seed starter groups on first run. A new install starts with no accounts."""
+    with connect(path) as c:
+        c.executescript(SCHEMA)
+        _migrate(c)
+        for k, v in DEFAULT_SETTINGS.items():
+            c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+        if c.execute("SELECT COUNT(*) FROM groups").fetchone()[0] == 0:
+            c.executemany(
+                "INSERT INTO groups(name, preferred_symbol) VALUES (?, ?)",
+                [("US Stocks", None), ("International Stocks", None), ("Bonds", None), (CASH_EQUIV, None)],
+            )
+            c.executemany(
+                "INSERT OR IGNORE INTO symbol_groups(symbol, group_name) VALUES (?, ?)",
+                [("SGOV", CASH_EQUIV)],
+            )
+
+
+def _migrate(c) -> None:
+    """Bring a database made by an older version up to date without touching its data."""
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
+    if "target_by" not in cols:
+        c.execute("ALTER TABLE accounts ADD COLUMN target_by TEXT NOT NULL DEFAULT 'group'")
+    # Older versions imported a CASH row as a ticker. Move it into the account's cash (totals stay the same).
+    q = ",".join("?" * len(CASH_SYMBOLS))
+    for r in c.execute(
+        f"SELECT account_id, SUM(shares * CASE WHEN price > 0 THEN price ELSE 1 END) AS v "
+        f"FROM holdings WHERE upper(symbol) IN ({q}) GROUP BY account_id", CASH_SYMBOLS
+    ).fetchall():
+        c.execute("UPDATE accounts SET cash = COALESCE(cash, 0) + ? WHERE id = ?", (r["v"], r["account_id"]))
+    c.execute(f"DELETE FROM holdings WHERE upper(symbol) IN ({q})", CASH_SYMBOLS)
+    c.execute(f"DELETE FROM symbol_groups WHERE upper(symbol) IN ({q})", CASH_SYMBOLS)
+    c.execute(f"DELETE FROM ticker_targets WHERE upper(symbol) IN ({q})", CASH_SYMBOLS)  # cash is never a target
+    # Update #6: uninvested cash is no longer part of targets. Drop old Cash targets once and rename
+    # the Cash group to Cash Equivalents (it now only holds cash-like funds such as SGOV).
+    done = c.execute("SELECT value FROM settings WHERE key = 'cash_v2'").fetchone()
+    if not done:
+        c.execute("DELETE FROM ticker_targets WHERE symbol = ?", (CASH_GROUP,))
+        c.execute("DELETE FROM targets WHERE group_name = ?", (CASH_GROUP,))
+        has_equiv = c.execute("SELECT 1 FROM groups WHERE name = ?", (CASH_EQUIV,)).fetchone()
+        if has_equiv:
+            c.execute("UPDATE symbol_groups SET group_name = ? WHERE group_name = ?", (CASH_EQUIV, CASH_GROUP))
+            c.execute("DELETE FROM groups WHERE name = ?", (CASH_GROUP,))
+        else:
+            c.execute("UPDATE groups SET name = ? WHERE name = ?", (CASH_EQUIV, CASH_GROUP))
+        c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('cash_v2', '1')")
+
+
+# ---------- settings ----------
+
+def get_setting(key: str, default: str | None = None) -> str | None:
+    with connect() as c:
+        row = c.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value) -> None:
+    with connect() as c:
+        c.execute(
+            "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+
+
+# ---------- accounts ----------
+
+def accounts_df() -> pd.DataFrame:
+    with connect() as c:
+        return pd.read_sql_query("SELECT * FROM accounts ORDER BY excluded, id", c)
+
+
+def save_accounts(df: pd.DataFrame) -> None:
+    """Upsert accounts edited in the UI. Rows without an id are inserted.
+
+    Without goal columns in df (the Accounts table no longer shows them), existing goals are left as they are."""
+    if "goal_name" not in df.columns:
+        cur = accounts_df().set_index("id")[["goal_name", "goal_amount", "goal_date"]]
+        df = df.join(cur, on="id") if "id" in df.columns else df.assign(goal_name=None, goal_amount=None, goal_date=None)
+    with connect() as c:
+        keep_ids = []
+        for r in df.to_dict("records"):
+            name = str(r.get("name") or "").strip()
+            if not name:
+                continue
+            vals = (
+                name,
+                (str(r["number"]).strip() or None) if pd.notna(r.get("number")) else None,
+                r.get("tax_type") if r.get("tax_type") in ("taxable", "roth") else "taxable",
+                int(bool(r.get("excluded"))) if pd.notna(r.get("excluded")) else 0,
+                float(r["cash"]) if pd.notna(r.get("cash")) else 0.0,
+                r.get("goal_name") if pd.notna(r.get("goal_name")) else None,
+                float(r["goal_amount"]) if pd.notna(r.get("goal_amount")) else None,
+                str(r["goal_date"])[:10] if pd.notna(r.get("goal_date")) and r.get("goal_date") else None,
+            )
+            if pd.notna(r.get("id")):
+                c.execute(
+                    """UPDATE accounts SET name=?, number=?, tax_type=?, excluded=?, cash=?,
+                       goal_name=?, goal_amount=?, goal_date=? WHERE id=?""",
+                    (*vals, int(r["id"])),
+                )
+                keep_ids.append(int(r["id"]))
+            else:
+                cur = c.execute(
+                    """INSERT INTO accounts(name, number, tax_type, excluded, cash, goal_name, goal_amount, goal_date)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    vals,
+                )
+                keep_ids.append(cur.lastrowid)
+        if keep_ids:
+            q = ",".join("?" * len(keep_ids))
+            c.execute(f"DELETE FROM accounts WHERE id NOT IN ({q})", keep_ids)
+
+
+def save_goals(df: pd.DataFrame) -> None:
+    """Set goal name, amount and date for existing accounts (rows need an id)."""
+    with connect() as c:
+        for r in df.to_dict("records"):
+            if pd.isna(r.get("id")):
+                continue
+            amt = float(r["goal_amount"]) if pd.notna(r.get("goal_amount")) else None
+            name = str(r["goal_name"]).strip() if pd.notna(r.get("goal_name")) and str(r.get("goal_name")).strip() else None
+            date = str(r["goal_date"])[:10] if pd.notna(r.get("goal_date")) and r.get("goal_date") else None
+            c.execute("UPDATE accounts SET goal_name=?, goal_amount=?, goal_date=? WHERE id=?",
+                      (name, amt if amt and amt > 0 else None, date, int(r["id"])))
+
+
+def find_account(key: str) -> int | None:
+    """Match an account by number (e.g. '1234') or name, case-insensitive."""
+    key = str(key).strip()
+    if not key:
+        return None
+    with connect() as c:
+        row = c.execute(
+            "SELECT id FROM accounts WHERE number = ? OR lower(name) = lower(?) LIMIT 1", (key, key)
+        ).fetchone()
+        if row:
+            return row["id"]
+        # also accept "...1234" style masked numbers
+        digits = "".join(ch for ch in key if ch.isdigit())
+        if len(digits) >= 4:
+            row = c.execute("SELECT id FROM accounts WHERE number = ?", (digits[-4:],)).fetchone()
+            if row:
+                return row["id"]
+    return None
+
+
+# ---------- holdings ----------
+
+def holdings_df(account_id: int | None = None) -> pd.DataFrame:
+    sql = """SELECT h.id, h.account_id, a.name AS account, h.symbol, h.shares, h.price, h.avg_cost,
+                    COALESCE(sg.group_name, 'Unassigned') AS "group"
+             FROM holdings h JOIN accounts a ON a.id = h.account_id
+             LEFT JOIN symbol_groups sg ON sg.symbol = h.symbol"""
+    params: tuple = ()
+    if account_id is not None:
+        sql += " WHERE h.account_id = ?"
+        params = (account_id,)
+    sql += " ORDER BY a.id, h.symbol"
+    with connect() as c:
+        df = pd.read_sql_query(sql, c, params=params)
+    df["value"] = df["shares"] * df["price"]
+    return df
+
+
+def replace_holdings(account_id: int, df: pd.DataFrame) -> int:
+    """Replace every holding in one account with the rows in df (symbol, shares, price, avg_cost).
+
+    CASH rows set the account's cash instead of becoming a holding."""
+    rows = _clean_holding_rows(df)
+    cash = cash_total(df)
+    with connect() as c:
+        if cash is not None:
+            c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
+        c.execute("DELETE FROM holdings WHERE account_id = ?", (account_id,))
+        c.executemany(
+            "INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)",
+            [(account_id, *r) for r in rows],
+        )
+    return len(rows)
+
+
+def upsert_holdings(account_id: int, df: pd.DataFrame) -> int:
+    rows = _clean_holding_rows(df)
+    cash = cash_total(df)
+    with connect() as c:
+        if cash is not None:
+            c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
+        c.executemany(
+            """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
+               ON CONFLICT(account_id, symbol) DO UPDATE SET shares=excluded.shares, price=excluded.price,
+               avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)""",
+            [(account_id, *r) for r in rows],
+        )
+    return len(rows)
+
+
+# ---- holdings with no account (from imports) ----
+def pending_df() -> pd.DataFrame:
+    with connect() as c:
+        df = pd.read_sql_query("SELECT id, symbol, shares, price, avg_cost, source FROM pending_holdings ORDER BY id", c)
+    df["value"] = df["shares"] * df["price"]
+    return df
+
+
+def save_pending(df: pd.DataFrame, replace: bool = True) -> int:
+    """Keep imported rows that matched no account. replace=True swaps out everything held before
+    (a re-import of the same file doesn't pile up duplicates). CASH rows are kept as rows here."""
+    rows = []
+    for r in df.to_dict("records"):
+        sym = str(r.get("symbol") or "").strip().upper()
+        try:
+            shares = float(r.get("shares"))
+        except (TypeError, ValueError):
+            continue
+        if not sym or sym == "NAN" or pd.isna(shares) or shares <= 0:
+            continue
+        try:
+            price = float(r.get("price"))
+        except (TypeError, ValueError):
+            price = 0.0
+        price = 0.0 if pd.isna(price) else price
+        cost = r.get("avg_cost")
+        cost = float(cost) if cost is not None and pd.notna(cost) and str(cost).strip() != "" else None
+        rows.append((sym, shares, price, cost, r.get("source") or None))
+    with connect() as c:
+        if replace:
+            c.execute("DELETE FROM pending_holdings")
+        else:  # same symbol from the same source: newest wins
+            c.executemany("DELETE FROM pending_holdings WHERE symbol = ? AND COALESCE(source, '') = COALESCE(?, '')",
+                          [(r[0], r[4]) for r in rows])
+        c.executemany("INSERT INTO pending_holdings(symbol, shares, price, avg_cost, source) VALUES (?,?,?,?,?)", rows)
+    return len(rows)
+
+
+def move_pending(ids: list[int], account_id: int) -> int:
+    """Add held rows to an account (adds / updates those symbols; the account's other holdings stay)."""
+    p = pending_df()
+    p = p[p["id"].isin([int(i) for i in ids])]
+    if p.empty:
+        return 0
+    if (p["symbol"].map(is_cash_symbol)).any():
+        cash = cash_total(p)
+        with connect() as c:  # held cash adds to the account's cash
+            c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?", (cash or 0.0, account_id))
+    n = upsert_holdings(account_id, p[~p["symbol"].map(is_cash_symbol)])
+    delete_pending(list(p["id"]))
+    return n
+
+
+def delete_pending(ids: list[int]) -> None:
+    with connect() as c:
+        c.executemany("DELETE FROM pending_holdings WHERE id = ?", [(int(i),) for i in ids])
+
+
+def is_cash_symbol(sym) -> bool:
+    return str(sym or "").strip().upper() in CASH_SYMBOLS
+
+
+def cash_total(df: pd.DataFrame) -> float | None:
+    """Dollar total of CASH rows (shares x price, price 1 if blank). None when there are no CASH rows."""
+    if "symbol" not in df or df.empty:
+        return None
+    rows = df[df["symbol"].map(is_cash_symbol)]
+    if rows.empty:
+        return None
+    total = 0.0
+    for r in rows.to_dict("records"):
+        try:
+            qty = float(r.get("shares"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            price = float(r.get("price"))
+        except (TypeError, ValueError):
+            price = 1.0
+        if pd.isna(qty):
+            continue
+        total += qty * (price if price and not pd.isna(price) and price > 0 else 1.0)
+    return round(total, 2)
+
+
+def _clean_holding_rows(df: pd.DataFrame) -> list[tuple]:
+    out: dict[str, tuple] = {}
+    for r in df.to_dict("records"):
+        sym = str(r.get("symbol") or "").strip().upper()
+        if not sym or sym == "NAN" or sym in CASH_SYMBOLS:
+            continue
+        try:
+            shares = float(r.get("shares"))
+        except (TypeError, ValueError):
+            continue
+        try:
+            price = float(r.get("price"))
+        except (TypeError, ValueError):
+            price = 0.0  # unknown price: value shows as $0 until it is filled in
+        if pd.isna(price):
+            price = 0.0
+        if pd.isna(shares) or shares <= 0:
+            continue
+        cost = r.get("avg_cost")
+        cost = float(cost) if cost is not None and pd.notna(cost) and str(cost).strip() != "" else None
+        out[sym] = (sym, shares, price, cost)  # last row for a symbol wins
+    return list(out.values())
+
+
+def update_prices(prices: dict[str, float]) -> None:
+    with connect() as c:
+        c.executemany("UPDATE holdings SET price = ? WHERE symbol = ?", [(p, s) for s, p in prices.items()])
+
+
+# ---------- groups ----------
+
+def groups_df() -> pd.DataFrame:
+    with connect() as c:
+        return pd.read_sql_query("SELECT name, preferred_symbol FROM groups ORDER BY name", c)
+
+
+def save_groups(df: pd.DataFrame) -> None:
+    with connect() as c:
+        names = []
+        for r in df.to_dict("records"):
+            name = str(r.get("name") or "").strip()
+            if not name or name == "nan":
+                continue
+            pref = r.get("preferred_symbol")
+            pref = str(pref).strip().upper() if pref is not None and pd.notna(pref) and str(pref).strip() else None
+            c.execute(
+                "INSERT INTO groups(name, preferred_symbol) VALUES (?, ?) "
+                "ON CONFLICT(name) DO UPDATE SET preferred_symbol = excluded.preferred_symbol",
+                (name, pref),
+            )
+            names.append(name)
+        if names:
+            q = ",".join("?" * len(names))
+            c.execute(f"DELETE FROM groups WHERE name NOT IN ({q})", names)
+        else:
+            c.execute("DELETE FROM groups")
+
+
+def symbol_groups_df() -> pd.DataFrame:
+    """Every symbol held anywhere, with its group (blank if unassigned)."""
+    with connect() as c:
+        return pd.read_sql_query(
+            """SELECT s.symbol, sg.group_name AS "group"
+               FROM (SELECT DISTINCT symbol FROM holdings UNION SELECT symbol FROM symbol_groups) s
+               LEFT JOIN symbol_groups sg ON sg.symbol = s.symbol ORDER BY s.symbol""",
+            c,
+        )
+
+
+def save_symbol_groups(df: pd.DataFrame) -> None:
+    with connect() as c:
+        for r in df.to_dict("records"):
+            sym = str(r.get("symbol") or "").strip().upper()
+            grp = r.get("group")
+            if not sym or sym in CASH_SYMBOLS:
+                continue
+            if grp is None or pd.isna(grp) or not str(grp).strip():
+                c.execute("DELETE FROM symbol_groups WHERE symbol = ?", (sym,))
+            else:
+                c.execute(
+                    "INSERT INTO symbol_groups(symbol, group_name) VALUES (?, ?) "
+                    "ON CONFLICT(symbol) DO UPDATE SET group_name = excluded.group_name",
+                    (sym, str(grp)),
+                )
+
+
+# ---------- targets ----------
+
+def get_targets(scope: str) -> dict[str, float]:
+    with connect() as c:
+        rows = c.execute("SELECT group_name, pct FROM targets WHERE scope = ?", (scope,)).fetchall()
+    return {r["group_name"]: r["pct"] for r in rows}
+
+
+def save_targets(scope: str, targets: dict[str, float]) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM targets WHERE scope = ?", (scope,))
+        c.executemany(
+            "INSERT INTO targets(scope, group_name, pct) VALUES (?, ?, ?)",
+            [(scope, g, float(p)) for g, p in targets.items() if p and float(p) > 0],
+        )
+
+
+def account_scope(account_id: int) -> str:
+    return f"acct:{int(account_id)}"
+
+
+def set_target_by(account_id: int, target_by: str) -> None:
+    with connect() as c:
+        c.execute("UPDATE accounts SET target_by = ? WHERE id = ?",
+                  ("ticker" if target_by == "ticker" else "group", int(account_id)))
+
+
+def get_ticker_targets(scope: str) -> dict[str, float]:
+    with connect() as c:
+        rows = c.execute("SELECT symbol, pct FROM ticker_targets WHERE scope = ?", (scope,)).fetchall()
+    return {r["symbol"]: r["pct"] for r in rows}
+
+
+def save_ticker_targets(scope: str, targets: dict[str, float]) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM ticker_targets WHERE scope = ?", (scope,))
+        rows = {}
+        for sym, p in targets.items():
+            sym = str(sym or "").strip()
+            if not sym or p is None or pd.isna(p) or float(p) <= 0:
+                continue
+            sym = sym.upper()
+            if sym in CASH_SYMBOLS:  # uninvested cash is never a target
+                continue
+            rows[sym] = rows.get(sym, 0.0) + float(p)
+        c.executemany("INSERT INTO ticker_targets(scope, symbol, pct) VALUES (?, ?, ?)",
+                      [(scope, k, v) for k, v in rows.items()])
+
+
+def backup_bytes() -> bytes:
+    """A consistent copy of the database file."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "backup.db")
+        src = sqlite3.connect(db_path())
+        dst = sqlite3.connect(out)
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+        with open(out, "rb") as fh:
+            return fh.read()
+
+
+def restore_from_bytes(data: bytes) -> str:
+    """Replace the database with a backup. The current one is kept as portfolio-before-restore.db.
+
+    Raises ValueError if `data` isn't a backup from this app.
+    """
+    import tempfile
+    if not data.startswith(b"SQLite format 3\x00"):
+        raise ValueError("That file isn't a backup from this app.")
+    with tempfile.TemporaryDirectory() as d:
+        tmp = os.path.join(d, "restore.db")
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        c = sqlite3.connect(tmp)
+        try:
+            tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            c.close()
+        if not {"accounts", "holdings", "settings"} <= tables:
+            raise ValueError("That file isn't a backup from this app.")
+        path = db_path()
+        keep = os.path.join(os.path.dirname(os.path.abspath(path)), "portfolio-before-restore.db")
+        with open(keep, "wb") as fh:
+            fh.write(backup_bytes())
+        src = sqlite3.connect(tmp)
+        dst = sqlite3.connect(path)
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+    init_db()  # bring an older backup up to date
+    return keep
