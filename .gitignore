@@ -23,3 +23,7 @@ venv/
 .env
 .DS_Store
 Thumbs.db
+
+# Build output
+dist/
+.build-cache/
