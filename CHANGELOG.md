@@ -2,13 +2,15 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.8.0 (Dec 26)
 - New: sort waiting holdings by the account named in the file or by ticker, create accounts on the spot, and apply it all with one button.
 - New: account names from a file that you sort into an account are remembered, so later imports put them there directly (Settings > Accounts lists them).
 - Getting started now goes Import holdings, Check accounts (with an Accounts look right button), Assign groups, Set targets.
 - Click any Getting started step to see what it's about, finished ones too.
 - A row with only an account name joins the one account of that name that has a last 4, instead of waiting.
 - The same ticker from two file names sent to one account adds up instead of one replacing the other.
+- When sorted rows go to an account that already has holdings, you choose to add to them or replace them.
+- A file account with the same name as yours but a different last 4 is listed as its own new account (e.g. Individual 2222) instead of being merged.
 
 ## 1.7.0 (Dec 25)
 - New: Quit button at the bottom of the sidebar stops the app and closes its window.
