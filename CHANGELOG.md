@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.6.0 (Dec 25)
 - New: the first import on a new install creates the accounts named in the file (Roth guessed from the name; check it in Settings > Accounts).
 - New: rows waiting for an account can create that account and move in with one click (Settings > Accounts).
 - Moving or renaming the app's folder no longer re-imports your latest holdings file.
