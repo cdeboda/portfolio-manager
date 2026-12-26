@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - New: Quit button at the bottom of the sidebar stops the app and closes its window.
+- The full zip is about 15 MB smaller (unused parts of the bundled libraries left out).
 
 ## 1.6.0 (Dec 25)
 - New: the first import on a new install creates the accounts named in the file (Roth guessed from the name; check it in Settings > Accounts).

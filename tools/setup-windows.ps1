@@ -48,6 +48,16 @@ try {
     foreach ($lib in @('numpy', 'pandas', 'pyarrow')) {
         Get-ChildItem (Join-Path $SP $lib) -Directory -Recurse -Filter 'tests' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # pyarrow's network (Flight), cloud storage (S3) and query (Substrait) parts and its own tests, plus Pillow's AVIF
+    # support: nothing else links to them and their imports are guarded. Missing files are fine.
+    foreach ($g in @('pyarrow\arrow_flight.dll', 'pyarrow\arrow_python_flight.dll', 'pyarrow\_flight.*.pyd',
+                     'pyarrow\arrow_substrait.dll', 'pyarrow\_substrait.*.pyd', 'pyarrow\arrow_s3.dll', 'pyarrow\_s3fs.*.pyd',
+                     'pyarrow\_pyarrow_cpp_tests.*.pyd', 'pyarrow\conftest.py', 'pyarrow\includes', 'PIL\_avif.*.pyd')) {
+        Remove-Item (Join-Path $SP $g) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # Files only used to compile or type-check the libraries (license files and dist-info stay)
+    Get-ChildItem $SP -Recurse -File -Include '*.lib', '*.h', '*.hpp', '*.pxi', '*.pxd', '*.pyx', '*.pyi' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch '\.dist-info\\' } | Remove-Item -Force -ErrorAction SilentlyContinue
     Get-ChildItem $Py -Directory -Recurse -Filter '__pycache__' | Remove-Item -Recurse -Force
 
     Write-Host 'Precompiling so the app starts fast...'

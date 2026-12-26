@@ -49,6 +49,15 @@ if [ ! -x "$PYDIR/python.exe" ]; then
   # ...and the libraries' own test suites (tens of MB)
   find "$PYDIR/Lib/site-packages/numpy" "$PYDIR/Lib/site-packages/pandas" "$PYDIR/Lib/site-packages/pyarrow" \
        -type d -name tests -prune -exec rm -rf {} +
+  # ...pyarrow's network (Flight), cloud storage (S3) and query (Substrait) parts and its own tests: nothing else links
+  # to them and pyarrow guards their imports. Pillow's AVIF support goes too (AvifImagePlugin handles it missing).
+  ( cd "$PYDIR/Lib/site-packages" && rm -rf pyarrow/arrow_flight.dll pyarrow/arrow_python_flight.dll pyarrow/_flight.*.pyd \
+      pyarrow/arrow_substrait.dll pyarrow/_substrait.*.pyd pyarrow/arrow_s3.dll pyarrow/_s3fs.*.pyd \
+      pyarrow/_pyarrow_cpp_tests.*.pyd pyarrow/conftest.py pyarrow/includes PIL/_avif.*.pyd )
+  # ...and files only used to compile or type-check the libraries (license files and dist-info stay)
+  find "$PYDIR/Lib/site-packages" -path '*.dist-info' -prune -o -type f \
+       \( -name '*.lib' -o -name '*.h' -o -name '*.hpp' -o -name '*.pxi' -o -name '*.pxd' -o -name '*.pyx' -o -name '*.pyi' \) \
+       -exec rm -f {} +
   find "$PYDIR" -name __pycache__ -prune -exec rm -rf {} +
   # Precompile once so the app starts fast (the .bat turns off writing .pyc files on the PC)
   "$PYTHON" -m compileall -q -j 0 --invalidation-mode unchecked-hash -s "$CACHE" "$PYDIR/Lib" > /dev/null || true
