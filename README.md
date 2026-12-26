@@ -15,6 +15,10 @@ Nothing is installed on the PC. Python and every library live in the `python` fo
 
 If Windows SmartScreen warns about the .bat file, choose "More info" then "Run anyway".
 
+## Setting it up from GitHub
+
+The repository leaves out the bundled Python (it's large). Either download the ready-to-run full zip from the repository's Releases page, or, after downloading the code, double-click `Setup.bat` in the main folder. It downloads the same Python and libraries the full zip uses into a `python` folder (a few minutes, internet needed; nothing is installed on the PC). Then start the app with `Portfolio Rebalancer.bat`.
+
 ## Run it from source (optional)
 
 ```bash
