@@ -44,13 +44,14 @@ try {
         Remove-Item (Join-Path $SP $d) -Recurse -Force -ErrorAction SilentlyContinue
     }
     Remove-Item (Join-Path $Py 'Lib\ensurepip') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $Py 'Scripts') -Recurse -Force -ErrorAction SilentlyContinue  # pip's launchers hold this PC's path
     foreach ($lib in @('numpy', 'pandas', 'pyarrow')) {
         Get-ChildItem (Join-Path $SP $lib) -Directory -Recurse -Filter 'tests' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem $Py -Directory -Recurse -Filter '__pycache__' | Remove-Item -Recurse -Force
 
     Write-Host 'Precompiling so the app starts fast...'
-    & (Join-Path $Py 'python.exe') -m compileall -q -j 0 --invalidation-mode unchecked-hash (Join-Path $Py 'Lib') | Out-Null
+    & (Join-Path $Py 'python.exe') -m compileall -q -j 0 --invalidation-mode unchecked-hash -s $Root (Join-Path $Py 'Lib')  # -s: no PC path or username inside | Out-Null
 
     New-Item -ItemType Directory -Path (Join-Path $Root 'data') -Force | Out-Null
     Write-Host ''
