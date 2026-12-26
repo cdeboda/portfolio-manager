@@ -978,17 +978,19 @@ def _pending_panel() -> None:
                        on_click=lambda: ss.update(pending_ver=ver + 1, pending_all_ver=ver + 1))
             to = bar.selectbox("Set selected to", names, index=None, placeholder="Choose where they go",
                                key="pending_set_to", width=260)
-            if bar.button(f"Set {len(picked) or ''} selected".replace("  ", " "), disabled=not (picked and to),
-                          key="pending_set"):
-                for rid in picked:
+            # Callbacks, not st.rerun(): only the dialog reruns, so the list keeps its place
+            def _set_picked(rows=tuple(picked), to=to):
+                for rid in rows:
                     dest[rk[rid]] = to
                 bump()
-                st.rerun()
-            if bar.button("Delete selected", disabled=not picked, key="pending_del"):
-                db.delete_pending(picked)
+
+            def _del_picked(rows=tuple(picked)):
+                db.delete_pending(list(rows))
                 ss["settings_changed"] = True
                 bump()
-                st.rerun()
+            bar.button(f"Set {len(picked) or ''} selected".replace("  ", " "), disabled=not (picked and to),
+                       key="pending_set", on_click=_set_picked)
+            bar.button("Delete selected", disabled=not picked, key="pending_del", on_click=_del_picked)
 
         # New accounts chosen anywhere above: check their names and types before they're made
         used_new = [k for k in new if any(opts.get(d) == k for d in dest.values())]
