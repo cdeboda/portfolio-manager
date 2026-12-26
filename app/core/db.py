@@ -615,13 +615,14 @@ def combine_rows(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict], remember: dict[str, str | int],
-                       today: str, add_to_existing: bool = True) -> dict:
+                       today: str, add_to_existing: dict[int, bool] | bool | None = None) -> dict:
     """Sort held rows in one go. dest: pending row id -> account id, a key of new_accounts, or "delete".
     new_accounts: key -> {name, number, tax_type}. remember: file label -> account id or new_accounts key.
     Creates the accounts, moves the rows (same ticker sent twice to one account adds up), deletes rows marked
     delete and remembers the labels, all in one transaction: if anything fails, nothing changes."""
     p = pending_df().set_index("id")
     made, moved, deleted = {}, 0, 0
+    fresh = last_import_accounts()
     with connect() as c:
         for key, a in new_accounts.items():
             if not any(v == key for v in dest.values()):
@@ -643,11 +644,14 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
                 by_acct.setdefault(aid, []).append(rid)
         for aid, ids in by_acct.items():
             part = p.loc[ids].reset_index()
+            add = (add_to_existing.get(aid, aid in fresh) if isinstance(add_to_existing, dict)
+                   else aid in fresh if add_to_existing is None else bool(add_to_existing))
             cash_rows = part["symbol"].map(is_cash_symbol)
             if cash_rows.any():
-                c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?", (cash_total(part) or 0.0, aid))
+                c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?" if add else
+                          "UPDATE accounts SET cash = ? WHERE id = ?", (cash_total(part) or 0.0, aid))
             rows = _clean_holding_rows(combine_rows(part[~cash_rows]))
-            if add_to_existing:  # a ticker the account already holds: the shares add up, average cost weighted
+            if add:  # a ticker the account already holds: the shares add up, average cost weighted
                 sql = """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
                    ON CONFLICT(account_id, symbol) DO UPDATE SET shares = holdings.shares + excluded.shares,
                    price = excluded.price,
@@ -662,6 +666,10 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
             c.executemany(sql, [(aid, *r) for r in rows])
             moved += len(ids)
             c.executemany("DELETE FROM pending_holdings WHERE id = ?", [(int(i),) for i in ids])
+        if by_acct:  # these accounts now hold rows from the latest import too
+            ids_ = sorted(fresh | set(by_acct))
+            c.execute("INSERT INTO settings(key, value) VALUES ('last_import_accounts', ?) "
+                      "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (",".join(map(str, ids_)),))
         for label, d in remember.items():
             aid = made.get(d) if isinstance(d, str) else int(d)
             if aid is not None and str(label).strip():
@@ -671,18 +679,30 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
     return {"created": [new_accounts[k]["name"].strip() for k in made], "moved": moved, "deleted": deleted}
 
 
+def last_import_accounts() -> set[int]:
+    """Accounts that got rows from the latest import (or from sorting its waiting rows since)."""
+    v = get_setting("last_import_accounts", "") or ""
+    return {int(x) for x in v.split(",") if x.strip().isdigit()}
+
+
+def set_last_import_accounts(ids) -> None:
+    set_setting("last_import_accounts", ",".join(str(int(i)) for i in sorted(set(ids))))
+
+
 def pending_overlap(dest: dict[int, int | str]) -> dict[int, list[str]]:
-    """Existing accounts that already hold a ticker the plan sends them: account id -> tickers."""
+    """Existing accounts that already hold a ticker (or cash) the plan sends them: account id -> tickers."""
     p = pending_df().set_index("id")
     h = holdings_df()
+    cash = dict(zip(accounts_df()["id"], accounts_df()["cash"]))
     out = {}
     for rid, d in dest.items():
         if isinstance(d, str) or rid not in p.index:
             continue
         sym = str(p.loc[rid, "symbol"])
-        if not is_cash_symbol(sym) and ((h["account_id"] == int(d)) & (h["symbol"] == sym)).any():
-            out.setdefault(int(d), [])
-            if sym not in out[int(d)]:
-                out[int(d)].append(sym)
-    return out
+        has = (float(cash.get(int(d)) or 0) > 0 if is_cash_symbol(sym)
+               else ((h["account_id"] == int(d)) & (h["symbol"] == sym)).any())
+        name = "Cash" if is_cash_symbol(sym) else sym
+        if has and name not in out.setdefault(int(d), []):
+            out[int(d)].append(name)
+    return {a: t for a, t in out.items() if t}
 

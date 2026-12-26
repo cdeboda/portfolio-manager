@@ -1007,14 +1007,18 @@ def _pending_panel() -> None:
         problems = autoimport.new_account_problems(final_new, db.accounts_df()["name"])
         for msg_ in problems:
             st.error(msg_)
-        add_to = True
+        add_to = {}
         overlap = db.pending_overlap(plan)
         if overlap:
             acc_names = dict(zip(db.accounts_df()["id"], db.accounts_df()["name"]))
-            st.info("Some accounts already hold these tickers: " + "; ".join(
-                f"{acc_names.get(a, a)}: {', '.join(t)}" for a, t in overlap.items()))
-            add_to = st.radio("For those tickers", ["Add to the shares already there", "Replace them"],
-                              key="pending_overlap", horizontal=True) == "Add to the shares already there"
+            fresh = db.last_import_accounts()
+            ADD, REPL = "Add to what's there", "Replace it"
+            st.info("Some accounts already hold what you're moving in. Choose for each one. Add when this is a "
+                    "second part of the same import; Replace when it's a newer copy of what the account holds.")
+            for a, t in overlap.items():
+                add_to[a] = st.radio(f"{acc_names.get(a, a)}: {', '.join(t)}", [ADD, REPL],
+                                     index=0 if a in fresh else 1, key=f"pending_overlap_{a}_{sig}",
+                                     horizontal=True) == ADD
         label = " and ".join(x for x in [
             f"create {len(final_new)} account(s)" if final_new else "",
             f"move {n_move} holding(s)" if n_move else "",

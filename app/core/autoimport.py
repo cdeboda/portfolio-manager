@@ -151,6 +151,7 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
         rp = replace if replace_pending is None else replace_pending
         if rp or len(un):
             db.save_pending(un, replace=rp)
+    db.set_last_import_accounts(parsed["account_id"].dropna())  # even none: sorting waiting rows defaults from it
     for aid, part in parsed.dropna(subset=["account_id"]).groupby("account_id"):
         part = db.combine_rows(part)  # two names in the file linked to one account: the same ticker adds up
         total += db.replace_holdings(int(aid), part) if replace else db.upsert_holdings(int(aid), part)

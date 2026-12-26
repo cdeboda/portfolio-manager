@@ -877,3 +877,39 @@ def test_settings_accounts_opens_during_check_step(tmp_path, monkeypatch):
     at.run()
     assert not at.exception
     assert any(b.label == "Accounts look right" for b in at.button)
+
+
+def _sort_all(_db, aid):
+    p = _db.pending_df()
+    _db.apply_pending_plan({int(i): aid for i in p["id"]}, {}, {}, "Dec 25")  # defaults: add only if fresh
+
+
+def test_resorting_a_reimported_file_replaces_not_doubles(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    ind = _db.add_account("Individual")
+    csv = "symbol,quantity,price,account\nVOO,10,500,Somewhere\nCASH,100,1,Somewhere\n"
+    _held(_db, csv)
+    _sort_all(_db, ind)
+    _held(_db, csv)  # next day's file, same holdings
+    _sort_all(_db, ind)
+    assert float(_db.holdings_df().query("symbol == 'VOO'")["shares"].iloc[0]) == 10
+    assert float(_db.accounts_df().set_index("name").loc["Individual", "cash"]) == 100
+
+
+def test_matched_row_plus_waiting_row_from_one_import_add_up(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    ind = _db.add_account("Individual")
+    _held(_db, "symbol,quantity,price,account\nVOO,10,500,Individual\nVOO,5,500,Elsewhere\n")
+    _sort_all(_db, ind)
+    assert float(_db.holdings_df().query("symbol == 'VOO'")["shares"].iloc[0]) == 15
+
+
+def test_two_waiting_names_sorted_separately_add_up(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    ind = _db.add_account("Individual")
+    _held(_db, "symbol,quantity,price,account\nVOO,3,500,Old A\nVOO,4,500,Old B\n")
+    p = _db.pending_df()
+    a = p.loc[p["source"] == "Old A", "id"].iloc[0]
+    _db.apply_pending_plan({int(a): ind}, {}, {}, "Dec 25")
+    _sort_all(_db, ind)
+    assert float(_db.holdings_df().query("symbol == 'VOO'")["shares"].iloc[0]) == 7
