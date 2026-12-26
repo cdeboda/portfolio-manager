@@ -2,6 +2,12 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## 1.5.4 (Dec 25)
+- Smaller full download: the bundled Python leaves out pip, Jupyter add-ons and the unused map library (pydeck).
+- README: says where your data is stored (the data folder in the portable app).
+- The browser opens up to 2 seconds sooner on PCs where "localhost" tries IPv6 first.
+- Added tools/build.sh, which rebuilds the portable app and both zips from the repository.
+
 ## 1.5.3 (Dec 25)
 - Number boxes (drift threshold, ignore amounts, cash to add) accept any amount instead of only multiples of their +/− step.
 

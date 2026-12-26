@@ -1,6 +1,6 @@
 # Portfolio Rebalancer
 
-A local Streamlit app that **suggests** rebalancing trades for your accounts. It never connects to a broker and never places orders. Everything is stored in a local SQLite file (`portfolio.db`, next to `app.py`).
+A local Streamlit app that **suggests** rebalancing trades for your accounts. It never connects to a broker and never places orders. Everything is stored in one local SQLite file, `data\portfolio.db` in the portable app. Run from source, it's `portfolio.db` next to `app.py` unless `PORTFOLIO_DB` points elsewhere.
 
 ## Portable app (start here)
 
@@ -55,6 +55,10 @@ The **Getting started** steps above the tabs walk you through this and check eac
 - **⚙️ Settings** (the cog at the right end of the tab bar): Accounts, Import (CSV file and automatic import), Groups, rebalancing defaults (drift threshold, minimum trade, minimum holding size, default mode), market data (internet lookups, refresh options), Appearance (theme, theme color, text size), Backup (back up and restore your data), and About (version, what's new, changelog).
 - **Automatic import** (⚙️ Settings > Import): save a CSV with "holdings" in its name (like `My_Holdings.csv`) into the data folder, or another folder chosen in Settings. When the app opens, and about once a minute while it's open, the newest such file is imported if it changed since the last import. Each account in the file has its holdings replaced; other accounts are left alone. Rows that match no account wait in ⚙️ Settings > Accounts, where you can move them to an account or delete them; they aren't counted until then.
 - The suggested trades can be downloaded as CSV.
+
+## Building the Windows app
+
+`tools/build.sh` makes both zips in `dist/` from this repository: it downloads the Windows Python from NuGet, installs the exact packages in `tools/requirements-windows.txt`, trims what the app doesn't use, precompiles it, and adds the app. Run it on Linux or macOS with Python 3.13. Add `--with-readme` or `--with-bat` to put those files in the update zip when they changed. Your data folder is never included.
 
 ## Tests
 
