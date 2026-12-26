@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.7.0 (Dec 25)
 - New: Quit button at the bottom of the sidebar stops the app and closes its window.
 - The full zip is about 15 MB smaller (unused parts of the bundled libraries left out).
 
