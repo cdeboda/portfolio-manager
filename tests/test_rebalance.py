@@ -913,3 +913,36 @@ def test_two_waiting_names_sorted_separately_add_up(tmp_path, monkeypatch):
     _db.apply_pending_plan({int(a): ind}, {}, {}, "Dec 25")
     _sort_all(_db, ind)
     assert float(_db.holdings_df().query("symbol == 'VOO'")["shares"].iloc[0]) == 7
+
+
+def test_getting_started_steps_clickable(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    from core.importer import parse_holdings_csv, resolve_accounts
+    from core import autoimport
+    from conftest import _real_init_db
+    monkeypatch.setattr(_db, "init_db", _real_init_db)  # a real new install: no example accounts
+    app = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+    for imported in (False, True):
+        (tmp_path / str(imported)).mkdir()
+        _empty_install(tmp_path / str(imported), monkeypatch)
+        _db.set_setting("use_internet", "0")
+        if imported:
+            parsed, _ = parse_holdings_csv("symbol,quantity,price,account,last_4\nVTI,1,300,Individual,1111\n")
+            autoimport.accounts_from_file(parsed)
+            parsed["account_id"], _w = resolve_accounts(parsed, _db.accounts_df(), None)
+            autoimport.apply_import(parsed)
+        at = AppTest.from_file(app, default_timeout=60)
+        at.run()
+        assert not at.exception
+        assert any(m.value.startswith("**Next:**") for m in at.markdown)
+        for key in ("import", "check", "groups", "targets"):
+            at.button(key=f"gs_step_{key}").click().run()
+            assert not at.exception
+            words = [m.value.split(":**")[0] for m in at.markdown if m.value.startswith("**")]
+            assert any(w in ("**Next", "**Done", "**Later") for w in words)
+            assert "0 ungrouped" not in " ".join(m.value for m in at.markdown)
+        assert any(b.label == "Accounts look right" for b in at.button) is False  # viewing Set targets
+        at.button(key="gs_step_check").click().run()
+        assert any(b.label == "Accounts look right" for b in at.button) == imported

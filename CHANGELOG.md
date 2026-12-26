@@ -6,6 +6,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - New: sort waiting holdings by the account named in the file or by ticker, create accounts on the spot, and apply it all with one button.
 - New: account names from a file that you sort into an account are remembered, so later imports put them there directly (Settings > Accounts lists them).
 - Getting started now goes Import holdings, Check accounts (with an Accounts look right button), Assign groups, Set targets.
+- Click any Getting started step to see what it's about, finished ones too.
 - A row with only an account name joins the one account of that name that has a last 4, instead of waiting.
 - The same ticker from two file names sent to one account adds up instead of one replacing the other.
 

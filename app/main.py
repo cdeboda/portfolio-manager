@@ -125,15 +125,14 @@ def _sticky_tabs_css() -> None:
     .st-key-getting_started {{ border: 1px solid rgba(128, 128, 128, .3); border-radius: .7rem;
         padding: .6rem .9rem .2rem; margin-bottom: .4rem; }}
     .st-key-getting_started .gs-title {{ font-weight: 700; font-size: .95rem; margin-bottom: .35rem; }}
-    .st-key-getting_started .gs-steps {{ display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }}
-    .st-key-getting_started .gs-step {{ display: inline-flex; align-items: center; gap: .35rem; font-size: .85rem;
-        padding: .15rem .6rem .15rem .25rem; border-radius: 1rem; background: rgba(128, 128, 128, .12); }}
-    .st-key-getting_started .gs-step b {{ display: inline-flex; justify-content: center; align-items: center;
-        width: 1.25rem; height: 1.25rem; border-radius: 50%; font-size: .75rem; background: rgba(128, 128, 128, .25); }}
-    .st-key-getting_started .gs-done {{ opacity: .65; }}
-    .st-key-getting_started .gs-current {{ outline: 2px solid currentColor; outline-offset: -1px; font-weight: 600; }}
-    .st-key-getting_started .gs-step i {{ font-weight: 400; opacity: .8; }}
-    .st-key-getting_started .gs-arrow {{ opacity: .4; }}
+    [class*="st-key-gstep_"] button {{ min-height: 0; padding: .15rem .65rem .15rem .55rem; border-radius: 1rem;
+        background: rgba(128, 128, 128, .12); font-size: .85rem; }}
+    [class*="st-key-gstep_"] button p {{ font-size: .85rem; }}
+    [class*="st-key-gstep_done_"] button {{ opacity: .65; }}
+    [class*="st-key-gstep_"][class*="_on_"] button {{ outline: 2px solid currentColor; outline-offset: -1px; opacity: 1; }}
+    [class*="st-key-gstep_"][class*="_on_"] button p {{ font-weight: 600; }}
+    .st-key-gs_steps {{ flex-wrap: wrap; row-gap: .35rem; }}
+    .st-key-gs_back button {{ min-height: 0; padding: 0; font-size: .85rem; }}
     /* Sidebar footer (disclaimer + version) sits at the bottom of the sidebar, or right after the rest if it scrolls */
     [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; }}
     [data-testid="stSidebarUserContent"] {{ flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }}
@@ -713,23 +712,34 @@ def setup_steps() -> list[dict]:
         t = (db.get_ticker_targets if a.target_by == "ticker" else db.get_targets)(scope)
         if abs(sum(t.values()) - 100) > 0.01:
             no_targets.append(a.name)
+    acc_link = "[⚙️ Settings > Accounts](?go=settings-accounts)"
     steps = [
         dict(key="import", label="Import holdings", done=len(h) > 0 or not pend.empty, optional=False,
              next="Import a holdings file in [⚙️ Settings > Import](?go=settings-import): the first import creates "
-                  "your accounts. Or add accounts by hand in [⚙️ Settings > Accounts](?go=settings-accounts) and "
-                  "type holdings on the Holdings tab."),
+                  f"your accounts. Or add accounts by hand in {acc_link} and type holdings on the Holdings tab.",
+             done_text="Your holdings are in. Import a newer file any time in [⚙️ Settings > Import](?go=settings-import), "
+                       "or edit holdings on the Holdings tab.",
+             later_text="Import a holdings file in [⚙️ Settings > Import](?go=settings-import)."),
         dict(key="check", label="Check accounts", optional=False,
              done=not accounts.empty and pend.empty and db.get_setting("accounts_checked", "1") != "0",
              next=(f"Choose an account for the {len(pend)} imported holding(s) waiting in "
                    "[⚙️ Settings > Accounts](?go=settings-accounts--pending)." if len(pend) else
-                   "Make sure each account's name and type (Roth or Taxable) are right in "
-                   "[⚙️ Settings > Accounts](?go=settings-accounts). Types from an import are guessed from the name.")),
+                   f"Make sure each account's name and type (Roth or Taxable) are right in {acc_link}. "
+                   "Types from an import are guessed from the name."),
+             done_text=f"Your accounts are checked. Change a name or type (Roth or Taxable) any time in {acc_link}.",
+             later_text="After your first import, check each account's name and type (Roth or Taxable) in "
+                        f"{acc_link}, and choose an account for any holdings left waiting."),
         dict(key="groups", label="Assign groups", done=len(h) > 0 and not need_groups, optional=False,
              next=f"Give your {len(need_groups)} ungrouped ticker(s) a group in [⚙️ Settings > Groups](?go=settings-groups). "
-                  "Suggest groups can do most of it."),
+                  "Suggest groups can do most of it.",
+             done_text="Every ticker you hold has a group. Change them any time in [⚙️ Settings > Groups](?go=settings-groups).",
+             later_text="Once your holdings are in, give each ticker a group in [⚙️ Settings > Groups](?go=settings-groups). "
+                        "Suggest groups can do most of it."),
         dict(key="targets", label="Set targets", done=bool(len(active)) and not no_targets, optional=False,
              next="Set target percentages that add up to 100% for " + (", ".join(no_targets) or "each account")
-                  + " on the [Targets tab](#tab-targets)."),
+                  + " on the [Targets tab](#tab-targets).",
+             done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](#tab-targets).",
+             later_text="Set target percentages that add up to 100% for each account on the [Targets tab](#tab-targets)."),
     ]
     return steps
 
@@ -1595,22 +1605,35 @@ def _getting_started() -> None:
     if all(x["done"] for x in required) or db.get_setting("setup_hidden", "0") == "1":
         return
     nxt = next(x for x in required if not x["done"])
-    chips = []
-    for i, x in enumerate(steps, 1):
-        cls = "done" if x["done"] else ("current" if x is nxt else "todo")
-        mark = "✓" if x["done"] else str(i)
-        chips.append(f'<span class="gs-step gs-{cls}"><b>{mark}</b>{x["label"]}'
-                     + (' <i>(optional)</i>' if x["optional"] else "") + "</span>")
+    ss = st.session_state
+    if ss.get("gs_view_for") != nxt["key"]:  # the next step changed: show it again
+        ss.pop("gs_view", None)
+    view = next((x for x in steps if x["key"] == ss.get("gs_view")), nxt)
+
+    def pick(key: str) -> None:
+        ss["gs_view"], ss["gs_view_for"] = key, nxt["key"]
+
     with st.container(key="getting_started"):
         c1, c2 = st.columns([12, 1], vertical_alignment="top")
-        c1.markdown('<div class="gs-title">Getting started</div><div class="gs-steps">'
-                    + '<span class="gs-arrow">›</span>'.join(chips) + "</div>", unsafe_allow_html=True)
-        c1.markdown(f"**Next:** {nxt['next']}")
-        if nxt["key"] == "check" and db.pending_df().empty and not accounts.empty:
+        c1.markdown('<div class="gs-title">Getting started</div>', unsafe_allow_html=True)
+        with c1.container(horizontal=True, gap="small", key="gs_steps"):
+            for i, x in enumerate(steps, 1):
+                state = "done" if x["done"] else ("current" if x is nxt else "later")
+                with st.container(key=f"gstep_{state}_{'on' if x is view else 'off'}_{x['key']}"):
+                    st.button(f"{'✓' if x['done'] else i}\u2002{x['label']}", key=f"gs_step_{x['key']}", type="tertiary",
+                              help={"done": "Done", "current": "Next step", "later": "Later step"}[state]
+                              + ". Show what this step is about.", on_click=pick, args=(x["key"],))
+        word = "Next" if view is nxt else ("Done" if view["done"] else "Later")
+        text = view["next"] if view is nxt else (view["done_text"] if view["done"] else view["later_text"])
+        c1.markdown(f"**{word}:** {text}")
+        if view is not nxt:
+            c1.button("Back to the next step", key="gs_back", type="tertiary",
+                      on_click=lambda: ss.pop("gs_view", None))
+        if (view["key"] == "check" and not accounts.empty and db.pending_df().empty
+                and db.get_setting("accounts_checked", "1") == "0"):
             c1.button("Accounts look right", key="gs_accounts_ok", on_click=_accounts_checked)
         c2.button("Hide", key="gs_hide", type="tertiary", help="Hide these steps. Bring them back in Settings > About.",
                   on_click=lambda: db.set_setting("setup_hidden", "1"))
-
 
 _getting_started()
 
