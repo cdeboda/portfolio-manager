@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.5.6 (Dec 25)
 - Setup.bat sets up the bundled Python after downloading the app from GitHub; each version's full zip is also on the GitHub Releases page.
 
 ## 1.5.5 (Dec 25)
