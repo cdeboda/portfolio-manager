@@ -247,11 +247,12 @@ def resolve_accounts(rows: pd.DataFrame, accounts: pd.DataFrame, default_id: int
     links = links or {}
     valid = set(int(i) for i in accounts["id"])
     by_name = {str(n).strip().lower(): int(i) for n, i in zip(accounts["name"], accounts["id"])}
-    by_last4 = {}
+    by_last4, numbered = {}, set()
     for num, i in zip(accounts["number"], accounts["id"]):
         k = normalize_last4(num)
         if k:
             by_last4[k] = int(i)
+            numbered.add(int(i))
     ids, warns = [], []
     unknown_names, unknown_l4, conflicts, name_fallback = set(), set(), set(), set()
     for r in rows.to_dict("records"):
@@ -264,11 +265,15 @@ def resolve_accounts(rows: pd.DataFrame, accounts: pd.DataFrame, default_id: int
             ids.append(default_id)
         elif l4 and id_l4 is not None:
             if name and id_name is not None and id_name != id_l4:
+                linked = links.get((source_label(r) or "").lower())
+                if linked in valid:  # you sorted this name before: that choice decides
+                    ids.append(linked)
+                    continue
                 conflicts.add(f"{name} / {l4}")
                 ids.append(None)
             else:
                 ids.append(id_l4)
-        elif id_name is not None:
+        elif id_name is not None and not (l4 and id_name in numbered):  # a different last 4: another account
             if l4:
                 name_fallback.add(f"{name} ({l4})")
             ids.append(id_name)

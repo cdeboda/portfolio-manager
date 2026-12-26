@@ -809,3 +809,71 @@ def test_accounts_checked_flag(tmp_path, monkeypatch):
         c.execute("INSERT INTO accounts(name, tax_type) VALUES ('X', 'taxable')")
     _real_init_db()
     assert _db.get_setting("accounts_checked") == "1"
+
+
+def test_pending_key_changes_when_row_is_replaced():
+    from core import autoimport
+    a = autoimport.pending_key({"id": 5, "source": "Joint (5555)", "symbol": "VTI", "shares": 10})
+    b = autoimport.pending_key({"id": 5, "source": "IRA Old", "symbol": "BND", "shares": 3})  # same id, reused
+    assert a != b
+
+
+def test_cash_rows_not_combined_by_shares():
+    from core import db as _db
+    df = pd.DataFrame({"symbol": ["CASH", "CASH", "VTI", "VTI"], "shares": [50, 1, 2, 3],
+                       "price": [1, 200, 300, 300], "avg_cost": [None, None, 100, 200]})
+    out = _db.combine_rows(df)
+    assert _db.cash_total(out) == _db.cash_total(df)
+    vti = out[out["symbol"] == "VTI"].iloc[0]
+    assert vti["shares"] == 5 and abs(vti["avg_cost"] - 160) < 1e-9
+
+
+def test_sorting_adds_to_or_replaces_shares_already_there(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    roth = _db.add_account("Roth IRA", None, "roth")
+    _db.upsert_holdings(roth, pd.DataFrame({"symbol": ["VTI"], "shares": [10], "price": [300], "avg_cost": [None]}))
+    for add, want in ((True, 15), (False, 5)):
+        _db.save_pending(pd.DataFrame({"symbol": ["VTI"], "shares": [5], "price": [300], "avg_cost": [None], "source": ["Old"]}))
+        p = _db.pending_df()
+        assert _db.pending_overlap({int(p["id"].iloc[0]): roth}) == {roth: ["VTI"]}
+        _db.apply_pending_plan({int(p["id"].iloc[0]): roth}, {}, {}, "Dec 25", add_to_existing=add)
+        assert float(_db.holdings_df().query("symbol == 'VTI'")["shares"].iloc[0]) == want
+        _db.upsert_holdings(roth, pd.DataFrame({"symbol": ["VTI"], "shares": [10], "price": [300], "avg_cost": [None]}))
+
+
+def test_same_name_other_last4_is_another_account(tmp_path, monkeypatch):
+    from core import autoimport
+    from core.importer import parse_holdings_csv, resolve_accounts
+    _db = _empty_install(tmp_path, monkeypatch)
+    ind = _db.add_account("Individual", "1111")
+    parsed, _ = parse_holdings_csv("symbol,quantity,price,account,last_4\nVTI,1,300,Individual,1111\nVOO,1,500,Individual,2222\nBND,1,70,Individual,\n")
+    ids, _w = resolve_accounts(parsed, _db.accounts_df(), None)
+    assert list(ids) == [ind, None, ind]
+    new = autoimport.new_accounts(zip(parsed["account"], parsed["last_4"]))
+    assert list(new["name"]) == ["Individual 2222"]
+
+
+def test_new_account_problems():
+    from core import autoimport
+    assert autoimport.new_account_problems({"a": {"name": "Joint"}}, ["Roth IRA"]) == []
+    assert autoimport.new_account_problems({"a": {"name": "  "}}, [])
+    assert autoimport.new_account_problems({"a": {"name": "Joint"}, "b": {"name": "joint"}}, [])
+    assert autoimport.new_account_problems({"a": {"name": "Roth IRA"}}, ["Roth IRA"])
+    assert autoimport.new_account_problems({"a": {"name": "Delete"}}, [])
+
+
+def test_settings_accounts_opens_during_check_step(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "a.db"))
+    _db.init_db()
+    _db.set_setting("use_internet", "0")
+    _db.set_setting("accounts_checked", "0")
+    app = Path(__file__).resolve().parent.parent / "app" / "main.py"
+    at = AppTest.from_file(str(app), default_timeout=60)
+    at.session_state["settings_open"] = True
+    at.session_state["settings_section"] = "Accounts"
+    at.run()
+    assert not at.exception
+    assert any(b.label == "Accounts look right" for b in at.button)

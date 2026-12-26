@@ -60,6 +60,7 @@ def new_accounts(pairs) -> pd.DataFrame:
     should sort out by hand), are left out. A pair with only a last 4 is named "Account 1234"."""
     acc = db.accounts_df()
     names = {str(n).strip().lower() for n in acc["name"]}
+    numbered = {str(n).strip().lower() for n, num in zip(acc["name"], acc["number"]) if normalize_last4(num)}
     l4s = {normalize_last4(n) for n in acc["number"]} - {None}
     out, seen = [], set()
     pairs = [row_key(n, l) for n, l in pairs]
@@ -72,14 +73,16 @@ def new_accounts(pairs) -> pd.DataFrame:
             continue
         if name and not l4 and fold_key((name, l4), pairs) != (name, l4):
             continue  # "Individual" beside one "Individual (1111)": the same account
-        if (name and name.lower() in names) or (l4 and l4 in l4s):
+        if l4 and l4 in l4s:
             continue
+        if name and name.lower() in names and not (l4 and name.lower() in numbered):
+            continue  # matches that account by name (a name-only account, or a row with no last 4)
         key = (name, l4)
         if key in seen:
             continue
         seen.add(key)
         label = name or f"Account {l4}"
-        if name and l4 and name.lower() in shared:
+        if name and l4 and (name.lower() in shared or name.lower() in names):
             label = f"{name} {l4}"
         out.append({"name": label, "number": l4, "tax_type": guess_tax_type(name), "key": key})
     return pd.DataFrame(out, columns=["name", "number", "tax_type", "key"])
@@ -258,3 +261,33 @@ def check(force: bool = False) -> dict | None:
                 "(Roth or Taxable) in [Settings > Accounts](?go=settings-accounts).")
     db.set_setting("auto_import_summary", msg)
     return {"file": str(f), "ok": bool(len(matched)), "message": msg, "warnings": warns + acct_warns}
+
+
+def pending_key(row) -> str:
+    """Identifies a held row by what it is, not only its id (ids are reused once rows are deleted),
+    so a choice made for it can't stick to a different holding after an import replaces the rows."""
+    return f"{row.get('id')}|{row.get('source') or ''}|{row.get('symbol')}|{row.get('shares')}"
+
+
+RESERVED = ("Leave waiting", "Delete", "Mixed")
+
+
+def new_account_problems(new: dict, existing_names) -> list[str]:
+    """What's wrong with the accounts about to be created: blank names, a name used twice or taken."""
+    taken = {str(n).strip().lower() for n in existing_names}
+    names = [str(a.get("name") or "").strip() for a in new.values()]
+    out = []
+    if any(not n for n in names):
+        out.append("Give every new account a name.")
+    low = [n.lower() for n in names if n]
+    twice = sorted({n for n in names if n and low.count(n.lower()) > 1})
+    if twice:
+        out.append("Two new accounts can't both be named " + ", ".join(twice) + ".")
+    clash = sorted({n for n in names if n and n.lower() in taken})
+    if clash:
+        out.append("You already have an account named " + ", ".join(clash) + ". Pick it under Goes to instead.")
+    bad = sorted({n for n in names if n.lower() in {r.lower() for r in RESERVED}})
+    if bad:
+        out.append(", ".join(bad) + " can't be an account name here. Choose another name.")
+    return out
+

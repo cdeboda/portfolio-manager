@@ -843,7 +843,11 @@ def _goals_table() -> None:
         )
 
 
-LEAVE, DELETE, MIXED = "Leave waiting", "Delete", "Mixed"
+LEAVE, DELETE, MIXED = autoimport.RESERVED
+
+
+def _accounts_checked() -> None:
+    db.set_setting("accounts_checked", "1")
 
 
 def _pending_plan_options(p: pd.DataFrame) -> tuple[dict, dict, dict]:
@@ -855,15 +859,18 @@ def _pending_plan_options(p: pd.DataFrame) -> tuple[dict, dict, dict]:
     new = {f"{r['key'][0] or ''}|{r['key'][1] or ''}": r for r in cand.to_dict("records")}
     opts = {LEAVE: None}
     for n, i in zip(acc["name"], acc["id"]):
-        opts[str(n)] = int(i)
+        label = str(n)
+        if label.lower() in {r.lower() for r in autoimport.RESERVED} or label.startswith("＋ Create"):
+            label = f"{label} (account)"  # never mistaken for Leave waiting, Delete or Mixed
+        opts[label] = int(i)
     for k, r in new.items():
         opts[f'＋ Create "{r["name"]}"'] = k
     opts[DELETE] = "delete"
     by_key = {r["key"]: f'＋ Create "{r["name"]}"' for r in new.values()}
     suggest = {}
-    for rid, k in zip(p["id"], keys):
+    for row, k in zip(p.to_dict("records"), keys):
         k = autoimport.fold_key(k, list(by_key)) if k not in by_key else k
-        suggest[int(rid)] = by_key.get(k, LEAVE)
+        suggest[autoimport.pending_key(row)] = by_key.get(k, LEAVE)
     return opts, new, suggest
 
 
@@ -879,7 +886,9 @@ def _pending_panel() -> None:
                    "you choose where they go. Unsorted ones keep waiting.")
         opts, new, suggest = _pending_plan_options(p)
         ss = st.session_state
-        dest = ss.setdefault("pend_dest", {})
+        dest = ss.setdefault("pend_dest", {})  # pending_key -> option, so a choice can't move to another row
+        rk = {int(r["id"]): autoimport.pending_key(r) for r in p.to_dict("records")}
+        sig = abs(hash(tuple(sorted(rk.values())))) % 10**8  # the rows on screen: editors restart when they change
         for rid in list(dest):  # forget rows that are gone, and options that no longer exist
             if rid not in suggest or dest[rid] not in opts:
                 dest.pop(rid)
@@ -917,12 +926,12 @@ def _pending_panel() -> None:
             grp = p[p["source"] != ""].groupby("source", sort=False)
             rows = []
             for src, g in grp:
-                vals = {dest[int(i)] for i in g["id"]}
+                vals = {dest[rk[int(i)]] for i in g["id"]}
                 rows.append({"source": src, "n": len(g), "value": float(g["value"].sum()),
                              "dest": vals.pop() if len(vals) == 1 else MIXED})
             view_df = pd.DataFrame(rows, columns=["source", "n", "value", "dest"])
             ed = st.data_editor(
-                view_df, hide_index=True, width="stretch", key=f"pending_acct_{ver}",
+                view_df, hide_index=True, width="stretch", key=f"pending_acct_{ver}_{sig}",
                 disabled=["source", "n", "value"],
                 column_config={"source": st.column_config.TextColumn("Account in the file"),
                                "n": st.column_config.NumberColumn("Holdings", width="small"),
@@ -932,7 +941,7 @@ def _pending_panel() -> None:
             for src, d in zip(ed["source"], ed["dest"]):
                 if d != MIXED:
                     for rid in p.loc[p["source"] == src, "id"]:
-                        dest[int(rid)] = d
+                        dest[rk[int(rid)]] = d
             n_none = int((p["source"] == "").sum())
             if n_none:
                 st.caption(f"{n_none} holding(s) came with no account name. Sort them under **By ticker**.")
@@ -941,10 +950,10 @@ def _pending_panel() -> None:
                                 label_visibility="collapsed").strip().upper()
             shown = p[p["symbol"].str.upper().str.contains(flt, regex=False)] if flt else p
             all_on = ss.get("pending_all_ver") == ver
-            view_df = shown.assign(pick=all_on, dest=[dest[int(i)] for i in shown["id"]])[
+            view_df = shown.assign(pick=all_on, dest=[dest[rk[int(i)]] for i in shown["id"]])[
                 ["pick", "symbol", "shares", "value", "source", "dest"]]
             ed = st.data_editor(
-                view_df, hide_index=True, width="stretch", key=f"pending_rows_{ver}_{flt}",
+                view_df, hide_index=True, width="stretch", key=f"pending_rows_{ver}_{sig}_{flt}",
                 disabled=["symbol", "shares", "value", "source"],
                 column_config={"pick": st.column_config.CheckboxColumn("Select", width="small"),
                                "symbol": "Ticker", "shares": "Shares",
@@ -952,7 +961,7 @@ def _pending_panel() -> None:
                                "source": st.column_config.TextColumn("Account in the file", help="How the file named the account, if it did."),
                                "dest": st.column_config.SelectboxColumn("Goes to", options=names, required=True)})
             for rid, d in zip(shown["id"], ed["dest"]):
-                dest[int(rid)] = d
+                dest[rk[int(rid)]] = d
             picked = [int(i) for i in shown.loc[ed["pick"].values, "id"]]
             bar = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
             bar.button("Select all shown", key="pending_all",
@@ -962,7 +971,7 @@ def _pending_panel() -> None:
             if bar.button(f"Set {len(picked) or ''} selected".replace("  ", " "), disabled=not (picked and to),
                           key="pending_set"):
                 for rid in picked:
-                    dest[rid] = to
+                    dest[rk[rid]] = to
                 bump()
                 st.rerun()
             if bar.button("Delete selected", disabled=not picked, key="pending_del"):
@@ -973,41 +982,53 @@ def _pending_panel() -> None:
 
         # New accounts chosen anywhere above: check their names and types before they're made
         used_new = [k for k in new if any(opts.get(d) == k for d in dest.values())]
+        typed = ss.setdefault("pend_new_typed", {})  # names and types typed here, kept while the list changes
         final_new = {}
         if used_new:
             st.markdown(f"**{'Account' if len(used_new) == 1 else 'Accounts'} to create**")
             st.caption("Check each name and type (Roth or Taxable). The type is guessed from the name; trades are labeled by it.")
-            nd = pd.DataFrame([{"key": k, "name": new[k]["name"], "number": new[k]["number"], "tax_type": new[k]["tax_type"]}
-                               for k in used_new])
+            nd = pd.DataFrame([{"key": k, "name": typed.get(k, {}).get("name", new[k]["name"]), "number": new[k]["number"],
+                                "tax_type": typed.get(k, {}).get("tax_type", new[k]["tax_type"])} for k in used_new])
+            nsig = abs(hash(tuple(used_new))) % 10**8
             ned = st.data_editor(
-                nd[["name", "number", "tax_type"]], hide_index=True, width="stretch", key=f"pending_new_{ver}",
+                nd[["name", "number", "tax_type"]], hide_index=True, width="stretch", key=f"pending_new_{ver}_{nsig}",
                 disabled=["number"],
-                column_config={"name": st.column_config.TextColumn("Account name", required=True),
+                column_config={"name": st.column_config.TextColumn("Account name"),
                                "number": st.column_config.TextColumn("Last 4"),
                                "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True)})
             for k, nm, num, tt in zip(nd["key"], ned["name"], ned["number"], ned["tax_type"]):
-                final_new[k] = {"name": str(nm or new[k]["name"]), "number": num, "tax_type": tt}
+                nm = "" if nm is None or (isinstance(nm, float) and pd.isna(nm)) else str(nm)
+                typed[k] = {"name": nm, "tax_type": tt}
+                final_new[k] = {"name": nm, "number": num, "tax_type": tt}
 
-        plan = {rid: opts[d] for rid, d in dest.items() if opts.get(d) is not None}
+        plan = {rid: opts[dest[k]] for rid, k in rk.items() if opts.get(dest.get(k)) is not None}
         n_move = sum(1 for v in plan.values() if v != "delete")
         n_del = sum(1 for v in plan.values() if v == "delete")
-        taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
-        dup = [a["name"] for a in final_new.values() if a["name"].strip().lower() in taken]
-        if dup:
-            st.error("You already have an account named " + ", ".join(dup) + ". Pick it under Goes to instead.")
+        problems = autoimport.new_account_problems(final_new, db.accounts_df()["name"])
+        for msg_ in problems:
+            st.error(msg_)
+        add_to = True
+        overlap = db.pending_overlap(plan)
+        if overlap:
+            acc_names = dict(zip(db.accounts_df()["id"], db.accounts_df()["name"]))
+            st.info("Some accounts already hold these tickers: " + "; ".join(
+                f"{acc_names.get(a, a)}: {', '.join(t)}" for a, t in overlap.items()))
+            add_to = st.radio("For those tickers", ["Add to the shares already there", "Replace them"],
+                              key="pending_overlap", horizontal=True) == "Add to the shares already there"
         label = " and ".join(x for x in [
             f"create {len(final_new)} account(s)" if final_new else "",
             f"move {n_move} holding(s)" if n_move else "",
             f"delete {n_del}" if n_del else ""] if x) or "Move"
-        if st.button(label[:1].upper() + label[1:], type="primary", disabled=not plan or bool(dup), key="pending_apply"):
+        if st.button(label[:1].upper() + label[1:], type="primary", disabled=not plan or bool(problems), key="pending_apply"):
             # A whole name from the file sent to one account is remembered for the next import
             remember = {}
             for src, g in p[p["source"] != ""].groupby("source"):
                 ds = {plan.get(int(i)) for i in g["id"]}
                 if len(ds) == 1 and None not in ds and "delete" not in ds:
                     remember[src] = ds.pop()
-            res = db.apply_pending_plan(plan, final_new, remember, f"{pd.Timestamp.now():%b} {pd.Timestamp.now().day}")
-            ss["pend_dest"] = {}
+            res = db.apply_pending_plan(plan, final_new, remember, f"{pd.Timestamp.now():%b} {pd.Timestamp.now().day}",
+                                        add_to_existing=add_to)
+            ss["pend_dest"], ss["pend_new_typed"] = {}, {}
             bump()
             left = len(db.pending_df())
             msg = ((f"Created {', '.join(res['created'])}. " if res["created"] else "")
@@ -1564,10 +1585,6 @@ if "flash" in st.session_state:
 
 # A key keeps the open tab when a one-time message above the tabs appears or goes away.
 # ---- Getting started: setup steps above the tabs, checked off from your data; gone once you're set up ----
-def _accounts_checked() -> None:
-    db.set_setting("accounts_checked", "1")
-
-
 def _getting_started() -> None:
     steps = setup_steps()
     required = [x for x in steps if not x["optional"]]

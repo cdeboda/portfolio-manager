@@ -598,6 +598,9 @@ def combine_rows(df: pd.DataFrame) -> pd.DataFrame:
     """One row per symbol: the same ticker from two places adds up (price kept, average cost weighted)."""
     if df.empty or not df["symbol"].duplicated().any():
         return df
+    cash = df["symbol"].map(is_cash_symbol)
+    if cash.any():  # cash rows stay as they are: cash_total adds them up by value
+        return pd.concat([combine_rows(df[~cash]), df[cash]], ignore_index=True)
     out = []
     for sym, g in df.groupby("symbol", sort=False):
         shares = pd.to_numeric(g["shares"], errors="coerce").fillna(0)
@@ -612,7 +615,7 @@ def combine_rows(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict], remember: dict[str, str | int],
-                       today: str) -> dict:
+                       today: str, add_to_existing: bool = True) -> dict:
     """Sort held rows in one go. dest: pending row id -> account id, a key of new_accounts, or "delete".
     new_accounts: key -> {name, number, tax_type}. remember: file label -> account id or new_accounts key.
     Creates the accounts, moves the rows (same ticker sent twice to one account adds up), deletes rows marked
@@ -644,11 +647,19 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
             if cash_rows.any():
                 c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?", (cash_total(part) or 0.0, aid))
             rows = _clean_holding_rows(combine_rows(part[~cash_rows]))
-            c.executemany(
-                """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
+            if add_to_existing:  # a ticker the account already holds: the shares add up, average cost weighted
+                sql = """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
+                   ON CONFLICT(account_id, symbol) DO UPDATE SET shares = holdings.shares + excluded.shares,
+                   price = excluded.price,
+                   avg_cost = CASE WHEN excluded.avg_cost IS NULL THEN holdings.avg_cost
+                                   WHEN holdings.avg_cost IS NULL THEN excluded.avg_cost
+                                   ELSE (holdings.avg_cost * holdings.shares + excluded.avg_cost * excluded.shares)
+                                        / (holdings.shares + excluded.shares) END"""
+            else:
+                sql = """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
                    ON CONFLICT(account_id, symbol) DO UPDATE SET shares=excluded.shares, price=excluded.price,
-                   avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)""",
-                [(aid, *r) for r in rows])
+                   avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)"""
+            c.executemany(sql, [(aid, *r) for r in rows])
             moved += len(ids)
             c.executemany("DELETE FROM pending_holdings WHERE id = ?", [(int(i),) for i in ids])
         for label, d in remember.items():
@@ -658,4 +669,20 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
                           "ON CONFLICT(label) DO UPDATE SET account_id = excluded.account_id, added = excluded.added",
                           (str(label).strip(), aid, today))
     return {"created": [new_accounts[k]["name"].strip() for k in made], "moved": moved, "deleted": deleted}
+
+
+def pending_overlap(dest: dict[int, int | str]) -> dict[int, list[str]]:
+    """Existing accounts that already hold a ticker the plan sends them: account id -> tickers."""
+    p = pending_df().set_index("id")
+    h = holdings_df()
+    out = {}
+    for rid, d in dest.items():
+        if isinstance(d, str) or rid not in p.index:
+            continue
+        sym = str(p.loc[rid, "symbol"])
+        if not is_cash_symbol(sym) and ((h["account_id"] == int(d)) & (h["symbol"] == sym)).any():
+            out.setdefault(int(d), [])
+            if sym not in out[int(d)]:
+                out[int(d)].append(sym)
+    return out
 
