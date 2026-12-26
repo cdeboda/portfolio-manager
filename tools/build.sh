@@ -68,12 +68,12 @@ cd "$APP"
 EXTRA=()
 [ "$WITH_README" = 1 ] && EXTRA+=("README.md")
 [ "$WITH_BAT" = 1 ] && EXTRA+=("Portfolio Rebalancer.bat")
-zip -qr -9 "$DIST/Portfolio-Rebalancer-App-Update.zip" app CHANGELOG.md "${EXTRA[@]}"
+zip -qr -9 "$DIST/Portfolio-Rebalancer-App-Update-$VERSION.zip" app CHANGELOG.md "${EXTRA[@]}"
 cd "$DIST"
-zip -qr -9 "$DIST/Portfolio-Rebalancer-Windows.zip" "Portfolio Rebalancer"
+zip -qr -9 "$DIST/Portfolio-Rebalancer-Windows-$VERSION.zip" "Portfolio Rebalancer"
 
 # Safety check: the data folder must hold only the placeholder
-if unzip -Z1 "$DIST/Portfolio-Rebalancer-Windows.zip" | grep '^Portfolio Rebalancer/data/.' | grep -qv '/data/\.keep$'; then
+if unzip -Z1 "$DIST/Portfolio-Rebalancer-Windows-$VERSION.zip" | grep '^Portfolio Rebalancer/data/.' | grep -qv '/data/\.keep$'; then
   echo "ERROR: something besides data/.keep is in the full zip" >&2; exit 1
 fi
 ls -lh "$DIST"/*.zip
