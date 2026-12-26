@@ -6,7 +6,7 @@ data/*
 *.sqlite
 *.sqlite3
 holdings*.csv
-!app/sample_holdings.csv
+!app/defaults/sample_holdings.csv
 *backup*
 
 # Bundled portable Python and build output

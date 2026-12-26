@@ -1,6 +1,6 @@
 """Portfolio rebalancer: a local Streamlit app that SUGGESTS trades. It never places them.
 
-Run:  streamlit run app.py
+Run:  streamlit run main.py
 """
 from __future__ import annotations
 
@@ -11,12 +11,12 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from portfolio import autoimport, db, sectors
-from portfolio.db import COMBINED_SCOPE
-from portfolio.classify import is_coin, suggest_groups
-from portfolio.prices import prices_as_of, prices_source, refresh_prices
-from portfolio.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
-from portfolio.rebalance import (
+from core import autoimport, db, sectors
+from core.db import COMBINED_SCOPE
+from core.classify import is_coin, suggest_groups
+from core.prices import prices_as_of, prices_source, refresh_prices
+from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
+from core.rebalance import (
     UNASSIGNED,
     allocation_table,
     blended_targets,
@@ -631,7 +631,7 @@ SETTINGS_DIVIDERS = ("Appearance", "About")  # a faint line above these: setup |
 
 
 def _doc_path(name: str) -> Path | None:
-    """README.md / CHANGELOG.md sit one level above the app folder (portable build), or beside app.py (source)."""
+    """README.md / CHANGELOG.md sit one level above the app folder (portable build), or beside the app folder (source)."""
     for p in (APP_DIR.parent / name, APP_DIR / name):
         if p.is_file():
             return p

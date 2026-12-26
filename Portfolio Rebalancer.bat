@@ -12,6 +12,6 @@ echo Starting Portfolio Rebalancer...
 echo Your browser opens at http://localhost:8765 as soon as the app is ready.
 echo Close this window to stop the app.
 rem Wait for the server to answer before opening the browser (no more refreshing a blank page).
-start "" "%HERE%python\pythonw.exe" "%HERE%app\open_browser.py" http://localhost:8765
-"%HERE%python\python.exe" -m streamlit run app.py
+start "" "%HERE%python\pythonw.exe" "%HERE%app\core\open_browser.py" http://localhost:8765
+"%HERE%python\python.exe" -m streamlit run main.py
 if errorlevel 1 pause

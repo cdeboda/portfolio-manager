@@ -1,9 +1,9 @@
 import pandas as pd
 import pytest
 
-from portfolio import db
-from portfolio.importer import parse_holdings_csv, resolve_accounts
-from portfolio.rebalance import (
+from core import db
+from core.importer import parse_holdings_csv, resolve_accounts
+from core.rebalance import (
     allocation_table,
     blended_targets,
     current_by_group,
@@ -202,7 +202,7 @@ def test_migration_and_ticker_targets(tmp_path, monkeypatch):
     assert db.accounts_df().loc[0, "target_by"] == "ticker"
 
 
-from portfolio.classify import category_to_group, suggest_groups
+from core.classify import category_to_group, suggest_groups
 
 
 @pytest.mark.parametrize("cat,qt,country,expected", [
@@ -301,13 +301,13 @@ def test_cash_v2_migration(tmp_path, monkeypatch):
 
 
 def test_every_builtin_ticker_has_a_name():
-    from portfolio.classify import BUILTIN
-    from portfolio.fund_names import NAMES
+    from core.classify import BUILTIN
+    from core.fund_names import NAMES
     assert set(BUILTIN) <= set(NAMES) and all(NAMES[t] for t in BUILTIN)
 
 
 def test_yahoo_fills_only_missing_values(monkeypatch):
-    import portfolio.classify as cl
+    import core.classify as cl
     monkeypatch.setitem(cl.BUILTIN, "NEWX", "US Stocks")      # group known, name missing
     fake = lambda s: {"quoteType": "ETF", "category": "Foreign Large Blend", "longName": "New Fund X"}
     r = cl.suggest_groups(["NEWX"], fetch=fake)[0]
@@ -329,7 +329,7 @@ def test_after_trades_preview():
 
 
 def test_refresh_prices(tmp_path, monkeypatch):
-    from portfolio.prices import prices_as_of, refresh_prices
+    from core.prices import prices_as_of, refresh_prices
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     db.init_db()
     db.replace_holdings(1, pd.DataFrame([{"symbol": "VTI", "shares": 1, "price": 100},
@@ -357,7 +357,7 @@ def test_cash_needed_reaches_targets_without_selling():
 
 
 def test_sector_weights_from_yahoo():
-    from portfolio.sectors import weights_from_yahoo
+    from core.sectors import weights_from_yahoo
     assert weights_from_yahoo({"quoteType": "EQUITY", "sector": "Technology"}, None, None) == {"Technology": 1.0}
     assert weights_from_yahoo({"quoteType": "EQUITY"}, None, None) == {}
     w = weights_from_yahoo({"quoteType": "MUTUALFUND"},
@@ -367,7 +367,7 @@ def test_sector_weights_from_yahoo():
 
 
 def test_sector_exposure_and_refresh(tmp_path, monkeypatch):
-    from portfolio import sectors
+    from core import sectors
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "s.db"))
     db.init_db()
     h = pd.DataFrame({"symbol": ["VOO", "NVDA", "BND", "XYZ"], "group": ["US Stocks", "US Stocks", "Bonds", "US Stocks"],
@@ -417,7 +417,7 @@ def test_broker_headers_fidelity_style():
 
 
 def test_combined_account_name_and_number():
-    from portfolio.importer import split_account
+    from core.importer import split_account
     assert split_account("Roth IRA ••••5678") == ("Roth IRA", "5678")
     assert split_account("Brokerage (4321)") == ("Brokerage", "4321")
     assert split_account("Brokerage-XXXX4321") == ("Brokerage", "4321")
@@ -430,7 +430,7 @@ def test_combined_account_name_and_number():
 def test_auto_import_watches_folder(tmp_path, monkeypatch):
     import os
     import time
-    from portfolio import autoimport, db as _db
+    from core import autoimport, db as _db
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     _db.init_db()
     _db.replace_holdings(2, pd.DataFrame({"symbol": ["VXUS"], "shares": [5], "price": [60], "avg_cost": [None]}))
@@ -461,7 +461,7 @@ def test_auto_import_watches_folder(tmp_path, monkeypatch):
 
 
 def test_backup_and_restore(tmp_path, monkeypatch):
-    from portfolio import db as _db
+    from core import db as _db
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     _db.init_db()
     _db.set_setting("drift_threshold", "7")
@@ -476,7 +476,7 @@ def test_backup_and_restore(tmp_path, monkeypatch):
 
 
 def test_sector_fetch_retries_instead_of_saving_empty(tmp_path, monkeypatch):
-    from portfolio import sectors
+    from core import sectors
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     db.init_db()
 
@@ -522,7 +522,7 @@ def test_cash_needed_in_band_buys_up_underweight_lines():
 
 
 def test_crypto_and_gold_funds_by_name():
-    from portfolio.classify import name_to_group, suggest_groups
+    from core.classify import name_to_group, suggest_groups
     assert name_to_group("Calamos Bitcoin Structured Alt Protection ETF - January", "ETF") == "Crypto"
     assert name_to_group("Grayscale Ethereum Mini Trust ETF", "ETF") == "Crypto"
     assert name_to_group("abrdn Physical Silver Shares ETF", "ETF") == "Commodities"
@@ -535,8 +535,8 @@ def test_crypto_and_gold_funds_by_name():
 
 
 def test_crypto_coins_grouped_priced_and_in_sectors(tmp_path, monkeypatch):
-    from portfolio import prices, sectors
-    from portfolio.classify import suggest_groups
+    from core import prices, sectors
+    from core.classify import suggest_groups
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     db.init_db()
     rows = {r["Ticker"]: r for r in suggest_groups(["SOL", "ADA", "SGB", "ONE"], use_internet=False)}
@@ -556,7 +556,7 @@ def test_crypto_coins_grouped_priced_and_in_sectors(tmp_path, monkeypatch):
 
 
 def test_coin_with_several_yahoo_ids_stops_at_first_hit(tmp_path, monkeypatch):
-    from portfolio import prices
+    from core import prices
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     db.init_db()
     db.replace_holdings(1, pd.DataFrame({"symbol": ["SGB"], "shares": [100], "price": [0.005], "avg_cost": [None]}))
@@ -570,7 +570,7 @@ def test_coin_with_several_yahoo_ids_stops_at_first_hit(tmp_path, monkeypatch):
 
 
 def test_rows_with_no_account_are_held_then_moved(tmp_path, monkeypatch):
-    from portfolio import autoimport
+    from core import autoimport
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
     db.init_db()
     db.replace_holdings(1, pd.DataFrame({"symbol": ["VTI"], "shares": [1], "price": [300], "avg_cost": [None]}))
