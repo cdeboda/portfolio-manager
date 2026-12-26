@@ -190,8 +190,11 @@ if st.session_state.get("quitting"):  # Quit was clicked: show a stopped page, t
     st.write("You can close this tab. Your data is saved. To start the app again, open Portfolio Rebalancer.bat.")
     st.iframe("""<script>
 const d = window.parent.document;
+const s = d.createElement("style");  // hide Streamlit's "Connection error" box once the server is gone
+s.textContent = '[data-testid="stDialog"],[role="dialog"]{display:none!important}';
+d.head.appendChild(s);
 const o = d.createElement("div");
-o.style.cssText = "position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;"
+o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;"
   + "flex-direction:column;gap:.5rem;font-family:sans-serif;text-align:center;padding:2rem;"
   + "background:" + getComputedStyle(d.body).backgroundColor + ";color:" + getComputedStyle(d.body).color;
 o.innerHTML = "<h2 style='margin:0'>Portfolio Rebalancer has stopped</h2>"
