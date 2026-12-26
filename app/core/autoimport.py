@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import db
-from .importer import normalize_last4, parse_holdings_csv, resolve_accounts
+from .importer import normalize_last4, parse_holdings_csv, resolve_accounts, source_label  # noqa: F401
 from .prices import mark_prices_updated
 
 DEFAULT_PATTERN = "holdings"
@@ -25,15 +25,6 @@ def settings() -> dict:
         "folder": db.get_setting("watch_folder", "") or data_folder(),
         "pattern": db.get_setting("watch_pattern", DEFAULT_PATTERN) or DEFAULT_PATTERN,
     }
-
-
-def source_label(row) -> str | None:
-    """How the file named a row's account, e.g. 'Roth IRA (5678)', for rows kept with no account."""
-    name = row.get("account")
-    name = str(name).strip() if name is not None and pd.notna(name) and str(name).strip() else ""
-    l4 = row.get("last_4")
-    l4 = str(l4).strip() if l4 is not None and pd.notna(l4) and str(l4).strip() else ""
-    return (f"{name} ({l4})" if name and l4 else name or (f"ending {l4}" if l4 else "")) or None
 
 
 def guess_tax_type(name: str | None) -> str:
@@ -79,6 +70,8 @@ def new_accounts(pairs) -> pd.DataFrame:
     for name, l4 in pairs:
         if not name and not l4:
             continue
+        if name and not l4 and fold_key((name, l4), pairs) != (name, l4):
+            continue  # "Individual" beside one "Individual (1111)": the same account
         if (name and name.lower() in names) or (l4 and l4 in l4s):
             continue
         key = (name, l4)
@@ -90,6 +83,16 @@ def new_accounts(pairs) -> pd.DataFrame:
             label = f"{name} {l4}"
         out.append({"name": label, "number": l4, "tax_type": guess_tax_type(name), "key": key})
     return pd.DataFrame(out, columns=["name", "number", "tax_type", "key"])
+
+
+def fold_key(key, keys) -> tuple:
+    """A name-only key ('Individual', None) belongs with the one key that has that name and a last 4, if
+    exactly one does; any other key is returned as it is."""
+    name, l4 = key
+    if not name or l4:
+        return key
+    same = {k for k in keys if k[0] and k[1] and k[0].lower() == name.lower()}
+    return next(iter(same)) if len(same) == 1 else key
 
 
 def create_accounts(new: pd.DataFrame) -> list[str]:
@@ -117,6 +120,7 @@ def assign_new_accounts(rows: pd.DataFrame, made: dict) -> pd.Series:
     ids = dict(zip(db.accounts_df()["name"], db.accounts_df()["id"]))
     by_key = {k: int(ids[n]) for k, n in made.items() if n in ids}
     keys = [row_key(a, b) for a, b in zip(rows["account"], rows["last_4"])]
+    keys = [fold_key(k, list(by_key)) if k not in by_key else k for k in keys]
     return pd.Series([by_key.get(k, cur) for k, cur in zip(keys, rows["account_id"])], index=rows.index, dtype=object)
 
 
@@ -125,7 +129,10 @@ def accounts_from_file(parsed: pd.DataFrame) -> list[str]:
     if len(db.accounts_df()):
         return []
     new = new_accounts(zip(parsed["account"], parsed["last_4"]))
-    return create_accounts(new) if len(new) else []
+    made = create_accounts(new) if len(new) else []
+    if made:
+        db.set_setting("accounts_checked", "0")  # Getting started asks you to check the guessed types
+    return made
 
 
 def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: bool = True,
@@ -142,6 +149,7 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
         if rp or len(un):
             db.save_pending(un, replace=rp)
     for aid, part in parsed.dropna(subset=["account_id"]).groupby("account_id"):
+        part = db.combine_rows(part)  # two names in the file linked to one account: the same ticker adds up
         total += db.replace_holdings(int(aid), part) if replace else db.upsert_holdings(int(aid), part)
     grp = parsed.dropna(subset=["account_id", "group"])
     grp = grp[grp["group"].astype(str).str.len() > 0]
@@ -233,7 +241,7 @@ def check(force: bool = False) -> dict | None:
         db.set_setting("auto_import_summary", msg)
         return {"file": str(f), "ok": False, "message": msg, "warnings": []}
     created = accounts_from_file(parsed)
-    ids, acct_warns = resolve_accounts(parsed, db.accounts_df(), default_id=None)
+    ids, acct_warns = resolve_accounts(parsed, db.accounts_df(), default_id=None, links=db.links())
     parsed["account_id"] = ids
     matched = parsed.dropna(subset=["account_id"])
     held = len(parsed) - len(matched)

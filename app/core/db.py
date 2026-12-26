@@ -65,6 +65,11 @@ CREATE TABLE IF NOT EXISTS pending_holdings (   -- imported rows that matched no
     avg_cost REAL,
     source   TEXT                          -- the account name / last 4 the file gave, if any
 );
+CREATE TABLE IF NOT EXISTS account_links (   -- an account name from a file -> the account its rows go to
+    label      TEXT PRIMARY KEY COLLATE NOCASE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    added      TEXT
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -100,6 +105,10 @@ def init_db(path: str | None = None) -> None:
         _migrate(c)
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
+        if c.execute("SELECT value FROM settings WHERE key = 'accounts_checked'").fetchone() is None:
+            # Getting started's "Check accounts" step: an install that already has accounts counts as checked
+            has = c.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] > 0
+            c.execute("INSERT INTO settings(key, value) VALUES ('accounts_checked', ?)", ("1" if has else "0",))
         if c.execute("SELECT COUNT(*) FROM groups").fetchone()[0] == 0:
             c.executemany(
                 "INSERT INTO groups(name, preferred_symbol) VALUES (?, ?)",
@@ -563,3 +572,90 @@ def restore_from_bytes(data: bytes) -> str:
         dst.close()
     init_db()  # bring an older backup up to date
     return keep
+
+
+# ---- remembered account names from files ----
+def links() -> dict[str, int]:
+    """Account names from files (lower case) -> the account their rows go to."""
+    with connect() as c:
+        rows = c.execute("SELECT l.label, l.account_id FROM account_links l JOIN accounts a ON a.id = l.account_id").fetchall()
+    return {str(r["label"]).strip().lower(): int(r["account_id"]) for r in rows}
+
+
+def links_df() -> pd.DataFrame:
+    with connect() as c:
+        return pd.read_sql_query(
+            "SELECT l.label, a.name AS account, l.added FROM account_links l JOIN accounts a ON a.id = l.account_id "
+            "ORDER BY lower(l.label)", c)
+
+
+def delete_links(labels: list[str]) -> None:
+    with connect() as c:
+        c.executemany("DELETE FROM account_links WHERE label = ?", [(str(x),) for x in labels])
+
+
+def combine_rows(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per symbol: the same ticker from two places adds up (price kept, average cost weighted)."""
+    if df.empty or not df["symbol"].duplicated().any():
+        return df
+    out = []
+    for sym, g in df.groupby("symbol", sort=False):
+        shares = pd.to_numeric(g["shares"], errors="coerce").fillna(0)
+        r = g.iloc[0].to_dict()
+        r["shares"] = float(shares.sum())
+        if "avg_cost" in g:
+            cost = pd.to_numeric(g["avg_cost"], errors="coerce")
+            ok = cost.notna() & (shares > 0)
+            r["avg_cost"] = float((cost[ok] * shares[ok]).sum() / shares[ok].sum()) if ok.all() and shares[ok].sum() else None
+        out.append(r)
+    return pd.DataFrame(out)
+
+
+def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict], remember: dict[str, str | int],
+                       today: str) -> dict:
+    """Sort held rows in one go. dest: pending row id -> account id, a key of new_accounts, or "delete".
+    new_accounts: key -> {name, number, tax_type}. remember: file label -> account id or new_accounts key.
+    Creates the accounts, moves the rows (same ticker sent twice to one account adds up), deletes rows marked
+    delete and remembers the labels, all in one transaction: if anything fails, nothing changes."""
+    p = pending_df().set_index("id")
+    made, moved, deleted = {}, 0, 0
+    with connect() as c:
+        for key, a in new_accounts.items():
+            if not any(v == key for v in dest.values()):
+                continue
+            cur = c.execute("INSERT INTO accounts(name, number, tax_type, excluded, cash) VALUES (?,?,?,0,0)",
+                            (a["name"].strip(), a.get("number") or None,
+                             a["tax_type"] if a.get("tax_type") in ("taxable", "roth") else "taxable"))
+            made[key] = int(cur.lastrowid)
+        by_acct: dict[int, list[int]] = {}
+        for rid, d in dest.items():
+            if rid not in p.index:
+                continue
+            if d == "delete":
+                c.execute("DELETE FROM pending_holdings WHERE id = ?", (int(rid),))
+                deleted += 1
+                continue
+            aid = made.get(d) if isinstance(d, str) else int(d)
+            if aid is not None:
+                by_acct.setdefault(aid, []).append(rid)
+        for aid, ids in by_acct.items():
+            part = p.loc[ids].reset_index()
+            cash_rows = part["symbol"].map(is_cash_symbol)
+            if cash_rows.any():
+                c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?", (cash_total(part) or 0.0, aid))
+            rows = _clean_holding_rows(combine_rows(part[~cash_rows]))
+            c.executemany(
+                """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
+                   ON CONFLICT(account_id, symbol) DO UPDATE SET shares=excluded.shares, price=excluded.price,
+                   avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)""",
+                [(aid, *r) for r in rows])
+            moved += len(ids)
+            c.executemany("DELETE FROM pending_holdings WHERE id = ?", [(int(i),) for i in ids])
+        for label, d in remember.items():
+            aid = made.get(d) if isinstance(d, str) else int(d)
+            if aid is not None and str(label).strip():
+                c.execute("INSERT INTO account_links(label, account_id, added) VALUES (?,?,?) "
+                          "ON CONFLICT(label) DO UPDATE SET account_id = excluded.account_id, added = excluded.added",
+                          (str(label).strip(), aid, today))
+    return {"created": [new_accounts[k]["name"].strip() for k in made], "moved": moved, "deleted": deleted}
+

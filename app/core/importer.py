@@ -226,13 +226,26 @@ def normalize_last4(x) -> str | None:
     return digits[-4:].zfill(4)
 
 
-def resolve_accounts(rows: pd.DataFrame, accounts: pd.DataFrame, default_id: int) -> tuple[pd.Series, list[str]]:
+def source_label(row) -> str | None:
+    """How the file named a row's account, e.g. 'Roth IRA (5678)', 'ending 5678' or 'Coinbase'."""
+    name = row.get("account")
+    name = str(name).strip() if name is not None and pd.notna(name) and str(name).strip() else ""
+    l4 = row.get("last_4")
+    l4 = str(l4).strip() if l4 is not None and pd.notna(l4) and str(l4).strip() else ""
+    return (f"{name} ({l4})" if name and l4 else name or (f"ending {l4}" if l4 else "")) or None
+
+
+def resolve_accounts(rows: pd.DataFrame, accounts: pd.DataFrame, default_id: int,
+                     links: dict[str, int] | None = None) -> tuple[pd.Series, list[str]]:
     """Map each CSV row to an account id.
 
     `account` is matched to the account name (case-insensitive), `last_4` to the account's last 4 digits.
     last_4 wins when both are given; a row whose name and last 4 point at different accounts gets None.
-    Rows with neither go to `default_id`. Unmatched rows get None.
+    Rows with neither go to `default_id`. A row that matches neither way goes to the account its file name
+    was linked to earlier (`links`: lower-case source label -> account id), if any; otherwise it gets None.
     """
+    links = links or {}
+    valid = set(int(i) for i in accounts["id"])
     by_name = {str(n).strip().lower(): int(i) for n, i in zip(accounts["name"], accounts["id"])}
     by_last4 = {}
     for num, i in zip(accounts["number"], accounts["id"]):
@@ -259,6 +272,8 @@ def resolve_accounts(rows: pd.DataFrame, accounts: pd.DataFrame, default_id: int
             if l4:
                 name_fallback.add(f"{name} ({l4})")
             ids.append(id_name)
+        elif links.get((source_label(r) or "").lower()) in valid:
+            ids.append(links[source_label(r).lower()])
         else:
             if l4:
                 unknown_l4.add(l4)

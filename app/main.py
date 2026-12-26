@@ -714,14 +714,16 @@ def setup_steps() -> list[dict]:
         if abs(sum(t.values()) - 100) > 0.01:
             no_targets.append(a.name)
     steps = [
-        dict(key="accounts", label="Add accounts", done=not accounts.empty, optional=False,
-             next="Add your accounts (name and tax type; last 4 is optional) in "
-                  "[⚙️ Settings > Accounts](?go=settings-accounts)."),
-        dict(key="import", label="Import holdings", done=len(h) > 0 and pend.empty, optional=False,
-             next=(f"Move the {len(pend)} imported holding(s) waiting for an account in "
+        dict(key="import", label="Import holdings", done=len(h) > 0 or not pend.empty, optional=False,
+             next="Import a holdings file in [⚙️ Settings > Import](?go=settings-import): the first import creates "
+                  "your accounts. Or add accounts by hand in [⚙️ Settings > Accounts](?go=settings-accounts) and "
+                  "type holdings on the Holdings tab."),
+        dict(key="check", label="Check accounts", optional=False,
+             done=not accounts.empty and pend.empty and db.get_setting("accounts_checked", "1") != "0",
+             next=(f"Choose an account for the {len(pend)} imported holding(s) waiting in "
                    "[⚙️ Settings > Accounts](?go=settings-accounts--pending)." if len(pend) else
-                   "Import a CSV, or turn on automatic import, in [⚙️ Settings > Import](?go=settings-import). "
-                   "You can also type holdings on the Holdings tab.")),
+                   "Make sure each account's name and type (Roth or Taxable) are right in "
+                   "[⚙️ Settings > Accounts](?go=settings-accounts). Types from an import are guessed from the name.")),
         dict(key="groups", label="Assign groups", done=len(h) > 0 and not need_groups, optional=False,
              next=f"Give your {len(need_groups)} ungrouped ticker(s) a group in [⚙️ Settings > Groups](?go=settings-groups). "
                   "Suggest groups can do most of it."),
@@ -803,7 +805,11 @@ def _settings_accounts() -> None:
         )
     st.caption("Changes save automatically. Removing an account asks first, because its holdings are deleted too.")
     _goals_table()
+    if db.get_setting("accounts_checked", "1") == "0" and not accounts.empty and db.pending_df().empty:
+        st.info("Getting started: check each account's name and type above, then confirm.")
+        st.button("Accounts look right", key="acct_ok", on_click=_accounts_checked)
     _pending_panel()
+    _links_panel()
 
 
 def _goals_table() -> None:
@@ -837,8 +843,32 @@ def _goals_table() -> None:
         )
 
 
+LEAVE, DELETE, MIXED = "Leave waiting", "Delete", "Mixed"
+
+
+def _pending_plan_options(p: pd.DataFrame) -> tuple[dict, dict, dict]:
+    """Choices for held rows: {option label: account id | new-account key | 'delete' | None},
+    the suggested new accounts {key: row}, and each row's suggested option."""
+    acc = db.accounts_df()
+    keys = [autoimport.row_key(*autoimport.label_parts(x)) for x in p["source"]]
+    cand = autoimport.new_accounts(keys)
+    new = {f"{r['key'][0] or ''}|{r['key'][1] or ''}": r for r in cand.to_dict("records")}
+    opts = {LEAVE: None}
+    for n, i in zip(acc["name"], acc["id"]):
+        opts[str(n)] = int(i)
+    for k, r in new.items():
+        opts[f'＋ Create "{r["name"]}"'] = k
+    opts[DELETE] = "delete"
+    by_key = {r["key"]: f'＋ Create "{r["name"]}"' for r in new.values()}
+    suggest = {}
+    for rid, k in zip(p["id"], keys):
+        k = autoimport.fold_key(k, list(by_key)) if k not in by_key else k
+        suggest[int(rid)] = by_key.get(k, LEAVE)
+    return opts, new, suggest
+
+
 def _pending_panel() -> None:
-    """Imported rows that matched no account: pick an account for them, or delete them."""
+    """Imported rows that matched no account: sort them into accounts (new or existing) in one step."""
     p = db.pending_df()
     if p.empty:
         _hl_clear("pending")
@@ -846,71 +876,170 @@ def _pending_panel() -> None:
     st.divider()
     with _hl("pending"):
         st.warning(f"**{len(p)} imported holding(s) have no account yet.** They aren't counted anywhere until "
-                   "you move them to an account. Tick the rows, pick an account, then Move.")
-        _ver = st.session_state.get("pending_ver", 0)
-        view = p.assign(Move=st.session_state.get("pending_all_ver") == _ver, source=p["source"].fillna("—"))[["Move", "symbol", "shares", "price", "value", "source"]]
-        ed = st.data_editor(
-            view, hide_index=True, width="stretch", key=f"pending_edit_{st.session_state.get('pending_ver', 0)}",
-            disabled=["symbol", "shares", "price", "value", "source"],
-            column_config={"Move": st.column_config.CheckboxColumn("Select", width="small"),
-                           "symbol": "Ticker", "shares": "Shares", "price": st.column_config.NumberColumn("Price", format="dollar"),
-                           "value": st.column_config.NumberColumn("Value", format="dollar"),
-                           "source": st.column_config.TextColumn("Account in the file", help="How the file named the account, if it did.")},
-        )
-        picked = list(p.loc[ed["Move"].values, "id"])
-        names = dict(zip(accounts["name"], accounts["id"]))
-        row = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
-        dest = row.selectbox("Move to", list(names), index=None, placeholder="Choose an account",
-                             key="pending_dest", disabled=not names, width=260)
-        row.button("Select all", width="content", key="pending_all",
-                   on_click=lambda: st.session_state.update(pending_ver=st.session_state.get("pending_ver", 0) + 1,
-                                                            pending_all_ver=st.session_state.get("pending_ver", 0) + 1))
-        if row.button(f"Move {len(picked) or ''} to account".replace("  ", " "), type="primary", width="content",
-                      disabled=not (picked and dest), key="pending_move"):
-            n = db.move_pending(picked, int(names[dest]))
-            st.session_state["pending_ver"] = st.session_state.get("pending_ver", 0) + 1
-            st.session_state["flash"] = ("success", f"Moved {len(picked)} row(s) to {dest} ({n} holding(s)).")
-            st.session_state["settings_changed"] = True
-            st.rerun()
-        if row.button("Delete selected", width="content", disabled=not picked, key="pending_del"):
-            db.delete_pending(picked)
-            st.session_state["pending_ver"] = st.session_state.get("pending_ver", 0) + 1
-            st.session_state["settings_changed"] = True
-            st.rerun()
-        # Accounts the file named that don't exist yet: create them and move their rows in one step.
-        keys = [autoimport.label_parts(x) for x in p["source"]]
-        cand = autoimport.new_accounts(keys)
-        if len(cand):
-            st.markdown(f"**Create {'this account' if len(cand) == 1 else f'these {len(cand)} accounts'} from the file?**")
-            st.caption("Each one gets its rows moved in. Check the names and types (Roth or Taxable) first.")
-            _cver = st.session_state.get("pending_ver", 0)
-            ced = st.data_editor(
-                cand.assign(make=True)[["make", "name", "number", "tax_type"]], hide_index=True, width="stretch",
-                key=f"pending_create_{_cver}", disabled=["number"],
-                column_config={"make": st.column_config.CheckboxColumn("Create", width="small"),
-                               "name": st.column_config.TextColumn("Account name", required=True),
-                               "number": st.column_config.TextColumn("Last 4"),
-                               "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True,
-                                                    help="Roth or Taxable. Guessed from the name; trades are labeled by it.")})
-            chosen = cand[ced["make"].values].assign(name=ced.loc[ced["make"], "name"].values,
-                                                    tax_type=ced.loc[ced["make"], "tax_type"].values)
-            if st.button(f"Create {len(chosen)} account(s) and move their rows", type="primary",
-                         disabled=chosen.empty, key="pending_create_go"):
-                made, moved = [], 0
-                for r in chosen.to_dict("records"):
-                    if not autoimport.create_accounts(pd.DataFrame([r])):
-                        continue
-                    aid = int(db.accounts_df().set_index("name").loc[r["name"].strip(), "id"])
-                    ids = [i for i, k in zip(p["id"], keys) if k == r["key"]]
-                    moved += db.move_pending(ids, aid)
-                    made.append(r["name"].strip())
-                st.session_state["pending_ver"] = _cver + 1
-                st.session_state["flash"] = ("success", f"Created {', '.join(made)} and moved {moved} holding(s) in. "
-                                             "Check each account's type above." if made else "No accounts were created.")
-                st.session_state["settings_changed"] = True
+                   "you choose where they go. Unsorted ones keep waiting.")
+        opts, new, suggest = _pending_plan_options(p)
+        ss = st.session_state
+        dest = ss.setdefault("pend_dest", {})
+        for rid in list(dest):  # forget rows that are gone, and options that no longer exist
+            if rid not in suggest or dest[rid] not in opts:
+                dest.pop(rid)
+        for rid, s_ in suggest.items():
+            dest.setdefault(rid, s_)
+        ver = ss.get("pending_ver", 0)
+        bump = lambda: ss.update(pending_ver=ss.get("pending_ver", 0) + 1)  # noqa: E731
+
+        top = st.container(horizontal=True, gap="small", vertical_alignment="center")
+        has_src = p["source"].notna()
+        views = ["By account", "By ticker"] if has_src.any() else ["By ticker"]
+        view = top.segmented_control("Sort", views, default=views[0], key="pending_view", label_visibility="collapsed",
+                                     on_change=bump) or views[0]
+        with top.popover("＋ New account"):
+            with st.form("pending_new_acct", clear_on_submit=True, border=False):
+                nm = st.text_input("Account name")
+                tt = st.selectbox("Type", ["taxable", "roth"], format_func=str.title)
+                l4 = st.text_input("Last 4 (optional)", max_chars=4)
+                if st.form_submit_button("Add account", type="primary"):
+                    taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
+                    if not nm.strip():
+                        st.error("Enter a name.")
+                    elif nm.strip().lower() in taken:
+                        st.error("You already have an account with that name.")
+                    else:
+                        db.add_account(nm.strip(), autoimport.normalize_last4(l4) if l4.strip() else None, tt)
+                        ss["flash"] = ("success", f"Added {nm.strip()}. Pick it under Goes to.")
+                        ss["settings_changed"] = True
+                        bump()
+                        st.rerun()
+        names = list(opts)
+        p = p.assign(source=p["source"].fillna(""))
+
+        if view == "By account":
+            grp = p[p["source"] != ""].groupby("source", sort=False)
+            rows = []
+            for src, g in grp:
+                vals = {dest[int(i)] for i in g["id"]}
+                rows.append({"source": src, "n": len(g), "value": float(g["value"].sum()),
+                             "dest": vals.pop() if len(vals) == 1 else MIXED})
+            view_df = pd.DataFrame(rows, columns=["source", "n", "value", "dest"])
+            ed = st.data_editor(
+                view_df, hide_index=True, width="stretch", key=f"pending_acct_{ver}",
+                disabled=["source", "n", "value"],
+                column_config={"source": st.column_config.TextColumn("Account in the file"),
+                               "n": st.column_config.NumberColumn("Holdings", width="small"),
+                               "value": st.column_config.NumberColumn("Value", format="dollar"),
+                               "dest": st.column_config.SelectboxColumn("Goes to", options=[*names, MIXED], required=True,
+                                                                        help="An account you have, a new one, or leave them waiting.")})
+            for src, d in zip(ed["source"], ed["dest"]):
+                if d != MIXED:
+                    for rid in p.loc[p["source"] == src, "id"]:
+                        dest[int(rid)] = d
+            n_none = int((p["source"] == "").sum())
+            if n_none:
+                st.caption(f"{n_none} holding(s) came with no account name. Sort them under **By ticker**.")
+        else:
+            flt = st.text_input("Filter tickers", key="pending_filter", placeholder="Filter tickers",
+                                label_visibility="collapsed").strip().upper()
+            shown = p[p["symbol"].str.upper().str.contains(flt, regex=False)] if flt else p
+            all_on = ss.get("pending_all_ver") == ver
+            view_df = shown.assign(pick=all_on, dest=[dest[int(i)] for i in shown["id"]])[
+                ["pick", "symbol", "shares", "value", "source", "dest"]]
+            ed = st.data_editor(
+                view_df, hide_index=True, width="stretch", key=f"pending_rows_{ver}_{flt}",
+                disabled=["symbol", "shares", "value", "source"],
+                column_config={"pick": st.column_config.CheckboxColumn("Select", width="small"),
+                               "symbol": "Ticker", "shares": "Shares",
+                               "value": st.column_config.NumberColumn("Value", format="dollar"),
+                               "source": st.column_config.TextColumn("Account in the file", help="How the file named the account, if it did."),
+                               "dest": st.column_config.SelectboxColumn("Goes to", options=names, required=True)})
+            for rid, d in zip(shown["id"], ed["dest"]):
+                dest[int(rid)] = d
+            picked = [int(i) for i in shown.loc[ed["pick"].values, "id"]]
+            bar = st.container(horizontal=True, gap="small", vertical_alignment="bottom")
+            bar.button("Select all shown", key="pending_all",
+                       on_click=lambda: ss.update(pending_ver=ver + 1, pending_all_ver=ver + 1))
+            to = bar.selectbox("Set selected to", names, index=None, placeholder="Choose where they go",
+                               key="pending_set_to", width=260)
+            if bar.button(f"Set {len(picked) or ''} selected".replace("  ", " "), disabled=not (picked and to),
+                          key="pending_set"):
+                for rid in picked:
+                    dest[rid] = to
+                bump()
                 st.rerun()
-        if not names and not len(cand):
-            st.caption("Add an account above first, then move these into it.")
+            if bar.button("Delete selected", disabled=not picked, key="pending_del"):
+                db.delete_pending(picked)
+                ss["settings_changed"] = True
+                bump()
+                st.rerun()
+
+        # New accounts chosen anywhere above: check their names and types before they're made
+        used_new = [k for k in new if any(opts.get(d) == k for d in dest.values())]
+        final_new = {}
+        if used_new:
+            st.markdown(f"**{'Account' if len(used_new) == 1 else 'Accounts'} to create**")
+            st.caption("Check each name and type (Roth or Taxable). The type is guessed from the name; trades are labeled by it.")
+            nd = pd.DataFrame([{"key": k, "name": new[k]["name"], "number": new[k]["number"], "tax_type": new[k]["tax_type"]}
+                               for k in used_new])
+            ned = st.data_editor(
+                nd[["name", "number", "tax_type"]], hide_index=True, width="stretch", key=f"pending_new_{ver}",
+                disabled=["number"],
+                column_config={"name": st.column_config.TextColumn("Account name", required=True),
+                               "number": st.column_config.TextColumn("Last 4"),
+                               "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True)})
+            for k, nm, num, tt in zip(nd["key"], ned["name"], ned["number"], ned["tax_type"]):
+                final_new[k] = {"name": str(nm or new[k]["name"]), "number": num, "tax_type": tt}
+
+        plan = {rid: opts[d] for rid, d in dest.items() if opts.get(d) is not None}
+        n_move = sum(1 for v in plan.values() if v != "delete")
+        n_del = sum(1 for v in plan.values() if v == "delete")
+        taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
+        dup = [a["name"] for a in final_new.values() if a["name"].strip().lower() in taken]
+        if dup:
+            st.error("You already have an account named " + ", ".join(dup) + ". Pick it under Goes to instead.")
+        label = " and ".join(x for x in [
+            f"create {len(final_new)} account(s)" if final_new else "",
+            f"move {n_move} holding(s)" if n_move else "",
+            f"delete {n_del}" if n_del else ""] if x) or "Move"
+        if st.button(label[:1].upper() + label[1:], type="primary", disabled=not plan or bool(dup), key="pending_apply"):
+            # A whole name from the file sent to one account is remembered for the next import
+            remember = {}
+            for src, g in p[p["source"] != ""].groupby("source"):
+                ds = {plan.get(int(i)) for i in g["id"]}
+                if len(ds) == 1 and None not in ds and "delete" not in ds:
+                    remember[src] = ds.pop()
+            res = db.apply_pending_plan(plan, final_new, remember, f"{pd.Timestamp.now():%b} {pd.Timestamp.now().day}")
+            ss["pend_dest"] = {}
+            bump()
+            left = len(db.pending_df())
+            msg = ((f"Created {', '.join(res['created'])}. " if res["created"] else "")
+                   + (f"Moved {res['moved']} holding(s). " if res["moved"] else "")
+                   + (f"Deleted {res['deleted']}. " if res["deleted"] else "")
+                   + (f"{left} still waiting." if left else ""))
+            if remember:
+                msg += f" Next time, {len(remember)} name(s) from your file go straight to their accounts."
+            ss["flash"] = ("success", msg.strip())
+            ss["settings_changed"] = True
+            st.rerun()
+
+
+def _links_panel() -> None:
+    """Names from files that were linked to an account when sorting held rows."""
+    df = db.links_df()
+    if df.empty:
+        return
+    st.divider()
+    st.markdown("**Names from your files**")
+    st.caption("When an imported file uses one of these names, its holdings go straight to the account. "
+               "Remove one to sort that name again next time.")
+    ed = st.data_editor(
+        df.assign(remove=False)[["label", "account", "added", "remove"]], hide_index=True, width="stretch",
+        key=f"links_{st.session_state.get('links_ver', 0)}", disabled=["label", "account", "added"],
+        column_config={"label": "Name in the file", "account": "Goes to", "added": "Added",
+                       "remove": st.column_config.CheckboxColumn("Remove", width="small")})
+    gone = list(ed.loc[ed["remove"], "label"])
+    if st.button(f"Remove {len(gone) or ''} link(s)".replace("  ", " "), disabled=not gone, key="links_remove"):
+        db.delete_links(gone)
+        st.session_state["links_ver"] = st.session_state.get("links_ver", 0) + 1
+        st.rerun()
 
 
 def _settings_groups() -> None:
@@ -1059,7 +1188,7 @@ def _settings_import_file() -> None:
                                                     help="Roth or Taxable. Guessed from the name; trades are labeled by it.")})
                 parsed["account_id"], acct_warns = pd.Series([None] * len(parsed), index=parsed.index, dtype=object), []
             else:
-                parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None)
+                parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
             for w in acct_warns:
                 st.warning(w)
             ready = True
@@ -1435,6 +1564,10 @@ if "flash" in st.session_state:
 
 # A key keeps the open tab when a one-time message above the tabs appears or goes away.
 # ---- Getting started: setup steps above the tabs, checked off from your data; gone once you're set up ----
+def _accounts_checked() -> None:
+    db.set_setting("accounts_checked", "1")
+
+
 def _getting_started() -> None:
     steps = setup_steps()
     required = [x for x in steps if not x["optional"]]
@@ -1452,6 +1585,8 @@ def _getting_started() -> None:
         c1.markdown('<div class="gs-title">Getting started</div><div class="gs-steps">'
                     + '<span class="gs-arrow">›</span>'.join(chips) + "</div>", unsafe_allow_html=True)
         c1.markdown(f"**Next:** {nxt['next']}")
+        if nxt["key"] == "check" and db.pending_df().empty and not accounts.empty:
+            c1.button("Accounts look right", key="gs_accounts_ok", on_click=_accounts_checked)
         c2.button("Hide", key="gs_hide", type="tertiary", help="Hide these steps. Bring them back in Settings > About.",
                   on_click=lambda: db.set_setting("setup_hidden", "1"))
 

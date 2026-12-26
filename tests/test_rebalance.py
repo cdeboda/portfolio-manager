@@ -724,3 +724,88 @@ def test_quit_stops_once(monkeypatch):
     assert quit_app.stop_soon(0.05) is False  # a second click does nothing more
     time.sleep(0.3)
     assert calls == [1]
+
+
+def _held(_db, csv):
+    from core import autoimport
+    from core.importer import parse_holdings_csv, resolve_accounts
+    parsed, _ = parse_holdings_csv(csv)
+    parsed["account_id"], _w = resolve_accounts(parsed, _db.accounts_df(), None, links=_db.links())
+    autoimport.apply_import(parsed, replace=True)
+    return parsed
+
+
+def test_sorting_held_rows_creates_moves_and_remembers(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    roth = _db.add_account("Roth IRA", None, "roth")
+    _held(_db, "symbol,quantity,price,account,last_4\nVTI,10,300,Joint,5555\nBND,5,70,Joint,5555\n"
+               "VXUS,4,60,IRA Old,\nVTI,2,300,IRA Old,\nCASH,100,1,IRA Old,\nJUNK,1,1,,\n")
+    p = _db.pending_df()
+    assert len(p) == 6
+    ids = dict(zip(zip(p["symbol"], p["source"].fillna("")), p["id"]))
+    plan = {int(ids[("VTI", "Joint (5555)")]): "new", int(ids[("BND", "Joint (5555)")]): "new",
+            int(ids[("VXUS", "IRA Old")]): roth, int(ids[("VTI", "IRA Old")]): roth, int(ids[("CASH", "IRA Old")]): roth,
+            int(ids[("JUNK", "")]): "delete"}
+    res = _db.apply_pending_plan(plan, {"new": {"name": "Joint", "number": "5555", "tax_type": "taxable"}},
+                                 {"Joint (5555)": "new", "IRA Old": roth}, "Dec 25")
+    assert res == {"created": ["Joint"], "moved": 5, "deleted": 1}
+    assert _db.pending_df().empty
+    acc = _db.accounts_df().set_index("name")
+    h = _db.holdings_df()
+    assert set(h.loc[h["account_id"] == acc.loc["Joint", "id"], "symbol"]) == {"VTI", "BND"}
+    assert float(acc.loc["Roth IRA", "cash"]) == 100
+    assert set(_db.links_df()["label"]) == {"Joint (5555)", "IRA Old"}
+    # Next import: both names go straight to their accounts, nothing waits
+    _held(_db, "symbol,quantity,price,account,last_4\nVTI,11,300,Joint,5555\nVXUS,6,60,IRA Old,\n")
+    assert _db.pending_df().empty
+    h = _db.holdings_df()
+    assert float(h.loc[(h["account_id"] == roth) & (h["symbol"] == "VXUS"), "shares"].iloc[0]) == 6
+
+
+def test_two_linked_names_add_up_in_one_account(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    roth = _db.add_account("Roth IRA", None, "roth")
+    _held(_db, "symbol,quantity,price,account\nVTI,3,300,Old A\nVTI,4,300,Old B\n")
+    p = _db.pending_df()
+    _db.apply_pending_plan({int(i): roth for i in p["id"]}, {}, {"Old A": roth, "Old B": roth}, "Dec 25")
+    assert float(_db.holdings_df().query("symbol == 'VTI'")["shares"].iloc[0]) == 7  # moved together: adds up
+    _held(_db, "symbol,quantity,price,account\nVTI,5,300,Old A\nVTI,1,300,Old B\n")
+    assert float(_db.holdings_df().query("symbol == 'VTI'")["shares"].iloc[0]) == 6  # re-import: adds up too
+
+
+def test_link_forgotten_when_account_deleted(tmp_path, monkeypatch):
+    _db = _empty_install(tmp_path, monkeypatch)
+    a = _db.add_account("Temp")
+    _db.apply_pending_plan({}, {}, {"Old": a}, "Dec 25")
+    assert _db.links() == {"old": a}
+    with _db.connect() as c:
+        c.execute("DELETE FROM accounts WHERE id = ?", (a,))
+    assert _db.links() == {} and _db.links_df().empty
+    _held(_db, "symbol,quantity,price,account\nVTI,1,300,Old\n")
+    assert len(_db.pending_df()) == 1
+
+
+def test_name_only_row_joins_its_one_same_name_account(tmp_path, monkeypatch):
+    from core import autoimport
+    _db = _empty_install(tmp_path, monkeypatch)
+    new = autoimport.new_accounts([("Individual", "1111"), ("Individual", None)])
+    assert list(new["name"]) == ["Individual"]
+    made = autoimport.create_accounts_by_key(new)
+    rows = pd.DataFrame({"account": ["Individual", "Individual"], "last_4": ["1111", None], "account_id": [None, None]})
+    ids = autoimport.assign_new_accounts(rows, made)
+    assert ids.iloc[0] == ids.iloc[1] is not None
+
+
+def test_accounts_checked_flag(tmp_path, monkeypatch):
+    from core import db as _db
+    from conftest import _real_init_db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "new.db"))
+    _real_init_db()
+    assert _db.get_setting("accounts_checked") == "0"  # new install: the step waits for the button
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "old.db"))
+    _real_init_db()
+    with _db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key = 'accounts_checked'")  # a 1.7.0 database with accounts
+        c.execute("INSERT INTO accounts(name, tax_type) VALUES ('X', 'taxable')")
+    _real_init_db()
+    assert _db.get_setting("accounts_checked") == "1"
