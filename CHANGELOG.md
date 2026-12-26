@@ -6,38 +6,38 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Delete selected in the waiting holdings keeps your place instead of jumping to the top.
 
 ## 1.8.0 (Dec 26)
-- New: sort waiting holdings by the account named in the file or by ticker, create accounts on the spot, and apply it all with one button.
-- New: account names from a file that you sort into an account are remembered, so later imports put them there directly (Settings > Accounts lists them).
+- **New:** Sort waiting holdings by the account named in the file or by ticker, create accounts on the spot, and apply it all with one button.
+- **New:** Account names from a file that you sort into an account are remembered, so later imports put them there directly (Settings > Accounts lists them).
+- **New:** Click any Getting started step to see what it's about, finished ones too.
+- **New:** When sorted rows go to an account that already has holdings, you choose to add to them or replace them.
 - Getting started now goes Import holdings, Check accounts (with an Accounts look right button), Assign groups, Set targets.
-- Click any Getting started step to see what it's about, finished ones too.
 - A row with only an account name joins the one account of that name that has a last 4, instead of waiting.
 - The same ticker from two file names sent to one account adds up instead of one replacing the other.
-- When sorted rows go to an account that already has holdings, you choose to add to them or replace them.
 - A file account with the same name as yours but a different last 4 is listed as its own new account (e.g. Individual 2222) instead of being merged.
 
 ## 1.7.0 (Dec 25)
-- New: Quit button at the bottom of the sidebar stops the app and closes its window.
+- **New:** Quit button at the bottom of the sidebar stops the app and closes its window.
 - The full zip is about 15 MB smaller (unused parts of the bundled libraries left out).
 
 ## 1.6.0 (Dec 25)
-- New: the first import on a new install creates the accounts named in the file (Roth guessed from the name; check it in Settings > Accounts).
-- New: rows waiting for an account can create that account and move in with one click (Settings > Accounts).
+- **New:** The first import on a new install creates the accounts named in the file (Roth guessed from the name; check it in Settings > Accounts).
+- **New:** Rows waiting for an account can create that account and move in with one click (Settings > Accounts).
 - Moving or renaming the app's folder no longer re-imports your latest holdings file.
 
 ## 1.5.7 (Dec 25)
 - Setup.bat no longer leaves the PC's folder path (and Windows username) inside the python folder.
 
 ## 1.5.6 (Dec 25)
-- Setup.bat sets up the bundled Python after downloading the app from GitHub; each version's full zip is also on the GitHub Releases page.
+- **New:** Setup.bat sets up the bundled Python after downloading the app from GitHub; each version's full zip is also on the GitHub Releases page.
 
 ## 1.5.5 (Dec 25)
 - Tidier app folder, matching the Network Scanner app: app.py is now main.py, the code lives in app\core, the sample CSV in app\defaults, and tests are no longer shipped. Needs the new launcher (.bat). If you extract this update over an old install by hand, the leftover app\app.py and app\portfolio folder are unused and safe to delete.
 
 ## 1.5.4 (Dec 25)
+- **New:** Added tools/build.sh, which rebuilds the portable app and both zips from the repository.
 - Smaller full download: the bundled Python leaves out pip, Jupyter add-ons and the unused map library (pydeck).
 - README: says where your data is stored (the data folder in the portable app).
 - The browser opens up to 2 seconds sooner on PCs where "localhost" tries IPv6 first.
-- Added tools/build.sh, which rebuilds the portable app and both zips from the repository.
 
 ## 1.5.3 (Dec 25)
 - Number boxes (drift threshold, ignore amounts, cash to add) accept any amount instead of only multiples of their +/− step.
@@ -55,21 +55,21 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Settings > Accounts: goal name, amount and date moved to their own Savings goals table below the accounts table, so the accounts table fits a laptop screen. "Account # (last 4)" is now "Last 4".
 
 ## 1.4.0 (Dec 25)
-- New "Getting started" steps above the tabs: add accounts, import holdings, assign groups, set targets (plus an optional savings goal). Each step checks itself off from your data and links to the right place; the box disappears once you're set up. Hide it any time; Settings > About brings it back.
+- **New:** "Getting started" steps above the tabs: add accounts, import holdings, assign groups, set targets (plus an optional savings goal). Each step checks itself off from your data and links to the right place; the box disappears once you're set up. Hide it any time; Settings > About brings it back.
+- **New:** Imported rows with no matching account are no longer dropped: they wait in Settings > Accounts, where you can move them to an account or delete them. Automatic import keeps them this way; a manual import offers "Decide later" alongside picking an account. They're never counted or traded until moved.
+- **New:** You can import before adding any accounts; rows wait with no account until you add one.
+- **New:** Mentions of Settings in messages (e.g. "Settings > Accounts") are now links that open Settings at that section. The Dashboard's no-group warning uses one instead of a separate button.
+- **New:** Following one of those links outlines the setting it refers to (e.g. the drift threshold) until you change it, pick another section, or close Settings.
 - A new install starts with no accounts and nothing specific to one person: example text, the CSV template, the sample file and the README use made-up accounts and numbers. Your existing data isn't changed.
 - Account last 4 is optional (some accounts, like crypto exchanges, don't have one); accounts match by name too.
-- Imported rows with no matching account are no longer dropped: they wait in Settings > Accounts, where you can move them to an account or delete them. Automatic import keeps them this way; a manual import offers "Decide later" alongside picking an account. They're never counted or traded until moved.
 - Settings > Accounts shows ⚠️ in the menu when holdings are waiting for an account (with the count) or when there are no accounts, and the Dashboard warns with a link.
-- You can import before adding any accounts; rows wait with no account until you add one.
-- Mentions of Settings in messages (e.g. "Settings > Accounts") are now links that open Settings at that section. The Dashboard's no-group warning uses one instead of a separate button.
-- Following one of those links outlines the setting it refers to (e.g. the drift threshold) until you change it, pick another section, or close Settings.
 - Sidebar: the disclaimer and version now sit at the bottom of the sidebar, below a faint divider.
 
 ## 1.3.1 (Dec 25)
 - Dashboard: "Target by" sits directly above its choices, and section headers have a little space below them.
 
 ## 1.3.0 (Dec 25)
-- Settings > Appearance: new Theme color choice (Default, Blue, Teal, Green, Purple, Orange, Gray), with a lighter shade in dark mode. Works with every theme setting.
+- **New:** Settings > Appearance: Theme color choice (Default, Blue, Teal, Green, Purple, Orange, Gray), with a lighter shade in dark mode. Works with every theme setting.
 - Dashboard: each section (savings goals, overall, each account) is now a bordered card with a shaded header, with less empty space between sections.
 - Targets: removed the redundant "Target percentages" header.
 - Prices: coins with several possible Yahoo ids (like SGB) now try them one at a time and remember the one that works, so the console no longer shows "symbol may be delisted" errors.
@@ -82,8 +82,8 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Sidebar: a divider between Mode and Cash to add.
 
 ## 1.2.3 (Dec 25)
+- **New:** Stablecoins USDT (Tether) and USDC are now recognized: priced from Yahoo (USDT-USD, USDC-USD) and grouped as Crypto.
 - Sidebar: the app name is at the top; "Mode" is now a heading the same size as "Cash to add", and the "Rebalancing settings" title is gone.
-- Stablecoins USDT (Tether) and USDC are now recognized: priced from Yahoo (USDT-USD, USDC-USD) and grouped as Crypto.
 - Settings: Market data moved up next to Import, and faint dividers now separate the setup sections, the app-wide ones (Appearance, Backup) and About.
 
 ## 1.2.2 (Dec 24)
@@ -98,8 +98,9 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Sidebar: the "Prices as of" line sits right under Refresh prices.
 
 ## 1.2.0 (Dec 24)
+- **New:** The app version now shows in small text at the bottom of the sidebar; click it to open Settings > About.
+- **New:** Settings > Appearance: Dark mode switch and a Text size slider (Small, Default, Large, Extra large). Both are saved and apply right away.
 - "Combined view (optional)" in the Targets account list is renamed "Combined targets (optional)".
-- The app version now shows in small text at the bottom of the sidebar; click it to open Settings > About.
 - Removed the Overall view setting (sidebar and Settings). The Dashboard's Overall table now uses your combined targets when set, and the mix of each account's targets otherwise.
 - Refresh prices moved to the bottom of the sidebar.
 - Drift threshold removed from the sidebar again; it's in ⚙️ Settings > Rebalancing.
@@ -108,7 +109,6 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - About: What's new, Changelog and README are collapsed by default; click one to expand it.
 - Settings > Groups: Suggest groups automatically is now at the top, collapsed until you click it.
 - Main tabs are now larger outlined buttons; the selected tab is filled and bold so it's obvious which one you're on (light and dark mode).
-- New Settings > Appearance: Dark mode switch and a Text size slider (Small, Default, Large, Extra large). Both are saved and apply right away.
 
 ## 1.1.0 (Dec 24)
 - Setup moved into ⚙️ Settings: the Accounts tab is now Settings > Accounts, groups and ticker groups (with Suggest groups) are Settings > Groups, and CSV import joins automatic import in Settings > Import.
@@ -116,8 +116,8 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Settings opens from a cog icon at the right end of the tab bar (it stays visible while scrolling) instead of a sidebar button.
 
 ## 1.0.0 (Dec 24)
+- **New:** About tab: version, where your files are, market data dates, library versions, a short what's-new summary, and the changelog and README right in the app.
 - Settings: sections are now tabs down the left side (Auto-import, Rebalancing, Market data, Data & backup, About).
-- New About tab: version, where your files are, market data dates, library versions, a short what's-new summary, and the changelog and README right in the app.
 - Drift threshold is back in the sidebar under Rebalancing settings (still in Settings too; the two stay in step).
 - The launcher is renamed to "Portfolio Rebalancer.bat".
 - Version numbers now look like 1.0.0.
@@ -128,13 +128,13 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Fixed: Songbird (SGB) prices; it now uses Yahoo's SGB12186-USD (or SGB1-USD) listing.
 
 ## #43 (Dec 18)
-- Targets & groups: read-only Current % column next to Target % (today's mix for the selected account).
+- **New:** Targets & groups: read-only Current % column next to Target % (today's mix for the selected account).
 - README and CHANGELOG now sit in the main Portfolio Rebalancer folder, next to the Start file (no longer inside app). The old README.txt quick start is merged into README.md.
 
 ## #42 (Dec 18)
+- **New:** Added this changelog.
+- **New:** Holdings tab table: read-only Value column (shares × price), sorted by value, high to low.
 - Fixed: a new Holdings row (like CASH) vanished before you could enter its shares; it now waits until shares are filled in.
-- Added this changelog.
-- Holdings tab table: read-only Value column (shares × price), sorted by value, high to low.
 
 ## #41 (Dec 18)
 - Account dropdown pinned in the frozen header on Dashboard, Sectors, Holdings and Targets & groups.
@@ -167,14 +167,14 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Settings window set to 1000px wide.
 
 ## #32
-- New setting: ignore holdings worth less than a set value (untargeted holdings only, per account).
+- **New:** Setting to ignore holdings worth less than a set value (untargeted holdings only, per account).
 - Settings window narrowed to medium width.
 
 ## #31
 - Fixed: tabs jumped back to Dashboard after a one-time message at the top disappeared.
 
 ## #30
-- Crypto coins (BTC, ETH, SOL, ADA, BNB, DOGE, XRP, SGB, ONE and ~30 more) built in: grouped as Crypto, priced from Yahoo's coin quotes (SOL-USD, not the SOL stock), counted as Crypto in Sectors.
+- **New:** Crypto coins (BTC, ETH, SOL, ADA, BNB, DOGE, XRP, SGB, ONE and ~30 more) built in: grouped as Crypto, priced from Yahoo's coin quotes (SOL-USD, not the SOL stock), counted as Crypto in Sectors.
 
 ## #29
 - Settings opens as a centered window again (side panel removed).
@@ -195,15 +195,15 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Fixed: tickers Yahoo didn't answer for were stuck as Unknown in Sectors.
 
 ## #24
-- Select all / Select none for suggested groups.
+- **New:** Select all / Select none for suggested groups.
 
 ## #23
-- Sectors: Bars / Pie chart switch.
+- **New:** Sectors: Bars / Pie chart switch.
 - Fixed: frozen headers kept a dark background after switching to light mode.
 
 ## #22
-- Settings window (⚙️ at the bottom of the sidebar): auto-import, rebalancing defaults, market data, backup and restore.
-- Auto-import: the newest CSV with "holdings" in its name in the data folder (or a chosen folder) is imported when it changes.
+- **New:** Settings window (⚙️ at the bottom of the sidebar): auto-import, rebalancing defaults, market data, backup and restore.
+- **New:** Auto-import: the newest CSV with "holdings" in its name in the data folder (or a chosen folder) is imported when it changes.
 - Sectors moved to its own tab.
 - Uploaded CSV clears after a manual import.
 - Commas in all dollar values; clearer edge under the frozen headers.
@@ -212,11 +212,11 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - CSV import reads most broker exports as-is (Schwab, Fidelity, Vanguard, E*TRADE and others): loose header matching, title/total/disclaimer rows skipped, total cost basis turned into average cost, combined "Roth IRA ••••5678" account values split.
 
 ## #20
-- Sectors view: holdings by sector, looking through funds to their own sector mix.
+- **New:** Sectors view: holdings by sector, looking through funds to their own sector mix.
 
 ## #19
+- **New:** Groups / Individual tickers switch on the Dashboard.
 - Dashboard shows the current distribution even with no targets.
-- Groups / Individual tickers switch on the Dashboard.
 
 ## Earlier (Dec 17)
 - First version: holdings by hand or CSV, group targets and drift threshold, current vs. target overall and per account, Taxable/Roth trade labels, Buy only mode, a savings account as a savings goal, trades suggested only.
