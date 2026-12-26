@@ -7,7 +7,7 @@ A local Streamlit app that **suggests** rebalancing trades for your accounts. It
 1. Unzip this folder anywhere (Desktop, Documents, a USB stick). Keep the folder together.
 2. Double-click **Portfolio Rebalancer.bat**.
 3. Your browser opens at http://localhost:8765 as soon as the app is ready.
-4. To stop the app, close the black command window.
+4. To stop the app, click **Quit** at the bottom of the sidebar (or close the black command window).
 
 Nothing is installed on the PC. Python and every library live in the `python` folder. Your accounts, holdings, targets and settings are saved in `data\portfolio.db`: back up or copy that one file to keep your data.
 

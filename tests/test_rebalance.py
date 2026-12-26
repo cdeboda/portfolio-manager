@@ -712,3 +712,15 @@ def test_renamed_new_account_still_gets_its_rows(tmp_path, monkeypatch):
     parsed["account_id"] = autoimport.assign_new_accounts(parsed, made)
     assert autoimport.apply_import(parsed, replace=True) == 1
     assert _db.holdings_df()["account_id"].iloc[0] == int(_db.accounts_df().set_index("name").loc["My Coinbase", "id"])
+
+
+def test_quit_stops_once(monkeypatch):
+    import time
+    from core import quit as quit_app
+    calls = []
+    monkeypatch.setattr(quit_app, "_exit", lambda: calls.append(1))
+    monkeypatch.setattr(quit_app, "_started", False)
+    assert quit_app.stop_soon(0.05) is True
+    assert quit_app.stop_soon(0.05) is False  # a second click does nothing more
+    time.sleep(0.3)
+    assert calls == [1]

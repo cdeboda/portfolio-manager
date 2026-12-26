@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from core import autoimport, db, sectors
+from core import quit as quit_app
 from core.db import COMBINED_SCOPE
 from core.classify import is_coin, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
@@ -145,6 +146,10 @@ def _sticky_tabs_css() -> None:
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
     .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
+    /* Quit sits under the version line, just as small */
+    .st-key-quit_menu button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    .st-key-quit_menu button p, .st-key-quit_menu button span {{ font-size: 0.75rem; }}
+    .st-key-quit_menu button:hover {{ opacity: 0.9; }}
     /* Settings cog sits at the right end of the sticky tab bar and takes no space of its own */
     [data-testid="stLayoutWrapper"]:has(> .st-key-settings_cog) {{
         position: sticky; top: 3.75rem; z-index: 995; height: 0; overflow: visible;
@@ -179,6 +184,23 @@ def tab_heading(text: str, account: str | None = None, select=None):
 
 _sticky_tabs_css()
 db.init_db()
+
+if st.session_state.get("quitting"):  # Quit was clicked: show a stopped page, then stop the app
+    st.subheader("Portfolio Rebalancer has stopped")
+    st.write("You can close this tab. Your data is saved. To start the app again, open Portfolio Rebalancer.bat.")
+    st.iframe("""<script>
+const d = window.parent.document;
+const o = d.createElement("div");
+o.style.cssText = "position:fixed;inset:0;z-index:999999;display:flex;align-items:center;justify-content:center;"
+  + "flex-direction:column;gap:.5rem;font-family:sans-serif;text-align:center;padding:2rem;"
+  + "background:" + getComputedStyle(d.body).backgroundColor + ";color:" + getComputedStyle(d.body).color;
+o.innerHTML = "<h2 style='margin:0'>Portfolio Rebalancer has stopped</h2>"
+  + "<p style='margin:0;opacity:.75'>You can close this tab. Your data is saved.</p>";
+d.body.appendChild(o);
+try { window.top.close(); } catch (e) {}
+</script>""", height=1)
+    quit_app.stop_soon()
+    st.stop()
 
 # ---- appearance (Settings > Appearance) ----
 FONT_SIZES = {"Small": 14, "Default": 16, "Large": 18, "Extra large": 20}
@@ -1390,6 +1412,11 @@ with st.sidebar:
             st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
                       help="About this version", key="version_about",
                       on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
+        with st.popover("Quit", type="tertiary", icon=":material/power_settings_new:", key="quit_menu",
+                        help="Stop the app"):
+            st.caption("Stop the app and close its window? Your data is already saved.")
+            st.button("Quit now", key="quit_now", type="primary", width="stretch",
+                      on_click=lambda: st.session_state.update(quitting=True))
 
 if st.session_state.get("settings_open"):
     settings_dialog()
