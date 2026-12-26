@@ -985,8 +985,9 @@ def _pending_panel() -> None:
                 bump()
 
             def _del_picked(rows=tuple(picked)):
+                # No settings_changed here: it reruns the whole page and the dialog jumps to the top.
+                # Waiting rows count nowhere, and closing Settings refreshes the page anyway.
                 db.delete_pending(list(rows))
-                ss["settings_changed"] = True
                 bump()
             bar.button(f"Set {len(picked) or ''} selected".replace("  ", " "), disabled=not (picked and to),
                        key="pending_set", on_click=_set_picked)

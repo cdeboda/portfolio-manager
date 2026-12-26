@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## 1.8.1 (Dec 26)
+- Delete selected in the waiting holdings keeps your place instead of jumping to the top.
+
 ## 1.8.0 (Dec 26)
 - New: sort waiting holdings by the account named in the file or by ticker, create accounts on the spot, and apply it all with one button.
 - New: account names from a file that you sort into an account are remembered, so later imports put them there directly (Settings > Accounts lists them).
