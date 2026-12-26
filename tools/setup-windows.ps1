@@ -17,6 +17,10 @@ if (Test-Path (Join-Path $Py 'python.exe')) {
     exit 0
 }
 
+# Ignore any other Python setup on this PC, so every library lands in python\ (the app ignores the rest too)
+$env:PYTHONNOUSERSITE = '1'; $env:PYTHONHOME = ''; $env:PYTHONPATH = ''; $env:PIP_USER = '0'
+$CreatedPy = $false
+
 try {
     New-Item -ItemType Directory -Path $Tmp | Out-Null
     Write-Host "Downloading Python $PyVersion..."
@@ -24,6 +28,7 @@ try {
     Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/python/$PyVersion/python.$PyVersion.nupkg" -OutFile $Zip -UseBasicParsing
     Expand-Archive $Zip (Join-Path $Tmp 'pkg')
     Move-Item (Join-Path $Tmp 'pkg\tools') $Py
+    $CreatedPy = $true
     Remove-Item (Join-Path $Py 'include'), (Join-Path $Py 'libs') -Recurse -Force -ErrorAction SilentlyContinue
 
     Write-Host 'Installing the libraries (this is the slow part)...'
@@ -54,7 +59,8 @@ try {
 catch {
     Write-Host ''
     Write-Host "Setup failed: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host 'Nothing outside this folder was changed. Delete the python folder (if any) and run Setup.bat again.'
+    if ($CreatedPy) { Remove-Item $Py -Recurse -Force -ErrorAction SilentlyContinue }  # no half-made python folder
+    Write-Host 'Nothing outside this folder was changed. Check your internet connection and run Setup.bat again.'
     exit 1
 }
 finally {
