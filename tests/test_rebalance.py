@@ -685,3 +685,30 @@ def test_moved_app_folder_does_not_reimport(tmp_path, monkeypatch):
     (other / "my holdings.csv").write_text("symbol,quantity,price,account\nVTI,1,300,Individual\n")
     _db.set_setting("watch_folder", str(other))
     assert autoimport.check()["ok"] and _db.get_setting("auto_import_file") == str(other / "my holdings.csv")
+
+
+def test_first_import_same_name_two_accounts(tmp_path, monkeypatch):
+    from core import autoimport
+    _db = _empty_install(tmp_path, monkeypatch)
+    (tmp_path / "data" / "holdings.csv").write_text(
+        "symbol,quantity,price,account,last_4\nVOO,2,600,Individual,1111\nVTI,1,300,Individual,2222\n")
+    r = autoimport.check()
+    acc = _db.accounts_df().set_index("name")
+    assert set(acc.index) == {"Individual 1111", "Individual 2222"}
+    h = _db.holdings_df().merge(_db.accounts_df()[["id", "name"]], left_on="account_id", right_on="id")
+    assert dict(zip(h["symbol"], h["name"])) == {"VOO": "Individual 1111", "VTI": "Individual 2222"}
+    assert r["ok"] and _db.pending_df().empty
+
+
+def test_renamed_new_account_still_gets_its_rows(tmp_path, monkeypatch):
+    from core import autoimport
+    from core.importer import parse_holdings_csv
+    _db = _empty_install(tmp_path, monkeypatch)
+    parsed, _ = parse_holdings_csv("symbol,quantity,price,account\nBTC,0.1,90000,Coinbase\n")
+    parsed["account_id"] = None
+    new = autoimport.new_accounts(zip(parsed["account"], parsed["last_4"]))
+    new.loc[0, "name"] = "My Coinbase"  # edited in the import preview
+    made = autoimport.create_accounts_by_key(new)
+    parsed["account_id"] = autoimport.assign_new_accounts(parsed, made)
+    assert autoimport.apply_import(parsed, replace=True) == 1
+    assert _db.holdings_df()["account_id"].iloc[0] == int(_db.accounts_df().set_index("name").loc["My Coinbase", "id"])

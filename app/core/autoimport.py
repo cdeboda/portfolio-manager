@@ -55,6 +55,13 @@ def label_parts(label) -> tuple[str | None, str | None]:
     return s, None
 
 
+def row_key(name, l4) -> tuple[str | None, str | None]:
+    """A row's (account name, last 4), cleaned the same way everywhere: the key that ties rows to a new account."""
+    name = str(name).strip() if name is not None and pd.notna(name) and str(name).strip() else None
+    l4 = normalize_last4(l4) if l4 is not None and pd.notna(l4) and str(l4).strip() else None
+    return name, l4
+
+
 def new_accounts(pairs) -> pd.DataFrame:
     """Accounts to create for (name, last 4) pairs that match no account: name, number, tax_type, key.
 
@@ -64,9 +71,12 @@ def new_accounts(pairs) -> pd.DataFrame:
     names = {str(n).strip().lower() for n in acc["name"]}
     l4s = {normalize_last4(n) for n in acc["number"]} - {None}
     out, seen = [], set()
+    pairs = [row_key(n, l) for n, l in pairs]
+    # A name used with more than one last 4 (two "Individual" accounts): every one gets its last 4 in the
+    # name, so the bare name matches none of them and the last 4 decides.
+    shared = {n.lower() for n in {p[0] for p in pairs if p[0]}
+              if len({l for m, l in pairs if m and m.lower() == n.lower() and l}) > 1}
     for name, l4 in pairs:
-        name = str(name).strip() if name is not None and pd.notna(name) and str(name).strip() else None
-        l4 = normalize_last4(l4) if l4 is not None and pd.notna(l4) and str(l4).strip() else None
         if not name and not l4:
             continue
         if (name and name.lower() in names) or (l4 and l4 in l4s):
@@ -76,15 +86,20 @@ def new_accounts(pairs) -> pd.DataFrame:
             continue
         seen.add(key)
         label = name or f"Account {l4}"
-        if label.lower() in {o["name"].lower() for o in out}:  # same name, different last 4
-            label = f"{label} {l4}" if l4 else label
+        if name and l4 and name.lower() in shared:
+            label = f"{name} {l4}"
         out.append({"name": label, "number": l4, "tax_type": guess_tax_type(name), "key": key})
     return pd.DataFrame(out, columns=["name", "number", "tax_type", "key"])
 
 
 def create_accounts(new: pd.DataFrame) -> list[str]:
     """Create the accounts listed by new_accounts (as edited). Returns their names."""
-    made = []
+    return list(create_accounts_by_key(new).values())
+
+
+def create_accounts_by_key(new: pd.DataFrame) -> dict:
+    """Create the accounts listed by new_accounts (as edited). Returns {key: name} for the ones made."""
+    made = {}
     taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
     for r in new.to_dict("records"):
         name = str(r.get("name") or "").strip()
@@ -92,8 +107,17 @@ def create_accounts(new: pd.DataFrame) -> list[str]:
             continue
         db.add_account(name, r.get("number") or None, r.get("tax_type") or "taxable")
         taken.add(name.lower())
-        made.append(name)
+        made[r.get("key")] = name
     return made
+
+
+def assign_new_accounts(rows: pd.DataFrame, made: dict) -> pd.Series:
+    """account_id for rows whose (account, last 4) key belongs to an account just created (by key, so a
+    name edited before creating still gets its rows); other rows keep their account_id."""
+    ids = dict(zip(db.accounts_df()["name"], db.accounts_df()["id"]))
+    by_key = {k: int(ids[n]) for k, n in made.items() if n in ids}
+    keys = [row_key(a, b) for a, b in zip(rows["account"], rows["last_4"])]
+    return pd.Series([by_key.get(k, cur) for k, cur in zip(keys, rows["account_id"])], index=rows.index, dtype=object)
 
 
 def accounts_from_file(parsed: pd.DataFrame) -> list[str]:

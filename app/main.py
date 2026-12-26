@@ -1022,7 +1022,9 @@ def _settings_import_file() -> None:
             made_ed = None
             if to_make is not None and len(to_make):
                 st.info(f"**These {len(to_make)} account(s) will be created from the file.** Check the names "
-                        "and types (Roth or Taxable); you can change them later in Settings > Accounts.")
+                        "and types (Roth or Taxable); you can change them later in Settings > Accounts."
+                        + (" Accounts with no last 4 are matched by name, so if you rename one, later imports "
+                           "that use the file's name won't find it." if to_make["number"].isna().any() else ""))
                 made_ed = st.data_editor(
                     to_make[["name", "number", "tax_type"]], hide_index=True, width="stretch",
                     key=f"imp_newacct_{st.session_state.get('upload_n', 0)}", disabled=["number"],
@@ -1060,10 +1062,11 @@ def _settings_import_file() -> None:
             if not ready:
                 st.caption("Choose an account above (or Skip these rows) to import.")
             if st.button("Import", type="primary", disabled=not ready):
-                made = autoimport.create_accounts(made_ed) if made_ed is not None else []
-                if made:  # match the rows again now that the accounts exist
-                    ids, _w = resolve_accounts(parsed, db.accounts_df(), None)
-                    parsed["account_id"] = parsed["account_id"].where(no_acct & parsed["account_id"].notna(), ids)
+                made_map = (autoimport.create_accounts_by_key(made_ed.assign(key=to_make["key"].values))
+                            if made_ed is not None else {})
+                made = list(made_map.values())
+                if made:  # rows go to the account made for their key (works even if a name was edited)
+                    parsed["account_id"] = autoimport.assign_new_accounts(parsed, made_map)
                 keep = parsed[~skip]
                 total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
                 held = int(keep["account_id"].isna().sum())
