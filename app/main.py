@@ -1180,8 +1180,8 @@ def _settings_import_file() -> None:
     st.subheader("Import a file")
     names = dict(zip(accounts["name"], accounts["id"]))
     if not names:
-        st.info("You have no accounts yet. You can still import: every row is kept with no account until you "
-                "add one in [Settings > Accounts](?go=settings-accounts) and move them there.")
+        st.info("You have no accounts yet. Importing a file creates the accounts it names (you check them first). "
+                "Rows with no account name wait in [Settings > Accounts](?go=settings-accounts) for you to sort.")
     st.caption(
         "Columns: symbol and shares are required; price, avg_cost, account, last_4 and group are optional. "
         "Broker exports (Robinhood, Fidelity, Schwab, Vanguard, E*TRADE and others) usually import as-is: "
@@ -1619,7 +1619,7 @@ def _getting_started() -> None:
         with c1.container(horizontal=True, gap="small", key="gs_steps"):
             for i, x in enumerate(steps, 1):
                 state = "done" if x["done"] else ("current" if x is nxt else "later")
-                with st.container(key=f"gstep_{state}_{'on' if x is view else 'off'}_{x['key']}"):
+                with st.container(key=f"gstep_{state}_{'on' if x is view else 'off'}_{x['key']}", width="content"):
                     st.button(f"{'✓' if x['done'] else i}\u2002{x['label']}", key=f"gs_step_{x['key']}", type="tertiary",
                               help={"done": "Done", "current": "Next step", "later": "Later step"}[state]
                               + ". Show what this step is about.", on_click=pick, args=(x["key"],))
