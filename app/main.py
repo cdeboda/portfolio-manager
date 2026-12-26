@@ -31,7 +31,21 @@ from core.rebalance import (
     symbol_trades,
 )
 
-st.set_page_config(page_title="Portfolio Rebalancer", layout="wide")
+APP_DIR = Path(__file__).resolve().parent
+
+
+def app_version() -> tuple[str, str]:
+    """(version, release date) from app/VERSION.txt: line 1 is the version (like 1.0.0), line 2 the date."""
+    try:
+        lines = [x.strip() for x in (APP_DIR / "VERSION.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
+    except OSError:
+        return "development copy", ""
+    return (lines[0] if lines else "unknown"), (lines[1] if len(lines) > 1 else "")
+
+
+_ver = app_version()[0]
+st.set_page_config(page_title="Portfolio Rebalancer" + (f" {_ver}" if _ver not in ("development copy", "unknown") else ""),
+                   layout="wide")
 
 
 def _sticky_tabs_css() -> None:
@@ -649,7 +663,6 @@ def _hl_css() -> None:
                     unsafe_allow_html=True)
 
 
-APP_DIR = Path(__file__).resolve().parent
 SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Market data", "Rebalancing", "Appearance", "Backup", "About"]
 SETTINGS_DIVIDERS = ("Appearance", "About")  # a faint line above these: setup | app-wide | about
 
@@ -660,15 +673,6 @@ def _doc_path(name: str) -> Path | None:
         if p.is_file():
             return p
     return None
-
-
-def app_version() -> tuple[str, str]:
-    """(version, release date) from app/VERSION.txt: line 1 is the version (like 1.0.0), line 2 the date."""
-    try:
-        lines = [x.strip() for x in (APP_DIR / "VERSION.txt").read_text(encoding="utf-8").splitlines() if x.strip()]
-    except OSError:
-        return "development copy", ""
-    return (lines[0] if lines else "unknown"), (lines[1] if len(lines) > 1 else "")
 
 
 def latest_changes() -> tuple[str, str]:
