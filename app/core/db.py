@@ -206,6 +206,14 @@ def save_accounts(df: pd.DataFrame) -> None:
             c.execute(f"DELETE FROM accounts WHERE id NOT IN ({q})", keep_ids)
 
 
+def add_account(name: str, number: str | None = None, tax_type: str = "taxable") -> int:
+    """Create one account and return its id."""
+    with connect() as c:
+        cur = c.execute("INSERT INTO accounts(name, number, tax_type, excluded, cash) VALUES (?,?,?,0,0)",
+                        (name.strip(), number or None, tax_type if tax_type in ("taxable", "roth") else "taxable"))
+        return int(cur.lastrowid)
+
+
 def save_goals(df: pd.DataFrame) -> None:
     """Set goal name, amount and date for existing accounts (rows need an id)."""
     with connect() as c:

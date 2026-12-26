@@ -852,7 +852,39 @@ def _pending_panel() -> None:
             st.session_state["pending_ver"] = st.session_state.get("pending_ver", 0) + 1
             st.session_state["settings_changed"] = True
             st.rerun()
-        if not names:
+        # Accounts the file named that don't exist yet: create them and move their rows in one step.
+        keys = [autoimport.label_parts(x) for x in p["source"]]
+        cand = autoimport.new_accounts(keys)
+        if len(cand):
+            st.markdown(f"**Create {'this account' if len(cand) == 1 else f'these {len(cand)} accounts'} from the file?**")
+            st.caption("Each one gets its rows moved in. Check the names and types (Roth or Taxable) first.")
+            _cver = st.session_state.get("pending_ver", 0)
+            ced = st.data_editor(
+                cand.assign(make=True)[["make", "name", "number", "tax_type"]], hide_index=True, width="stretch",
+                key=f"pending_create_{_cver}", disabled=["number"],
+                column_config={"make": st.column_config.CheckboxColumn("Create", width="small"),
+                               "name": st.column_config.TextColumn("Account name", required=True),
+                               "number": st.column_config.TextColumn("Last 4"),
+                               "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True,
+                                                    help="Roth or Taxable. Guessed from the name; trades are labeled by it.")})
+            chosen = cand[ced["make"].values].assign(name=ced.loc[ced["make"], "name"].values,
+                                                    tax_type=ced.loc[ced["make"], "tax_type"].values)
+            if st.button(f"Create {len(chosen)} account(s) and move their rows", type="primary",
+                         disabled=chosen.empty, key="pending_create_go"):
+                made, moved = [], 0
+                for r in chosen.to_dict("records"):
+                    if not autoimport.create_accounts(pd.DataFrame([r])):
+                        continue
+                    aid = int(db.accounts_df().set_index("name").loc[r["name"].strip(), "id"])
+                    ids = [i for i, k in zip(p["id"], keys) if k == r["key"]]
+                    moved += db.move_pending(ids, aid)
+                    made.append(r["name"].strip())
+                st.session_state["pending_ver"] = _cver + 1
+                st.session_state["flash"] = ("success", f"Created {', '.join(made)} and moved {moved} holding(s) in. "
+                                             "Check each account's type above." if made else "No accounts were created.")
+                st.session_state["settings_changed"] = True
+                st.rerun()
+        if not names and not len(cand):
             st.caption("Add an account above first, then move these into it.")
 
 
@@ -985,7 +1017,22 @@ def _settings_import_file() -> None:
             st.warning(w)
         if parsed is not None:
             no_acct = _blank(parsed["account"]) & _blank(parsed["last_4"])
-            parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None)
+            # A new install has no accounts yet: offer to create the ones the file names.
+            to_make = autoimport.new_accounts(zip(parsed["account"], parsed["last_4"])) if accounts.empty else None
+            made_ed = None
+            if to_make is not None and len(to_make):
+                st.info(f"**These {len(to_make)} account(s) will be created from the file.** Check the names "
+                        "and types (Roth or Taxable); you can change them later in Settings > Accounts.")
+                made_ed = st.data_editor(
+                    to_make[["name", "number", "tax_type"]], hide_index=True, width="stretch",
+                    key=f"imp_newacct_{st.session_state.get('upload_n', 0)}", disabled=["number"],
+                    column_config={"name": st.column_config.TextColumn("Account name", required=True),
+                                   "number": st.column_config.TextColumn("Last 4"),
+                                   "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True,
+                                                    help="Roth or Taxable. Guessed from the name; trades are labeled by it.")})
+                parsed["account_id"], acct_warns = pd.Series([None] * len(parsed), index=parsed.index, dtype=object), []
+            else:
+                parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None)
             for w in acct_warns:
                 st.warning(w)
             ready = True
@@ -1013,11 +1060,16 @@ def _settings_import_file() -> None:
             if not ready:
                 st.caption("Choose an account above (or Skip these rows) to import.")
             if st.button("Import", type="primary", disabled=not ready):
+                made = autoimport.create_accounts(made_ed) if made_ed is not None else []
+                if made:  # match the rows again now that the accounts exist
+                    ids, _w = resolve_accounts(parsed, db.accounts_df(), None)
+                    parsed["account_id"] = parsed["account_id"].where(no_acct & parsed["account_id"].notna(), ids)
                 keep = parsed[~skip]
                 total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
                 held = int(keep["account_id"].isna().sum())
                 _hl_clear("import")
-                st.session_state["import_msg"] = (f"Imported {total} holding(s) from {up.name}."
+                st.session_state["import_msg"] = ((f"Created {len(made)} account(s): {', '.join(made)}. " if made else "")
+                                                  + f"Imported {total} holding(s) from {up.name}."
                                                   + (f" {held} row(s) with no account are waiting in Settings > Accounts."
                                                      if held else ""))
                 st.session_state["upload_n"] = st.session_state.get("upload_n", 0) + 1  # clears the file box

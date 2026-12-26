@@ -619,3 +619,69 @@ def test_broker_cash_labels_become_cash(label):
 def test_core_ticker_without_stars_is_not_cash():
     df, _ = parse_holdings_csv("Symbol,Quantity,Price\nCORE,3,10\nSPAXX,50,1\n")
     assert set(df["symbol"]) == {"CORE", "SPAXX"}
+
+
+def _empty_install(tmp_path, monkeypatch):
+    from core import db as _db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "data" / "p.db"))
+    (tmp_path / "data").mkdir(exist_ok=True)
+    _db.init_db()
+    with _db.connect() as c:  # a real new install starts with no accounts
+        c.execute("DELETE FROM accounts")
+    return _db
+
+
+def test_first_auto_import_creates_accounts(tmp_path, monkeypatch):
+    from core import autoimport
+    _db = _empty_install(tmp_path, monkeypatch)
+    (tmp_path / "data" / "holdings.csv").write_text(
+        "symbol,quantity,price,account,last_4\nVOO,2,600,Individual,2222\nCASH,50,1,Individual,2222\n"
+        "VTI,1,300,Roth IRA,3333\nBTC,0.1,90000,Binance US,\nSGOV,5,100,,4444\n")
+    r = autoimport.check()
+    acc = _db.accounts_df().set_index("name")
+    assert set(acc.index) == {"Individual", "Roth IRA", "Binance US", "Account 4444"}
+    assert acc.loc["Roth IRA", "tax_type"] == "roth" and acc.loc["Individual", "tax_type"] == "taxable"
+    assert acc.loc["Individual", "number"] == "2222" and float(acc.loc["Individual", "cash"]) == 50
+    assert r["ok"] and "Created 4 account(s)" in r["message"] and _db.pending_df().empty
+    # Later imports never create accounts silently: a new account's rows wait in the holding area.
+    import os, time
+    f = tmp_path / "data" / "holdings2.csv"
+    f.write_text("symbol,quantity,price,account\nVOO,1,600,Coinbase\n")
+    os.utime(f, (time.time() + 5, time.time() + 5))
+    autoimport.check()
+    assert "Coinbase" not in set(_db.accounts_df()["name"]) and list(_db.pending_df()["source"]) == ["Coinbase"]
+
+
+def test_new_accounts_from_held_rows(tmp_path, monkeypatch):
+    from core import autoimport
+    from core import db as _db
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    _db.init_db()  # example accounts: Brokerage, Roth IRA (5678), Savings (9012)
+    assert autoimport.label_parts("Roth IRA (5678)") == ("Roth IRA", "5678")
+    assert autoimport.label_parts("ending 4444") == (None, "4444")
+    assert autoimport.label_parts("Coinbase") == ("Coinbase", None)
+    keys = [autoimport.label_parts(x) for x in ["My Roth (1111)", "Coinbase", "ending 9012", "brokerage", None, "Coinbase"]]
+    new = autoimport.new_accounts(keys)
+    # existing name (Brokerage) and existing last 4 (9012) are left for the user to sort out; duplicates collapse
+    assert list(new["name"]) == ["My Roth", "Coinbase"] and list(new["tax_type"]) == ["roth", "taxable"]
+    assert autoimport.create_accounts(new) == ["My Roth", "Coinbase"]
+    assert autoimport.create_accounts(new) == []  # names are taken now
+
+
+def test_moved_app_folder_does_not_reimport(tmp_path, monkeypatch):
+    from core import autoimport
+    _db = _empty_install(tmp_path, monkeypatch)
+    f = tmp_path / "data" / "holdings.csv"
+    f.write_text("symbol,quantity,price,account\nVOO,2,600,Individual\n")
+    assert autoimport.check()["ok"]
+    assert _db.get_setting("auto_import_file") == "holdings.csv"  # just the name in the app's own data folder
+    assert autoimport.check() is None
+    # A record from before this change (full path, here an old location) counts as the same file.
+    _db.set_setting("auto_import_file", str(tmp_path / "old place" / "data" / "holdings.csv"))
+    assert autoimport.check() is None
+    # A custom watch folder keeps the full path.
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "my holdings.csv").write_text("symbol,quantity,price,account\nVTI,1,300,Individual\n")
+    _db.set_setting("watch_folder", str(other))
+    assert autoimport.check()["ok"] and _db.get_setting("auto_import_file") == str(other / "my holdings.csv")

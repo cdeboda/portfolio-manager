@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
 from . import db
-from .importer import parse_holdings_csv, resolve_accounts
+from .importer import normalize_last4, parse_holdings_csv, resolve_accounts
 from .prices import mark_prices_updated
 
 DEFAULT_PATTERN = "holdings"
@@ -33,6 +34,74 @@ def source_label(row) -> str | None:
     l4 = row.get("last_4")
     l4 = str(l4).strip() if l4 is not None and pd.notna(l4) and str(l4).strip() else ""
     return (f"{name} ({l4})" if name and l4 else name or (f"ending {l4}" if l4 else "")) or None
+
+
+def guess_tax_type(name: str | None) -> str:
+    """Roth if the account's name says so, otherwise Taxable (the user checks it in Settings > Accounts)."""
+    return "roth" if "roth" in str(name or "").lower() else "taxable"
+
+
+def label_parts(label) -> tuple[str | None, str | None]:
+    """Undo source_label: 'Roth IRA (5678)' -> ('Roth IRA', '5678'), 'ending 5678' -> (None, '5678')."""
+    if label is None or (isinstance(label, float) and pd.isna(label)) or not str(label).strip():
+        return None, None
+    s = str(label).strip()
+    m = re.match(r"^(.*) \((\d{4})\)$", s)
+    if m:
+        return m.group(1).strip() or None, m.group(2)
+    m = re.match(r"^ending (\d{4})$", s)
+    if m:
+        return None, m.group(1)
+    return s, None
+
+
+def new_accounts(pairs) -> pd.DataFrame:
+    """Accounts to create for (name, last 4) pairs that match no account: name, number, tax_type, key.
+
+    Pairs with neither, or whose name or last 4 already belong to an account (a mismatch the user
+    should sort out by hand), are left out. A pair with only a last 4 is named "Account 1234"."""
+    acc = db.accounts_df()
+    names = {str(n).strip().lower() for n in acc["name"]}
+    l4s = {normalize_last4(n) for n in acc["number"]} - {None}
+    out, seen = [], set()
+    for name, l4 in pairs:
+        name = str(name).strip() if name is not None and pd.notna(name) and str(name).strip() else None
+        l4 = normalize_last4(l4) if l4 is not None and pd.notna(l4) and str(l4).strip() else None
+        if not name and not l4:
+            continue
+        if (name and name.lower() in names) or (l4 and l4 in l4s):
+            continue
+        key = (name, l4)
+        if key in seen:
+            continue
+        seen.add(key)
+        label = name or f"Account {l4}"
+        if label.lower() in {o["name"].lower() for o in out}:  # same name, different last 4
+            label = f"{label} {l4}" if l4 else label
+        out.append({"name": label, "number": l4, "tax_type": guess_tax_type(name), "key": key})
+    return pd.DataFrame(out, columns=["name", "number", "tax_type", "key"])
+
+
+def create_accounts(new: pd.DataFrame) -> list[str]:
+    """Create the accounts listed by new_accounts (as edited). Returns their names."""
+    made = []
+    taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
+    for r in new.to_dict("records"):
+        name = str(r.get("name") or "").strip()
+        if not name or name.lower() in taken:
+            continue
+        db.add_account(name, r.get("number") or None, r.get("tax_type") or "taxable")
+        taken.add(name.lower())
+        made.append(name)
+    return made
+
+
+def accounts_from_file(parsed: pd.DataFrame) -> list[str]:
+    """First import on a new install (no accounts yet): create one account per account named in the file."""
+    if len(db.accounts_df()):
+        return []
+    new = new_accounts(zip(parsed["account"], parsed["last_4"]))
+    return create_accounts(new) if len(new) else []
 
 
 def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: bool = True,
@@ -83,6 +152,28 @@ def last_import() -> dict:
     }
 
 
+def file_key(f: Path, folder: str) -> str:
+    """How the last imported file is remembered: just its name when it's in the app's own data folder,
+    so moving or renaming the app's folder doesn't import the same file again."""
+    try:
+        if Path(folder).resolve() == Path(data_folder()).resolve():
+            return f.name
+    except OSError:
+        pass
+    return str(f)
+
+
+def same_file(prev: dict, f: Path, mtime: float, folder: str) -> bool:
+    """Was this file (with this modified time) the last one imported? Also true for an older full-path
+    record of the same file name in the data folder. 2 s of slack: copying to another drive can round times."""
+    if abs(prev["mtime"] - mtime) > 2.0:
+        return False
+    key = file_key(f, folder)
+    if prev["file"] in (key, str(f)):
+        return True
+    return key == f.name and Path(prev["file"]).name == f.name
+
+
 def check(force: bool = False) -> dict | None:
     """Import the newest matching CSV if it changed since the last auto-import.
 
@@ -103,10 +194,10 @@ def check(force: bool = False) -> dict | None:
                 "message": f"No CSV with \"{cfg['pattern']}\" in its name in {cfg['folder']}."} if force else None
     mtime = f.stat().st_mtime
     prev = last_import()
-    if not force and prev["file"] == str(f) and abs(prev["mtime"] - mtime) < 1e-6:
+    if not force and same_file(prev, f, mtime, cfg["folder"]):
         return None
     # Record the attempt first so a file that can't be read isn't retried every minute.
-    db.set_setting("auto_import_file", str(f))
+    db.set_setting("auto_import_file", file_key(f, cfg["folder"]))
     db.set_setting("auto_import_mtime", repr(mtime))
     db.set_setting("auto_import_at", datetime.now().isoformat(timespec="minutes"))
     saved = datetime.fromtimestamp(mtime)
@@ -117,6 +208,7 @@ def check(force: bool = False) -> dict | None:
         msg = f"Couldn't read {f.name}: {e} Nothing was changed."
         db.set_setting("auto_import_summary", msg)
         return {"file": str(f), "ok": False, "message": msg, "warnings": []}
+    created = accounts_from_file(parsed)
     ids, acct_warns = resolve_accounts(parsed, db.accounts_df(), default_id=None)
     parsed["account_id"] = ids
     matched = parsed.dropna(subset=["account_id"])
@@ -129,5 +221,8 @@ def check(force: bool = False) -> dict | None:
         msg += (f"; {held} row(s) with no matching account are waiting in "
                 "[Settings > Accounts](?go=settings-accounts--pending)")
     msg += "."
+    if created:
+        msg += (f" Created {len(created)} account(s) from the file: {', '.join(created)}. Check each one's type "
+                "(Roth or Taxable) in [Settings > Accounts](?go=settings-accounts).")
     db.set_setting("auto_import_summary", msg)
     return {"file": str(f), "ok": bool(len(matched)), "message": msg, "warnings": warns + acct_warns}
