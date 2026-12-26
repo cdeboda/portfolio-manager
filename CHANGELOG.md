@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.5.5 (Dec 25)
 - Tidier app folder, matching the Network Scanner app: app.py is now main.py, the code lives in app\core, the sample CSV in app\defaults, and tests are no longer shipped. Needs the new launcher (.bat). If you extract this update over an old install by hand, the leftover app\app.py and app\portfolio folder are unused and safe to delete.
 
 ## 1.5.4 (Dec 25)
