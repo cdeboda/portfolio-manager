@@ -787,7 +787,7 @@ def test_link_forgotten_when_account_deleted(tmp_path, monkeypatch):
 
 def test_name_only_row_joins_its_one_same_name_account(tmp_path, monkeypatch):
     from core import autoimport
-    _db = _empty_install(tmp_path, monkeypatch)
+    _empty_install(tmp_path, monkeypatch)
     new = autoimport.new_accounts([("Individual", "1111"), ("Individual", None)])
     assert list(new["name"]) == ["Individual"]
     made = autoimport.create_accounts_by_key(new)
