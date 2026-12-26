@@ -132,7 +132,6 @@ def _sticky_tabs_css() -> None:
     [class*="st-key-gstep_"][class*="_on_"] button {{ outline: 2px solid currentColor; outline-offset: -1px; opacity: 1; }}
     [class*="st-key-gstep_"][class*="_on_"] button p {{ font-weight: 600; }}
     .st-key-gs_steps {{ flex-wrap: wrap; row-gap: .35rem; }}
-    .st-key-gs_back button {{ min-height: 0; padding: 0; font-size: .85rem; }}
     /* Sidebar footer (disclaimer + version) sits at the bottom of the sidebar, or right after the rest if it scrolls */
     [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; }}
     [data-testid="stSidebarUserContent"] {{ flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }}
@@ -1626,9 +1625,6 @@ def _getting_started() -> None:
         word = "Next" if view is nxt else ("Done" if view["done"] else "Later")
         text = view["next"] if view is nxt else (view["done_text"] if view["done"] else view["later_text"])
         c1.markdown(f"**{word}:** {text}")
-        if view is not nxt:
-            c1.button("Back to the next step", key="gs_back", type="tertiary",
-                      on_click=lambda: ss.pop("gs_view", None))
         if (view["key"] == "check" and not accounts.empty and db.pending_df().empty
                 and db.get_setting("accounts_checked", "1") == "0"):
             c1.button("Accounts look right", key="gs_accounts_ok", on_click=_accounts_checked)
