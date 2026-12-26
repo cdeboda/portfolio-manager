@@ -51,7 +51,7 @@ try {
     Get-ChildItem $Py -Directory -Recurse -Filter '__pycache__' | Remove-Item -Recurse -Force
 
     Write-Host 'Precompiling so the app starts fast...'
-    & (Join-Path $Py 'python.exe') -m compileall -q -j 0 --invalidation-mode unchecked-hash -s $Root (Join-Path $Py 'Lib')  # -s: no PC path or username inside | Out-Null
+    & (Join-Path $Py 'python.exe') -m compileall -q -j 0 --invalidation-mode unchecked-hash -s $Root (Join-Path $Py 'Lib') | Out-Null  # -s: no PC path or username inside
 
     New-Item -ItemType Directory -Path (Join-Path $Root 'data') -Force | Out-Null
     Write-Host ''

@@ -51,7 +51,7 @@ if [ ! -x "$PYDIR/python.exe" ]; then
        -type d -name tests -prune -exec rm -rf {} +
   find "$PYDIR" -name __pycache__ -prune -exec rm -rf {} +
   # Precompile once so the app starts fast (the .bat turns off writing .pyc files on the PC)
-  "$PYTHON" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$PYDIR/Lib" > /dev/null || true
+  "$PYTHON" -m compileall -q -j 0 --invalidation-mode unchecked-hash -s "$CACHE" "$PYDIR/Lib" > /dev/null || true
 fi
 
 # 2. Assemble the app folder
