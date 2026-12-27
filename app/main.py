@@ -443,8 +443,11 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             return
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
         tip = [alt.Tooltip("day:T", title="Date", format="%b %-d, %Y"), alt.Tooltip("total:Q", title="Total value", format="$,.2f")]
+        # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
+        short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
+        ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
         base = alt.Chart(s).encode(
-            x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=6, labelOverlap=True)),
+            x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
             y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True),
                     axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
         line = base.mark_line(color="#2f86e8", strokeWidth=2, interpolate="monotone")
