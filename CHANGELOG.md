@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Value over time chart on Overview: the total value of all your accounts, saved once a day while the app is open (each day keeps its latest values), with 1M, 3M, 1Y and All ranges.
+
 ## 1.9.1 (Dec 26)
 - Overview: the line saying which accounts are out of balance is now at the top, above All accounts.
 - The empty space above the tabs is gone: they sit just under the top of the window, or right below the Getting started steps or a message when one is showing.

@@ -70,6 +70,14 @@ CREATE TABLE IF NOT EXISTS account_links (   -- an account name from a file -> t
     account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     added      TEXT
 );
+CREATE TABLE IF NOT EXISTS value_history (   -- each account's value once a day, for the Overview chart
+    day        TEXT NOT NULL,                 -- YYYY-MM-DD, the PC's local date
+    account_id INTEGER NOT NULL,              -- no foreign key: a deleted account's past values still count
+    name       TEXT,
+    invested   REAL NOT NULL,
+    cash       REAL NOT NULL,
+    PRIMARY KEY (day, account_id)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -572,6 +580,20 @@ def restore_from_bytes(data: bytes) -> str:
         dst.close()
     init_db()  # bring an older backup up to date
     return keep
+
+
+# ---- value history (Overview chart) ----
+def history_df() -> pd.DataFrame:
+    with connect() as c:
+        return pd.read_sql_query("SELECT * FROM value_history ORDER BY day, account_id", c)
+
+
+def save_history_day(day: str, rows: list[dict]) -> None:
+    """Make `rows` the values for `day`: the day's latest values win, and accounts gone since are dropped from it."""
+    with connect() as c:
+        c.execute("DELETE FROM value_history WHERE day = ?", (day,))
+        c.executemany("INSERT INTO value_history(day, account_id, name, invested, cash) VALUES (?, ?, ?, ?, ?)",
+                      [(day, r["id"], r["name"], r["invested"], r["cash"]) for r in rows])
 
 
 # ---- remembered account names from files ----

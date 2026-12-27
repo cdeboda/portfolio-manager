@@ -1034,3 +1034,48 @@ def test_overview_goal_without_date_shows_no_nan(tmp_path, monkeypatch):
     assert not any("nan" in c for c in caps)
     assert any("Add a goal date" in c for c in caps)
     assert any("/month" in c for c in caps)
+
+
+def test_value_history_series_and_changes():
+    from core import summary
+    hist = pd.DataFrame([dict(day="2026-10-01", account_id=1, invested=100.0, cash=0.0),
+                         dict(day="2026-10-01", account_id=2, invested=50.0, cash=10.0),
+                         dict(day="2026-12-20", account_id=1, invested=120.0, cash=float("nan")),
+                         dict(day="2026-12-26", account_id=1, invested=130.0, cash=5.0)])
+    today = pd.Timestamp("2026-12-26")
+    s = summary.total_series(hist, "All", today=today)
+    assert list(s["total"]) == [160.0, 120.0, 135.0]
+    assert list(summary.total_series(hist, "1M", today=today)["total"]) == [120.0, 135.0]
+    assert summary.total_series(hist.iloc[0:0]).empty
+    rows = [dict(id=1, name="A", invested=130.0, cash=5.0)]
+    assert not summary.history_changed(hist[hist["day"] == "2026-12-26"], rows)
+    assert summary.history_changed(hist[hist["day"] == "2026-12-26"], [dict(id=1, name="A", invested=131.0, cash=5.0)])
+    assert summary.history_changed(hist.iloc[0:0], rows)
+
+
+def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    from conftest import _real_init_db
+    monkeypatch.setattr(_db, "init_db", _real_init_db)
+    _empty_install(tmp_path, monkeypatch)
+    _db.set_setting("use_internet", "0")
+    a = _db.add_account("Individual", "1111", "taxable")
+    _db.replace_holdings(a, pd.DataFrame([dict(symbol="VTI", shares=10, price=300.0, avg_cost=None)]))
+    app = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+    at = AppTest.from_file(app, default_timeout=60)
+    at.run()
+    assert not at.exception
+    h = _db.history_df()
+    assert len(h) == 1 and h.iloc[0]["invested"] == 3000.0
+    assert any("fills in as you use the app" in c.value for c in at.caption)
+    _db.update_prices({"VTI": 310.0})          # a price change later the same day replaces the day's values
+    AppTest.from_file(app, default_timeout=60).run()
+    h = _db.history_df()
+    assert len(h) == 1 and h.iloc[0]["invested"] == 3100.0
+    _db.save_history_day("2026-01-02", [dict(id=a, name="Individual", invested=2000.0, cash=0.0)])
+    at = AppTest.from_file(app, default_timeout=60)
+    at.run()
+    assert not at.exception
+    assert any("since Jan 2, 2026" in c.value for c in at.caption)

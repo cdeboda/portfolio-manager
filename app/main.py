@@ -409,6 +409,43 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
 
 
+def value_history_box() -> None:
+    """Overview: total value of every account over time, from the snapshot saved each day the app is used."""
+    import altair as alt
+
+    with st.container(border=True, key="dsec_hist"):
+        st.subheader("Value over time")
+        hist = db.history_df()
+        days = hist["day"].nunique() if len(hist) else 0
+        if days < 2:
+            st.caption("This chart fills in as you use the app: it saves the total value of your accounts once a day, "
+                       "so a line appears from your second day.")
+            return
+        rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range",
+                                   label_visibility="collapsed") or "All"
+        s = summary.total_series(hist, rng)
+        if len(s) < 2:
+            st.caption(f"Not enough days saved in the last {rng} yet. Choose All to see everything.")
+            return
+        hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
+        tip = [alt.Tooltip("day:T", title="Date", format="%b %-d, %Y"), alt.Tooltip("total:Q", title="Total value", format="$,.2f")]
+        base = alt.Chart(s).encode(
+            x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=6, labelOverlap=True)),
+            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True),
+                    axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
+        line = base.mark_line(color="#2f86e8", strokeWidth=2, interpolate="monotone")
+        dots = base.mark_point(color="#2f86e8", filled=True, size=70, opacity=0).encode(
+            opacity=alt.condition(hover, alt.value(1), alt.value(0)), tooltip=tip).add_params(hover)
+        rule = base.mark_rule(color="gray", opacity=0.35).encode(tooltip=tip).transform_filter(hover)
+        st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
+        first, last = s.iloc[0], s.iloc[-1]
+        ch = float(last["total"] - first["total"])
+        pct = f" ({ch / first['total'] * 100:+.1f}%)" if first["total"] else ""
+        sign = "+" if ch >= 0 else "−"
+        st.caption(f"{sign}{money(abs(ch))}{pct} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
+                   "change, so this is your total value, not your investment return.")
+
+
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
     st.caption(f"What your holdings in {scope_label} add up to by sector. Funds are split by their own sector mix; "
                "bonds, cash equivalents, crypto and commodities are their own rows. View only: no targets or trades.")
@@ -1727,6 +1764,14 @@ if not st.session_state.get("_acct_linked"):  # first run: line every tab up wit
     _sync_acct("dash_acct")
 
 holdings = db.holdings_df()
+# Value over time: save today's value of every account (the latest values of the day win; unchanged reruns write nothing)
+_snap = summary.snapshot_rows(summary.account_summary(accounts, holdings)) if len(accounts) else []
+if _snap and st.session_state.get("_snap_sig") != _snap:
+    _today = f"{pd.Timestamp.now():%Y-%m-%d}"
+    _hist = db.history_df()
+    if summary.history_changed(_hist[_hist["day"] == _today], _snap):
+        db.save_history_day(_today, _snap)
+    st.session_state["_snap_sig"] = _snap
 groups = db.groups_df()
 preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["preferred_symbol"].notna(), None)))
 
@@ -1934,6 +1979,9 @@ with tab_over:
             if len(_pend_o):
                 st.caption(f"{len(_pend_o)} imported holding(s) waiting for an account aren't counted. Sort them in "
                            "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
+
+    if len(accounts):
+        value_history_box()
 
     # Savings goals: any account with a goal amount. Values come from the All accounts summary so both boxes agree.
     _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0

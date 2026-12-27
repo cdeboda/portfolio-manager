@@ -59,3 +59,33 @@ def goal_state(gp: dict, goal_date, today: pd.Timestamp | None = None) -> str:
     if has_date and gp.get("months_left") is not None:
         return "passed" if pd.Timestamp(goal_date) < today else "due_this_month"
     return "no_date"
+
+
+def snapshot_rows(summ: dict) -> list[dict]:
+    """The rows to save for today from account_summary(): every account, rounded to the cent."""
+    return [dict(id=r["id"], name=r["name"], invested=round(r["invested"], 2), cash=round(r["cash"], 2))
+            for r in summ["rows"]]
+
+
+def history_changed(saved_today: pd.DataFrame, rows: list[dict]) -> bool:
+    """True when today's saved rows differ from `rows` (so a rerun with nothing new writes nothing)."""
+    have = {(int(r.account_id), round(float(r.invested), 2), round(float(r.cash), 2)) for r in saved_today.itertuples()}
+    want = {(r["id"], r["invested"], r["cash"]) for r in rows}
+    return have != want
+
+
+RANGES = {"1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
+
+
+def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Total value per day (every account), as columns day (Timestamp) and total, limited to the range."""
+    if history is None or not len(history):
+        return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float)})
+    h = history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
+    s = h.groupby("day", as_index=False)["v"].sum().rename(columns={"v": "total"})
+    s["day"] = pd.to_datetime(s["day"])
+    off = RANGES.get(rng)
+    if off is not None:
+        today = today or pd.Timestamp.today().normalize()
+        s = s[s["day"] >= today - off]
+    return s.sort_values("day").reset_index(drop=True)
