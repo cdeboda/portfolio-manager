@@ -436,7 +436,7 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             return
         c_rng, c_acct = st.columns([5, 2], vertical_alignment="center")
         with c_rng:
-            rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range",
+            rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range", required=True,
                                        label_visibility="collapsed") or "All"
         with c_acct:
             pick = st.selectbox("Account", [ALL, *names.values()], key="hist_acct", label_visibility="collapsed",
@@ -448,14 +448,8 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
             return
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
-        # Hover box: every point but the first also shows how it changed (the first has nothing to compare with).
-        # An expression, because a plain tooltip list would show the first point's two change lines empty.
-        s["prev"] = [""] + [summary.change_text(b, a) for a, b in zip(s["total"], s["total"][1:])]
-        s["since"] = [""] + [summary.change_text(v, s["total"].iloc[0]) for v in s["total"][1:]]
-        d = "(datum.datum || datum)"  # the hover areas around the points wrap the point's own data
-        value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), 'Total value': format({d}.total, '$,.2f')"
-        start = f"Since {s['day'].iloc[0]:%b} {s['day'].iloc[0].day}"
-        tip = alt.ExprRef(f"{d}.prev ? {{{value}, 'From previous day': {d}.prev, '{start}': {d}.since}} : {{{value}}}")
+        s, tip = summary.hover_lines(s)
+        tip = alt.ExprRef(tip)
         # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
         short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
         ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6

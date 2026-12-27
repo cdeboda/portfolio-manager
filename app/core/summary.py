@@ -86,6 +86,31 @@ def change_text(now: float, before: float) -> str:
     return f"{sign}${abs(ch):,.2f}{pct}"
 
 
+def hover_lines(s: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """total_series data with each day's changes added, and the chart expression for its hover box.
+
+    Every day but the first shows its change from the last saved day and since the first one. The last saved day
+    is named when it isn't the day before (the app only saves on days it's open). It takes an expression because
+    a plain tooltip list has the same lines for every day, so some would be empty.
+    """
+    def name(d: pd.Timestamp, year: int) -> str:
+        return f"{d:%b} {d.day}" + (f", {d.year}" if d.year != year else "")
+
+    days, totals = list(s["day"]), list(s["total"].astype(float))
+    pairs = list(zip(days, days[1:]))
+    s = s.assign(
+        label=[""] + ["From previous day" if (b - a).days == 1 else f"From {name(a, b.year)}" for a, b in pairs],
+        prev=[""] + [change_text(b, a) for a, b in zip(totals, totals[1:])],
+        since=[""] + [change_text(v, totals[0]) for v in totals[1:]])
+    d = "(datum.datum || datum)"  # the hover areas around the points wrap the point's own data
+    value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), 'Total value': format({d}.total, '$,.2f')"
+    since = f"'Since {name(days[0], days[-1].year)}': {d}.since"
+    expr = f"{{{value}}}"
+    for lab in dict.fromkeys(s["label"][1:]):
+        expr = f"{d}.label === '{lab}' ? {{{value}, '{lab}': {d}.prev, {since}}} : {expr}"
+    return s, expr
+
+
 def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
                  account_id: int | None = None) -> pd.DataFrame:
     """Total value per day (every account, or just `account_id`), as columns day (Timestamp) and total, in the range."""
