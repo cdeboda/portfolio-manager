@@ -137,6 +137,11 @@ def _sticky_tabs_css() -> None:
     .st-key-settings_links { display: none !important; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
+    /* Value over time: increases green, decreases red (mixed with the text color so they read well in light and dark) */
+    .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
+    .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
+    /* the line under the chart: fade its text, not the whole line, so the colored change stays clear */
+    .st-key-dsec_hist [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
@@ -414,6 +419,7 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
 
 def value_history_box(order: list[tuple[int, str]]) -> None:
     """Overview: total value over time, of every account or one (`order` = (id, name) as All accounts lists them)."""
+    import html
     import altair as alt
 
     with st.container(border=True, key="dsec_hist"):
@@ -463,8 +469,10 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
         rule = base.mark_rule(color="gray", opacity=0.35, tooltip=tip).transform_filter(hover)
         st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
-        st.caption(("" if acct_id is None else f"{pick}: ") + f"{summary.change_text(last['total'], first['total'])} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
-                   "change, so this is your total value, not your investment return.")
+        ch = summary.change_text(last["total"], first["total"])
+        cls = {"+": "chg-up", "−": "chg-down"}.get(ch[0], "")
+        st.caption(("" if acct_id is None else f"{html.escape(pick)}: ") + f"<span class='{cls}'>{ch}</span> since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
+                   "change, so this is your total value, not your investment return.", unsafe_allow_html=True)
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
@@ -1725,6 +1733,12 @@ const setup = () => {
   const fix = () => d.querySelectorAll('input[type=number]').forEach(i => { if (i.getAttribute("step") !== "any") i.setAttribute("step", "any"); });
   new MutationObserver(fix).observe(d.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["step"]});
   fix();
+  // chart hover boxes: color the changes, e.g. +$5.00 (+0.1%), as the charts have no option for it
+  new MutationObserver(() => d.querySelectorAll("#vg-tooltip-element td.value").forEach(c => {
+    const s = c.textContent.trim().slice(0, 2);
+    c.classList.toggle("chg-up", s === "+$");
+    c.classList.toggle("chg-down", s === "\u2212$");
+  })).observe(d.body, {subtree: true, childList: true});
   d.addEventListener("click", (e) => {
     const t = e.target.closest && e.target.closest('a[href^="?go=tab-"]');
     if (t) {  // jump to a main tab, e.g. ?go=tab-targets
