@@ -1779,12 +1779,12 @@ if not st.session_state.get("_acct_linked"):  # first run: line every tab up wit
 holdings = db.holdings_df()
 # Value over time: save today's value of every account (the latest values of the day win; unchanged reruns write nothing)
 _snap = summary.snapshot_rows(summary.account_summary(accounts, holdings)) if len(accounts) else []
-if _snap and st.session_state.get("_snap_sig") != _snap:
-    _today = f"{pd.Timestamp.now():%Y-%m-%d}"
+_today = f"{pd.Timestamp.now():%Y-%m-%d}"
+if _snap and st.session_state.get("_snap_sig") != (_today, _snap):  # the date too, so a page left open past midnight saves the new day
     _hist = db.history_df()
     if summary.history_changed(_hist[_hist["day"] == _today], _snap):
         db.save_history_day(_today, _snap)
-    st.session_state["_snap_sig"] = _snap
+    st.session_state["_snap_sig"] = (_today, _snap)
 groups = db.groups_df()
 preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["preferred_symbol"].notna(), None)))
 
