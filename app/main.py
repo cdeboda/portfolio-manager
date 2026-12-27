@@ -688,6 +688,10 @@ def _open_settings_link(slug: str) -> None:
 if st.query_params.get("go") in SETTINGS_LINKS:
     _open_settings_link(st.query_params["go"])
     del st.query_params["go"]
+TAB_LINKS = {"tab-rebalance": "Rebalance", "tab-targets": "Targets"}
+if st.query_params.get("go") in TAB_LINKS:  # the same fallback for links to a main tab
+    st.session_state["_start_tab"] = TAB_LINKS[st.query_params["go"]]
+    del st.query_params["go"]
 
 
 def _hl_clear(target: str) -> None:
@@ -794,9 +798,9 @@ def setup_steps() -> list[dict]:
                         "Suggest groups can do most of it."),
         dict(key="targets", label="Set targets", done=bool(len(active)) and not no_targets, optional=False,
              next="Set target percentages that add up to 100% for " + (", ".join(no_targets) or "each account")
-                  + " on the [Targets tab](#tab-targets).",
-             done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](#tab-targets).",
-             later_text="Set target percentages that add up to 100% for each account on the [Targets tab](#tab-targets)."),
+                  + " on the [Targets tab](?go=tab-targets).",
+             done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](?go=tab-targets).",
+             later_text="Set target percentages that add up to 100% for each account on the [Targets tab](?go=tab-targets)."),
     ]
     return steps
 
@@ -1704,23 +1708,24 @@ _getting_started()
 with st.container(key="settings_links"):
     for _slug in SETTINGS_LINKS:
         st.button(_slug, key="goto_" + _slug.replace("-", "_"), on_click=_open_settings_link, args=(_slug,))
+    # The script is added to the page itself, not run in this frame: Streamlit rebuilds the frame when Settings
+    # opens or closes, and click handlers that belong to a removed frame stop working.
     st.iframe("""<script>
-const d = window.parent.document;
-if (!d.__anyStep) {  // number boxes accept any amount; the +/- buttons still move by their step
-  d.__anyStep = true;
+const page = window.parent.document;
+const setup = () => {
+  const d = document;
+  // number boxes accept any amount; the +/- buttons still move by their step
   const fix = () => d.querySelectorAll('input[type=number]').forEach(i => { if (i.getAttribute("step") !== "any") i.setAttribute("step", "any"); });
   new MutationObserver(fix).observe(d.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["step"]});
   fix();
-}
-if (!d.__settingsLinks) {
-  d.__settingsLinks = true;
   d.addEventListener("click", (e) => {
-    const t = e.target.closest && e.target.closest('a[href^="#tab-"]');
-    if (t) {  // jump to a main tab, e.g. #tab-targets
-      e.preventDefault(); e.stopPropagation();
-      const name = t.getAttribute("href").slice(5).toLowerCase();
+    const t = e.target.closest && e.target.closest('a[href^="?go=tab-"]');
+    if (t) {  // jump to a main tab, e.g. ?go=tab-targets
+      const name = t.getAttribute("href").slice(8).toLowerCase();
       const tab = [...d.querySelectorAll('.st-key-main_tabs [role=tab]')].find(x => x.innerText.trim().toLowerCase() === name);
-      if (tab) { tab.click(); tab.scrollIntoView({block: "nearest"}); }
+      if (!tab) return;
+      e.preventDefault(); e.stopPropagation();
+      tab.click(); tab.scrollIntoView({block: "nearest"});
       return;
     }
     const a = e.target.closest && e.target.closest('a[href^="?go=settings"]');
@@ -1730,10 +1735,17 @@ if (!d.__settingsLinks) {
     const b = d.querySelector(".st-key-goto_" + key + " button");
     if (b) b.click();
   }, true);
+};
+if (!page.__pageScript) {
+  page.__pageScript = true;
+  const s = page.createElement("script");
+  s.textContent = "(" + setup + ")()";
+  page.head.appendChild(s);
 }
 </script>""", height=1)
 tab_over, tab_sect, tab_dash, tab_hold, tab_targets = st.tabs(
-    ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"], key="main_tabs")
+    ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"], key="main_tabs",
+    default=st.session_state.get("_start_tab"))
 
 ALL = "All accounts"
 _acct_options = [ALL, *active["name"]]
@@ -1961,10 +1973,10 @@ with tab_over:
             _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
             _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
             st.warning(f"{_are} out of balance: {', '.join(_off)}. "
-                       f"See the suggested trades on the [Rebalance tab](#tab-rebalance){_pick}.")
+                       f"See the suggested trades on the [Rebalance tab](?go=tab-rebalance){_pick}.")
         elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
             st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
-                       "[Rebalance tab](#tab-rebalance).")
+                       "[Rebalance tab](?go=tab-rebalance).")
         # With savings goals, All accounts and Savings goals sit side by side at the same height (total above the
         # account list, as half the width is too tight for both); without any, All accounts has the full width.
         _split = len(goal_accts) > 0

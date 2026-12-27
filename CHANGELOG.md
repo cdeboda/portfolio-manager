@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- Links to a tab or a Settings section, like the Rebalance tab link on Overview, keep working after Settings has been opened.
+
 ## 1.10.2 (Dec 26)
 - Overview: All accounts and Savings goals now sit side by side, so the tab is shorter. Without a savings goal, All accounts keeps the full width.
 - Sectors: the percentages at the end of the bars are now easy to read in dark mode.
