@@ -155,7 +155,9 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_bottom),
     [data-testid="stSidebar"] .st-key-sb_bottom {{ margin-top: auto; }}
     .st-key-sb_bottom {{ gap: .4rem; }}
-    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; gap: .25rem !important; }}
+    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; }}
+    /* Row spacing matches RFP Builder; this beats the sidebar-wide 0.6rem block gap above */
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer {{ gap: .2rem; }}
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
