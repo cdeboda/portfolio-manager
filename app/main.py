@@ -147,6 +147,8 @@ def _sticky_tabs_css() -> None:
     .st-key-dsec_goals .amt { font-weight: 600; }
     .st-key-dsec_goals .dim { opacity: 0.6; }
     .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
+    .st-key-total_split { margin-top: -1rem; }
+    .st-key-dsec_goals [data-testid="stElementContainer"]:has([data-testid="stProgress"]) { margin-top: -1rem; }  /* the same for a goal's progress */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
@@ -2018,7 +2020,8 @@ with tab_over:
                     _last = summary.hover_lines(_days.tail(2))[0].iloc[-1]
                     with st.container(key="total_change"):
                         st.caption(f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}", unsafe_allow_html=True)
-                st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
+                with st.container(key="total_split"):
+                    st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
             with right:
                 lines = []
                 for r in _sum["rows"]:
@@ -2061,7 +2064,9 @@ with tab_over:
                     st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
                     _gs = summary.goal_state(gp, a.goal_date)
                     _left = f"<b class='amt'>{money(gp['remaining'])}</b>"  # amounts stand out, the words around them are faded
-                    _by = f"<span style='white-space:nowrap'>{_html.escape(str(a.goal_date))}</span>"
+                    _date = pd.to_datetime(a.goal_date, errors="coerce") if a.goal_date else pd.NaT
+                    _by = str(a.goal_date) if pd.isna(_date) else f"{_date:%b} {_date.day}, {_date.year}"
+                    _by = f"<span style='white-space:nowrap'>{_html.escape(_by)}</span>"
                     if _gs == "reached":
                         st.caption("Goal reached.")
                     else:
