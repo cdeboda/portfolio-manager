@@ -33,7 +33,7 @@ def account_summary(accounts: pd.DataFrame, holdings: pd.DataFrame) -> dict:
     cash = sum(r["cash"] for r in rows)
     for r in rows:
         r["pct"] = r["value"] / total * 100 if total > 0 else 0.0
-    rows.sort(key=lambda r: (r["excluded"], -r["value"]))
+    rows.sort(key=lambda r: (-r["value"], r["name"].lower()))
     return dict(rows=rows, total=total, cash=cash, invested=total - cash)
 
 

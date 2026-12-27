@@ -956,8 +956,8 @@ def test_account_summary_totals_every_account():
                          dict(account_id=3, symbol="X", value=float("nan"))])
     s = summary.account_summary(accts, hold)
     assert s["total"] == 2000 and s["cash"] == 100 and s["invested"] == 1900
-    assert [r["name"] for r in s["rows"]] == ["A", "C", "B"]          # rebalanced first, excluded last
-    assert [round(r["pct"]) for r in s["rows"]] == [50, 0, 50]
+    assert [r["name"] for r in s["rows"]] == ["A", "B", "C"]          # high to low value, ties by name, excluded mixed in
+    assert [round(r["pct"]) for r in s["rows"]] == [50, 50, 0]
     assert s["rows"][0]["symbols"] == ["VTI"]
     empty = summary.account_summary(accts.iloc[0:0], hold.iloc[0:0])
     assert empty["total"] == 0 and empty["rows"] == []
