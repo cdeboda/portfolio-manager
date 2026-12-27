@@ -136,6 +136,7 @@ def _sticky_tabs_css() -> None:
     }}
     .st-key-settings_links {{ display: none !important; }}
     .st-key-dsec_hist [data-testid="stElementToolbar"] {{ display: none; }}  /* it would cover the account picker */
+    .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }}  /* account shown, faded like the tab headings */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] {{ padding-top: 3.75rem; }}
@@ -415,16 +416,17 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
     import altair as alt
 
     with st.container(border=True, key="dsec_hist"):
-        st.subheader("Value over time")
+        names = dict(order)
+        if st.session_state.get("hist_acct") not in [ALL, *names.values()]:
+            st.session_state.pop("hist_acct", None)
+        _shown = st.session_state.get("hist_acct", ALL)
+        st.subheader(f"Value over time :gray[· {_shown.replace(']', '\\]')}]")  # the account shown, faded like the tab headings
         hist = db.history_df()
         days = hist["day"].nunique() if len(hist) else 0
         if days < 2:
             st.caption("This chart fills in as you use the app: it saves the total value of your accounts once a day, "
                        "so a line appears from your second day.")
             return
-        names = dict(order)
-        if st.session_state.get("hist_acct") not in [ALL, *names.values()]:
-            st.session_state.pop("hist_acct", None)
         c_rng, c_acct = st.columns([5, 2], vertical_alignment="center")
         with c_rng:
             rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range",
