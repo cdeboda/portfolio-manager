@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.10.8 (Dec 27)
 - Rebalance: each account's status is at the right end of its heading, and "On target" is green.
 - Cash to add: a "Clear" link next to the available cash sets the box back to 0; it shows only when an amount is entered.
 
