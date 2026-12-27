@@ -142,6 +142,10 @@ def _sticky_tabs_css() -> None:
     .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
     /* faded lines with a change in them: fade the text, not the whole line, so the colored change stays clear */
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
+    /* savings goals: the amounts keep the full text color, the words around them are faded */
+    .st-key-dsec_goals [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
+    .st-key-dsec_goals .amt { font-weight: 600; }
+    .st-key-dsec_goals .dim { opacity: 0.6; }
     .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
@@ -2056,19 +2060,23 @@ with tab_over:
                     st.metric(f"{label}{num}", money(value), help=", ".join(row.get("symbols", [])) or None)
                     st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
                     _gs = summary.goal_state(gp, a.goal_date)
-                    if _gs == "monthly":
-                        st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
-                                   f"for {gp['months_left']} months to reach it by {a.goal_date}.")
-                    elif _gs == "reached":
+                    _left = f"<b class='amt'>{money(gp['remaining'])}</b>"  # amounts stand out, the words around them are faded
+                    _by = f"<span style='white-space:nowrap'>{_html.escape(str(a.goal_date))}</span>"
+                    if _gs == "reached":
                         st.caption("Goal reached.")
-                    elif _gs == "due_this_month":
-                        st.caption(f"{money(gp['remaining'])} to go by {a.goal_date}.")
-                    elif _gs == "passed":
-                        st.caption(f"{money(gp['remaining'])} to go. The goal date ({a.goal_date}) has passed: set a new one in "
-                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals).")
                     else:
-                        st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
-                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
+                        if _gs == "monthly":
+                            _note = (f"{_left} <span class='dim'>to go: about</span> <b class='amt'>{money(gp['per_month'])}/month</b> "
+                                     f"<span class='dim'>for {gp['months_left']} months to reach it by {_by}.</span>")
+                        elif _gs == "due_this_month":
+                            _note = f"{_left} <span class='dim'>to go by {_by}.</span>"
+                        elif _gs == "passed":
+                            _note = (f"{_left} <span class='dim'>to go. The goal date ({_by}) has passed: set a new one in "
+                                     "[⚙️ Settings > Accounts](?go=settings-accounts--goals).</span>")
+                        else:
+                            _note = (f"{_left} <span class='dim'>to go. Add a goal date in "
+                                     "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.</span>")
+                        st.caption(_note.replace("$", "\\$"), unsafe_allow_html=True)
 
 # ---------------- sectors ----------------
 with tab_sect:
