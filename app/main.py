@@ -152,8 +152,9 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebarUserContent"] {{ flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }}
     [data-testid="stSidebarUserContent"] > div {{ flex: 1 0 auto; display: flex; flex-direction: column; }}
     [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] {{ flex: 1 0 auto; }}
-    [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_footer),
-    [data-testid="stSidebar"] .st-key-sb_footer {{ margin-top: auto; }}
+    [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_bottom),
+    [data-testid="stSidebar"] .st-key-sb_bottom {{ margin-top: auto; }}
+    .st-key-sb_bottom {{ gap: .4rem; }}
     .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; gap: .2rem; }}
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
@@ -1572,19 +1573,20 @@ with st.sidebar:
         if _refresh_msg:
             st.caption(_refresh_msg)
     _watch_folder()
-    # Footer pinned to the bottom of the sidebar (see .st-key-sb_footer in _sticky_tabs_css)
-    with st.container(key="sb_footer"):
+    # Disclaimer, then a divider and the footer, pinned to the bottom of the sidebar (see .st-key-sb_bottom)
+    with st.container(key="sb_bottom"):
         st.caption("This app suggests trades only. It never connects to a broker or places orders.")
-        _ver, _rel = app_version()
-        with st.container(key="sidebar_version"):
-            st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
-                      help="About this version", key="version_about",
-                      on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
-        st.button("Settings", key="open_settings", type="tertiary", icon=":material/settings:", help="Settings",
-                  on_click=lambda: st.session_state.update(settings_open=True))
-        st.button("Quit", key="quit_btn", type="tertiary", icon=":material/power_settings_new:",
-                  help="Stop the app and close its window. Your data is already saved.",
-                  on_click=lambda: st.session_state.update(quitting=True))
+        with st.container(key="sb_footer"):
+            _ver, _rel = app_version()
+            with st.container(key="sidebar_version"):
+                st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
+                          help="About this version", key="version_about",
+                          on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
+            st.button("Settings", key="open_settings", type="tertiary", icon=":material/settings:", help="Settings",
+                      on_click=lambda: st.session_state.update(settings_open=True))
+            st.button("Quit", key="quit_btn", type="tertiary", icon=":material/power_settings_new:",
+                      help="Stop the app and close its window. Your data is already saved.",
+                      on_click=lambda: st.session_state.update(quitting=True))
 
 if st.session_state.get("settings_open"):
     settings_dialog()

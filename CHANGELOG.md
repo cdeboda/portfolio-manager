@@ -6,6 +6,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Settings moved from the tab bar to the bottom of the sidebar, above Quit.
 - Quit stops the app right away, with no confirmation step.
 - Quit also closes the browser tab (Brave, Chrome).
+- The "suggests trades only" note sits above the divider at the bottom of the sidebar.
 
 ## 1.8.3 (Dec 26)
 - The browser tab title shows the app version.
