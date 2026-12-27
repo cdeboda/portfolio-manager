@@ -2065,16 +2065,16 @@ with tab_over:
                     if _gs == "reached":
                         st.caption("Goal reached.")
                     else:
-                        if _gs == "monthly":
-                            _note = (f"{_left} <span class='dim'>to go: about</span> <b class='amt'>{money(gp['per_month'])}/month</b> "
-                                     f"<span class='dim'>for {gp['months_left']} months to reach it by {_by}.</span>")
+                        if _gs == "monthly":  # the amounts each start a line
+                            _note = (f"{_left} <span class='dim'>to go</span><br><b class='amt'>{money(gp['per_month'])}/month</b> "
+                                     f"<span class='dim'>for {gp['months_left']} months to reach it by {_by}</span>")
                         elif _gs == "due_this_month":
-                            _note = f"{_left} <span class='dim'>to go by {_by}.</span>"
+                            _note = f"{_left} <span class='dim'>to go by {_by}</span>"
                         elif _gs == "passed":
-                            _note = (f"{_left} <span class='dim'>to go. The goal date ({_by}) has passed: set a new one in "
+                            _note = (f"{_left} <span class='dim'>to go</span><br><span class='dim'>The goal date ({_by}) has passed: set a new one in "
                                      "[⚙️ Settings > Accounts](?go=settings-accounts--goals).</span>")
                         else:
-                            _note = (f"{_left} <span class='dim'>to go. Add a goal date in "
+                            _note = (f"{_left} <span class='dim'>to go</span><br><span class='dim'>Add a goal date in "
                                      "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.</span>")
                         st.caption(_note.replace("$", "\\$"), unsafe_allow_html=True)
 

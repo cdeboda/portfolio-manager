@@ -7,7 +7,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Value over time: hovering over a day also shows the change, in dollars and percent, from the previous saved day (named if it isn't the day before) and since the start of the range. Increases are green and decreases red, also in the line under the chart.
 - Value over time: a 1W range. Clicking the selected range again no longer clears it.
 - Savings goals: the "Not rebalanced." line is gone, as All accounts already marks those accounts.
-- Savings goals: the amount to go and the monthly amount stand out more.
+- Savings goals: the amount to go and the monthly amount stand out more, each on its own line.
 
 ## 1.10.3 (Dec 27)
 - Links to a tab or a Settings section, like the Rebalance tab link on Overview, no longer stop working until the page is refreshed.
