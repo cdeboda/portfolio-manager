@@ -159,19 +159,11 @@ def _sticky_tabs_css() -> None:
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
     .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
-    /* Quit sits under the version line, just as small */
-    .st-key-quit_menu button {{ min-height: 0; padding: 0; opacity: 0.55; }}
-    .st-key-quit_menu button p, .st-key-quit_menu button span {{ font-size: 0.75rem; }}
-    .st-key-quit_menu button:hover {{ opacity: 0.9; }}
-    /* Settings cog sits at the right end of the sticky tab bar and takes no space of its own */
-    [data-testid="stLayoutWrapper"]:has(> .st-key-settings_cog) {{
-        position: sticky; top: 3.75rem; z-index: 995; height: 0; overflow: visible;
-        margin-bottom: -1rem;  /* cancel the block gap so the cog lines up with the tab bar, scrolled or not */
-    }}
-    .st-key-settings_cog {{ display: flex; flex-direction: row; justify-content: flex-end; height: 0; }}
-    .st-key-settings_cog [data-testid="stElementContainer"] {{ width: auto !important; }}
-    .st-key-settings_cog button {{ font-size: 1.35rem; padding: 0.1rem 0.25rem; min-height: 2.4rem; }}
-    .st-key-settings_cog button span {{ font-size: 1.5rem; }}
+    /* Settings sits under the version line in normal text; Quit below it, small and faded */
+    .st-key-open_settings button {{ min-height: 0; padding: 0; }}
+    .st-key-quit_btn button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    .st-key-quit_btn button p, .st-key-quit_btn button span {{ font-size: 0.75rem; }}
+    .st-key-quit_btn button:hover {{ opacity: 0.9; }}
     </style>""", unsafe_allow_html=True)
 
 
@@ -1586,11 +1578,11 @@ with st.sidebar:
             st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
                       help="About this version", key="version_about",
                       on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
-        with st.popover("Quit", type="tertiary", icon=":material/power_settings_new:", key="quit_menu",
-                        help="Stop the app"):
-            st.caption("Stop the app and close its window? Your data is already saved.")
-            st.button("Quit now", key="quit_now", type="primary", width="stretch",
-                      on_click=lambda: st.session_state.update(quitting=True))
+        st.button("Settings", key="open_settings", type="tertiary", icon=":material/settings:", help="Settings",
+                  on_click=lambda: st.session_state.update(settings_open=True))
+        st.button("Quit", key="quit_btn", type="tertiary", icon=":material/power_settings_new:",
+                  help="Stop the app and close its window. Your data is already saved.",
+                  on_click=lambda: st.session_state.update(quitting=True))
 
 if st.session_state.get("settings_open"):
     settings_dialog()
@@ -1643,11 +1635,6 @@ def _getting_started() -> None:
                   on_click=lambda: db.set_setting("setup_hidden", "1"))
 
 _getting_started()
-
-# Settings cog: a zero-height sticky strip laid over the right end of the tab bar (see _sticky_tabs_css)
-with st.container(key="settings_cog"):
-    st.button(":material/settings:", key="open_settings", type="tertiary", help="Settings",
-              on_click=lambda: st.session_state.update(settings_open=True))
 
 # "Settings" links in messages: write them as markdown links to ?go=settings or ?go=settings-<section>, e.g.
 # [⚙️ Settings > Groups](?go=settings-groups). A small script catches clicks on those links and presses
