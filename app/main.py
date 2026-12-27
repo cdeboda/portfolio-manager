@@ -2220,8 +2220,10 @@ with tab_targets:
     copy_from = st.selectbox("Start from another account's targets", ["(no)"] + same_mode, key="copy_from_sel")
 
     def _check_targets(e: pd.DataFrame) -> str | None:
-        if target_by != "group" and _blank(e["Ticker"]).any():
-            return "give the new row a ticker."
+        if target_by != "group":
+            problem = summary.new_target_problem(e["Ticker"], e["Target %"], syms)
+            if problem:
+                return problem
         tot = float(e["Target %"].fillna(0).sum())
         if tot > 0 and abs(tot - 100) > 0.01:
             return f"targets add up to {tot:.1f}%. They need to total 100% (or all 0 to clear them)."

@@ -77,6 +77,20 @@ def history_changed(saved_today: pd.DataFrame, rows: list[dict]) -> bool:
 RANGES = {"1W": pd.DateOffset(weeks=1), "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
 
 
+def new_target_problem(tickers: pd.Series, targets: pd.Series, known: list[str]) -> str | None:
+    """Why the ticker targets table can't be saved yet because of a row being added, or None.
+
+    `known` are the tickers already listed. A new ticker without a target isn't kept, so saving would drop its row.
+    """
+    t = tickers.fillna("").astype(str).str.strip().str.upper()
+    if t.eq("").any():
+        return "give the new row a ticker."
+    if t.duplicated().any():
+        return f"{t[t.duplicated()].iloc[0]} is in the table twice. Remove one of the rows."
+    empty = t[~t.isin(known) & ~(targets.fillna(0) > 0)]
+    return f"give {empty.iloc[0]} a target." if len(empty) else None
+
+
 def change_text(now: float, before: float) -> str:
     """The change from `before` to `now`, e.g. "+$120.50 (+0.1%)". No percentage when `before` is 0."""
     ch = round(float(now) - float(before), 2)

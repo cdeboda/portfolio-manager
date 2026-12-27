@@ -5,6 +5,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - Rebalance: a suggested buy in a group with no preferred ticker now names the ticker you hold most of there, with its price and share count, instead of "None".
 - Targets: the Current % column is faded, as it's worked out from what you hold and can't be edited.
+- Targets: a new row no longer disappears when you enter its ticker before its target, and adding a ticker that's already in the table no longer clears its target.
 
 ## 1.10.6 (Dec 27)
 - Rebalance: the suggested trades are easier to read: clear green and red in dark mode, sells shown as −$2,334.00, shorter notes that fit, and no Account and Tax columns (they're in the heading, and still in the CSV).

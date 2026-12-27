@@ -1102,6 +1102,18 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     assert any("Not enough days saved for Roth" in c.value for c in at.caption)
 
 
+def test_new_target_row_waits_until_its_complete():
+    from core import summary
+    known = ["VOO", "BND"]
+    check = lambda t, p: summary.new_target_problem(pd.Series(t), pd.Series(p, dtype=float), known)
+    assert check(["VOO", "BND"], [60, 40]) is None
+    assert check(["VOO", "BND"], [100, None]) is None                # clearing a listed ticker is fine
+    assert check(["VOO", "BND", None], [60, 40, None]) == "give the new row a ticker."
+    assert check(["VOO", "BND", "gld"], [60, 40, None]) == "give GLD a target."
+    assert check(["VOO", "BND", "GLD"], [50, 40, 10]) is None
+    assert check(["VOO", "BND", " voo "], [60, 40, None]).startswith("VOO is in the table twice")
+
+
 def test_change_text_and_one_week_range():
     from core import summary
     assert summary.change_text(110, 100) == "+$10.00 (+10.0%)"
