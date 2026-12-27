@@ -20,7 +20,7 @@ def account_summary(accounts: pd.DataFrame, holdings: pd.DataFrame) -> dict:
     """Every account (rebalanced or not): value = holdings + uninvested cash, and its share of the total.
 
     Holdings without a price count as 0. Returns {"rows": [...], "total", "cash", "invested"}; rows are
-    rebalanced accounts first, each group largest first.
+    sorted by value, largest first (ties by name).
     """
     rows = []
     for a in accounts.itertuples():

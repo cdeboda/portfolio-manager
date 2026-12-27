@@ -777,7 +777,7 @@ def _settings_accounts() -> None:
     st.subheader("Accounts")
     st.caption(
         "Tax type labels every trade as Taxable or Roth. Tick **Excluded** to keep an account out of rebalancing "
-        "(it still shows on Overview, Holdings and Sectors). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
+        "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
         "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
     )
     if accounts.empty:
@@ -1725,7 +1725,7 @@ holdings = db.holdings_df()
 groups = db.groups_df()
 preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["preferred_symbol"].notna(), None)))
 
-# ---------------- dashboard ----------------
+# ---------------- rebalance ----------------
 with tab_dash:
     acct_choice = tab_heading("Rebalance", st.session_state.get("dash_acct", ALL), lambda: st.selectbox(
         "Account", _acct_options, key="dash_acct", label_visibility="collapsed", on_change=_sync_acct, args=("dash_acct",),
@@ -1733,6 +1733,9 @@ with tab_dash:
              "Trades are suggestions only: place any orders yourself in your brokerage app.",
     ))
     show_all = acct_choice == ALL
+    if len(accounts) and not len(active):
+        st.info("No accounts to rebalance yet: every account is marked Not rebalanced. Change that in "
+                "[⚙️ Settings > Accounts](?go=settings-accounts).")
 
     # Per account data
     _sg = db.symbol_groups_df().dropna(subset=["group"])
@@ -1918,37 +1921,40 @@ with tab_over:
                            "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
         _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values()], threshold)
         if _off:
-            st.warning(f"{len(_off)} account(s) out of balance: {', '.join(_off)}. "
-                       "See the suggested trades on the [Rebalance tab](#tab-rebalance).")
-        elif any(v["tg"] for v in per_acct.values()):
+            _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
+            _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
+            st.warning(f"{_are} out of balance: {', '.join(_off)}. "
+                       f"See the suggested trades on the [Rebalance tab](#tab-rebalance){_pick}.")
+        elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
             st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
                        "[Rebalance tab](#tab-rebalance).")
 
-    # Savings goals (any account with a goal amount) and excluded accounts without one
+    # Savings goals: any account with a goal amount. Values come from the All accounts summary so both boxes agree.
     _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
     goal_accts = accounts[_has_goal]
-
-    def _acct_value(a) -> tuple[float, pd.DataFrame]:
-        h = holdings[holdings["account_id"] == a.id]
-        return float(h["value"].sum()) + float(a.cash or 0), h
+    _sum_by_id = {r["id"]: r for r in summary.account_summary(accounts, holdings)["rows"]} if len(goal_accts) else {}
 
     if len(goal_accts):
         with st.container(border=True, key="dsec_goals"):
             st.subheader("Savings goals")
             cols = st.columns(max(len(goal_accts), 1))
             for col, a in zip(cols, goal_accts.itertuples()):
-                value, h = _acct_value(a)
+                row = _sum_by_id.get(int(a.id), {})
+                value = row.get("value", 0.0)
                 gp = goal_progress(value, a.goal_amount, a.goal_date)
                 with col:
                     label = a.goal_name if isinstance(a.goal_name, str) and a.goal_name.strip() else a.name
                     num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
-                    st.metric(f"{label}{num}", money(value), help=", ".join(h["symbol"]) or None)
+                    st.metric(f"{label}{num}", money(value), help=", ".join(row.get("symbols", [])) or None)
                     st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
                     if gp["per_month"]:
                         st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
                                    f"for {gp['months_left']} months to reach it by {a.goal_date}.")
                     elif gp["remaining"] == 0:
                         st.caption("Goal reached.")
+                    elif gp["months_left"] is not None:
+                        st.caption(f"{money(gp['remaining'])} to go. The goal date ({a.goal_date}) has passed: set a new one in "
+                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals).")
                     else:
                         st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
                                    "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
