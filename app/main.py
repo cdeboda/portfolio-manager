@@ -137,11 +137,11 @@ def _sticky_tabs_css() -> None:
     .st-key-settings_links { display: none !important; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
-    /* Value over time: increases green, decreases red (mixed with the text color so they read well in light and dark) */
+    /* Changes in value: increases green, decreases red (mixed with the text color so they read well in light and dark) */
     .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
     .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
-    /* the line under the chart: fade its text, not the whole line, so the colored change stays clear */
-    .st-key-dsec_hist [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
+    /* faded lines with a change in them: fade the text, not the whole line, so the colored change stays clear */
+    [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
@@ -417,6 +417,12 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
 
 
+def colored_change(text: str) -> str:
+    """summary.change_text as HTML: green for an increase, red for a decrease (.chg-up and .chg-down)."""
+    cls = {"+": "chg-up", "−": "chg-down"}.get(text[0], "")
+    return f"<span class='{cls}'>{text}</span>"
+
+
 def value_history_box(order: list[tuple[int, str]]) -> None:
     """Overview: total value over time, of every account or one (`order` = (id, name) as All accounts lists them)."""
     import html
@@ -464,8 +470,7 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
         st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
         ch = summary.change_text(last["total"], first["total"])
-        cls = {"+": "chg-up", "−": "chg-down"}.get(ch[0], "")
-        st.caption(("" if acct_id is None else f"{html.escape(pick)}: ") + f"<span class='{cls}'>{ch}</span> since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
+        st.caption(("" if acct_id is None else f"{html.escape(pick)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
                    "change, so this is your total value, not your investment return.", unsafe_allow_html=True)
 
 
@@ -2003,7 +2008,12 @@ with tab_over:
                 st.metric("Total value", money(_sum["total"]),
                           help="Every account, including savings goals and accounts that aren't rebalanced, "
                                "plus uninvested cash.")
-                st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
+                _line = f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}"
+                _days = summary.total_series(db.history_df())
+                if len(_days) > 1:  # the change since the last saved day, as in the Value over time hover box
+                    _last = summary.hover_lines(_days.tail(2))[0].iloc[-1]
+                    _line = f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}<br>{_line}"
+                st.caption(_line.replace("$", "\\$"), unsafe_allow_html=True)
             with right:
                 lines = []
                 for r in _sum["rows"]:
@@ -2058,8 +2068,6 @@ with tab_over:
                     else:
                         st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
                                    "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
-                    if a.excluded:
-                        st.caption("Not rebalanced.")
 
 # ---------------- sectors ----------------
 with tab_sect:
