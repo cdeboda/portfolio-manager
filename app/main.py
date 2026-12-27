@@ -1857,7 +1857,7 @@ if _snap and st.session_state.get("_snap_sig") != (_today, _snap):  # the date t
         db.save_history_day(_today, _snap)
     st.session_state["_snap_sig"] = (_today, _snap)
 groups = db.groups_df()
-preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["preferred_symbol"].notna(), None)))
+preferred = dict(zip(groups["name"], groups["preferred_symbol"]))
 
 # ---------------- rebalance ----------------
 with tab_dash:

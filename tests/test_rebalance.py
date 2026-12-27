@@ -110,6 +110,13 @@ def test_roth_label_and_preferred_buy():
     assert tr.iloc[0]["Symbol"] == "IXUS" and tr.iloc[0]["Tax"] == "Roth"
 
 
+def test_buy_without_a_preferred_ticker_uses_the_largest_holding():
+    h = holdings([("IAU", "Commodities", 1, 50, None), ("GLD", "Commodities", 5, 200, None)])
+    for unset in (None, float("nan"), ""):  # an empty preferred ticker arrives from the db as NaN
+        tr = symbol_trades({"Commodities": 400}, h, account="A", tax_type="taxable", preferred={"Commodities": unset})
+        assert tr.iloc[0]["Symbol"] == "GLD" and tr.iloc[0]["Est. shares"] == 2
+
+
 def test_min_trade_filter():
     h = holdings([("VTI", "US Stocks", 10, 100, None)])
     tr = symbol_trades({"US Stocks": 10}, h, account="x", tax_type="roth", preferred={}, min_trade=25)

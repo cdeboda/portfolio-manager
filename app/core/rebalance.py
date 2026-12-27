@@ -240,7 +240,8 @@ def symbol_trades(
             continue
         in_group = holdings[holdings["group"] == group]
         if amt > 0:
-            sym = preferred.get(group) or (
+            pick = preferred.get(group)
+            sym = pick if isinstance(pick, str) and pick else (  # none set: None, or NaN from the database
                 in_group.sort_values("value", ascending=False)["symbol"].iloc[0] if len(in_group) else None
             )
             price = prices.get(sym) if sym else None
