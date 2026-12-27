@@ -991,7 +991,7 @@ def test_overview_tab_renders(tmp_path, monkeypatch):
         at = AppTest.from_file(app, default_timeout=60)
         at.run()
         assert not at.exception
-        assert [t.label for t in at.tabs][:2] == ["Overview", "Rebalance"]
+        assert [t.label for t in at.tabs][:2] == ["Overview", "Sectors"]
         if with_accounts:
             assert any(m.label == "Total value" and m.value == "$3,000.00" for m in at.metric)
         else:

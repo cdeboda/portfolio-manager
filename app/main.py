@@ -1676,8 +1676,8 @@ if (!d.__settingsLinks) {
   }, true);
 }
 </script>""", height=1)
-tab_over, tab_dash, tab_sect, tab_hold, tab_targets = st.tabs(
-    ["Overview", "Rebalance", "Sectors", "Holdings", "Targets"], key="main_tabs")
+tab_over, tab_sect, tab_dash, tab_hold, tab_targets = st.tabs(
+    ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"], key="main_tabs")
 
 ALL = "All accounts"
 _acct_options = [ALL, *active["name"]]
