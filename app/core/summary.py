@@ -82,7 +82,10 @@ def change_text(now: float, before: float) -> str:
     ch = round(float(now) - float(before), 2)
     sign = "+" if ch > 0 else "−" if ch < 0 else ""
     p = abs(ch / before) * 100 if before else 0
-    pct = f" ({sign}{p:.{2 if 0 < p < 0.1 else 1}f}%)" if before else ""  # a small change shows as 0.02%, not 0.0%
+    if 0 < p < 0.01:
+        pct = " (<0.01%)"
+    else:
+        pct = f" ({sign}{p:.{2 if 0 < p < 0.1 else 1}f}%)" if before else ""  # a small change shows as 0.02%, not 0.0%
     return f"{sign}${abs(ch):,.2f}{pct}"
 
 

@@ -427,7 +427,7 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
 def colored_change(text: str) -> str:
     """summary.change_text as HTML: green for an increase, red for a decrease (.chg-up and .chg-down)."""
     cls = {"+": "chg-up", "−": "chg-down"}.get(text[0], "")
-    return f"<span class='{cls}'>{text}</span>"
+    return f"<span class='{cls}'>{text.replace('<', '&lt;')}</span>"
 
 
 def value_history_box(order: list[tuple[int, str]]) -> None:

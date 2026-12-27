@@ -1095,6 +1095,7 @@ def test_change_text_and_one_week_range():
     assert summary.change_text(1500, 2000) == "−$500.00 (−25.0%)"
     assert summary.change_text(100, 100) == "$0.00 (0.0%)"
     assert summary.change_text(100020, 100000) == "+$20.00 (+0.02%)"
+    assert summary.change_text(100005, 100000) == "+$5.00 (<0.01%)"
     assert summary.change_text(50, 0) == "+$50.00"  # nothing to take a percentage of
     hist = pd.DataFrame({"day": ["2026-12-19", "2026-12-20", "2026-12-27"], "account_id": 1, "name": "A",
                          "invested": [1.0, 2.0, 3.0], "cash": 0.0})
