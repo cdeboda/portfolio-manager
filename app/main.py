@@ -169,10 +169,10 @@ def _sticky_tabs_css() -> None:
     .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-sidebar_version button p { font-size: 0.75rem; }
     .st-key-sidebar_version button:hover { opacity: 0.9; text-decoration: underline; }
-    /* Settings and Quit sit under the version line, the same small size and faded look */
+    /* Settings and Quit sit under the version line, slightly bigger and with the same faded look */
     .st-key-open_settings button, .st-key-quit_btn button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-open_settings button p, .st-key-open_settings button span,
-    .st-key-quit_btn button p, .st-key-quit_btn button span { font-size: 0.75rem; }
+    .st-key-quit_btn button p, .st-key-quit_btn button span { font-size: 0.875rem; }
     .st-key-open_settings button:hover, .st-key-quit_btn button:hover { opacity: 0.9; }
     </style>""", unsafe_allow_html=True)
 
