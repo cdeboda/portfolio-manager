@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.10.6 (Dec 27)
 - Rebalance: the suggested trades are easier to read: clear green and red in dark mode, sells shown as −$2,334.00, shorter notes that fit, and no Account and Tax columns (they're in the heading, and still in the CSV).
 - Rebalance: out-of-band lines are amber, and each account's heading says how many there are or "On target".
 - Rebalance: the cash needed to rebalance without selling takes one line per option.
