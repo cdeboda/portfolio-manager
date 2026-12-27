@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- Settings at the bottom of the sidebar is faded like the version and Quit, and the three sit a little closer together.
+
 ## 1.8.5 (Dec 26)
 - Settings at the bottom of the sidebar is the same small size as the version and Quit.
 

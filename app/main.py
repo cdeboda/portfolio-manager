@@ -155,17 +155,16 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_bottom),
     [data-testid="stSidebar"] .st-key-sb_bottom {{ margin-top: auto; }}
     .st-key-sb_bottom {{ gap: .4rem; }}
-    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; gap: .2rem; }}
+    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; gap: .25rem !important; }}
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
     .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
-    /* Settings sits under the version line, the same small size; Quit below it, small and faded */
-    .st-key-open_settings button {{ min-height: 0; padding: 0; }}
-    .st-key-open_settings button p, .st-key-open_settings button span {{ font-size: 0.75rem; }}
-    .st-key-quit_btn button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    /* Settings and Quit sit under the version line, the same small size and faded look */
+    .st-key-open_settings button, .st-key-quit_btn button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    .st-key-open_settings button p, .st-key-open_settings button span,
     .st-key-quit_btn button p, .st-key-quit_btn button span {{ font-size: 0.75rem; }}
-    .st-key-quit_btn button:hover {{ opacity: 0.9; }}
+    .st-key-open_settings button:hover, .st-key-quit_btn button:hover {{ opacity: 0.9; }}
     </style>""", unsafe_allow_html=True)
 
 
