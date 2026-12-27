@@ -74,7 +74,15 @@ def history_changed(saved_today: pd.DataFrame, rows: list[dict]) -> bool:
     return have != want
 
 
-RANGES = {"1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
+RANGES = {"1W": pd.DateOffset(weeks=1), "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
+
+
+def change_text(now: float, before: float) -> str:
+    """The change from `before` to `now`, e.g. "+$120.50 (+0.1%)". No percentage when `before` is 0."""
+    ch = round(float(now) - float(before), 2)
+    sign = "+" if ch > 0 else "−" if ch < 0 else ""
+    pct = f" ({sign}{abs(ch / before) * 100:.1f}%)" if before else ""
+    return f"{sign}${abs(ch):,.2f}{pct}"
 
 
 def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,

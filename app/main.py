@@ -442,7 +442,14 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
             return
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
-        tip = [alt.Tooltip("day:T", title="Date", format="%b %-d, %Y"), alt.Tooltip("total:Q", title="Total value", format="$,.2f")]
+        # Hover box: every point but the first also shows how it changed (the first has nothing to compare with).
+        # An expression, because a plain tooltip list would show the first point's two change lines empty.
+        s["prev"] = [""] + [summary.change_text(b, a) for a, b in zip(s["total"], s["total"][1:])]
+        s["since"] = [""] + [summary.change_text(v, s["total"].iloc[0]) for v in s["total"][1:]]
+        d = "(datum.datum || datum)"  # the hover areas around the points wrap the point's own data
+        value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), 'Total value': format({d}.total, '$,.2f')"
+        start = f"Since {s['day'].iloc[0]:%b} {s['day'].iloc[0].day}"
+        tip = alt.ExprRef(f"{d}.prev ? {{{value}, 'From previous day': {d}.prev, '{start}': {d}.since}} : {{{value}}}")
         # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
         short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
         ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
@@ -451,15 +458,12 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True),
                     axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
         line = base.mark_line(color="#2f86e8", strokeWidth=2, interpolate="monotone")
-        dots = base.mark_point(color="#2f86e8", filled=True, size=70, opacity=0).encode(
-            opacity=alt.condition(hover, alt.value(1), alt.value(0)), tooltip=tip).add_params(hover)
-        rule = base.mark_rule(color="gray", opacity=0.35).encode(tooltip=tip).transform_filter(hover)
+        dots = base.mark_point(color="#2f86e8", filled=True, size=70, opacity=0, tooltip=tip).encode(
+            opacity=alt.condition(hover, alt.value(1), alt.value(0))).add_params(hover)
+        rule = base.mark_rule(color="gray", opacity=0.35, tooltip=tip).transform_filter(hover)
         st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
-        ch = float(last["total"] - first["total"])
-        pct = f" ({ch / first['total'] * 100:+.1f}%)" if first["total"] else ""
-        sign = "+" if ch >= 0 else "−"
-        st.caption(("" if acct_id is None else f"{pick}: ") + f"{sign}{money(abs(ch))}{pct} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
+        st.caption(("" if acct_id is None else f"{pick}: ") + f"{summary.change_text(last['total'], first['total'])} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
                    "change, so this is your total value, not your investment return.")
 
 

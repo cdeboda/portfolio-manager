@@ -1087,3 +1087,14 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     assert any(c.value.startswith("Individual: +$1,100.00") for c in at.caption)   # 2000 -> 3100, Roth left out
     at.selectbox(key="hist_acct").select("Roth").run()
     assert any("Not enough days saved for Roth" in c.value for c in at.caption)
+
+
+def test_change_text_and_one_week_range():
+    from core import summary
+    assert summary.change_text(110, 100) == "+$10.00 (+10.0%)"
+    assert summary.change_text(1500, 2000) == "−$500.00 (−25.0%)"
+    assert summary.change_text(100, 100) == "$0.00 (0.0%)"
+    assert summary.change_text(50, 0) == "+$50.00"  # nothing to take a percentage of
+    hist = pd.DataFrame({"day": ["2026-12-19", "2026-12-20", "2026-12-27"], "account_id": 1, "name": "A",
+                         "invested": [1.0, 2.0, 3.0], "cash": 0.0})
+    assert list(summary.total_series(hist, "1W", today=pd.Timestamp("2026-12-27"))["total"]) == [2.0, 3.0]
