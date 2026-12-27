@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.10.3 (Dec 27)
 - Links to a tab or a Settings section, like the Rebalance tab link on Overview, no longer stop working until the page is refreshed.
 - Settings: Rebalancing now comes before Market data, with a divider above them to separate them from Accounts, Import and Groups.
 - Sidebar: Settings and Quit are slightly bigger.
