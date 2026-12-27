@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Overview tab, which the app opens on: the total value of every account (invested and cash), one line per account with its share, which accounts are out of balance, and your savings goals.
+- The Dashboard tab is now called Rebalance and shows just the overall view and each account's trades. The Not rebalanced box is gone; those accounts are marked in the Overview list.
+
 ## 1.8.6 (Dec 26)
 - Settings at the bottom of the sidebar is faded like the version and Quit, and the three sit a little closer together.
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import autoimport, db, sectors
+from core import autoimport, db, sectors, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
 from core.classify import is_coin, suggest_groups
@@ -54,7 +54,7 @@ def _sticky_tabs_css() -> None:
     /* The sticky bars take the page background from the app itself (every element between them and .stApp
        inherits it), so switching between light and dark mode updates them instantly with no hard-coded color. */
     .stApp *:has([role="tablist"]), .stApp *:has(h2.sticky-tab-heading) {{ background-color: inherit; }}
-    /* tab bar (Dashboard, Holdings, ...) sticks just under Streamlit's top bar */
+    /* tab bar (Overview, Rebalance, ...) sticks just under Streamlit's top bar */
     [data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"] {{
         position: sticky; top: 3.75rem; z-index: 990; background-color: inherit;
     }}
@@ -121,7 +121,7 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] {{ min-height: 0; padding: 0; }}
     [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] p {{ font-size: 0.8rem; line-height: 1.5rem; margin: 0; }}
     [data-testid="stSidebar"] .st-key-refresh_box {{ gap: 0.2rem; }}
-    /* Dashboard sections: bordered cards with a shaded header band, kept compact */
+    /* Overview and Rebalance sections: bordered cards with a shaded header band, kept compact */
     [class*="st-key-dsec_"] {{ padding: .75rem .9rem .5rem !important; gap: .6rem; }}
     [class*="st-key-dsec_"] [data-testid="stHeading"] h3 {{
         background: rgba(128, 128, 128, .12); border-radius: .5rem;
@@ -336,7 +336,7 @@ TB_LABELS = ["Groups", "Individual tickers"]
 
 def target_by_radio(account_id: int, current: str, where: str) -> str:
     """Groups / Individual tickers switch for one account. The database is the source of truth,
-    so the Dashboard and Targets tab switches always agree."""
+    so the Rebalance and Targets tab switches always agree."""
     key = f"tb_{where}_{account_id}"
     st.session_state[key] = TB_LABELS[1] if current == "ticker" else TB_LABELS[0]
     st.radio(
@@ -777,7 +777,7 @@ def _settings_accounts() -> None:
     st.subheader("Accounts")
     st.caption(
         "Tax type labels every trade as Taxable or Roth. Tick **Excluded** to keep an account out of rebalancing "
-        "(it still shows on the Dashboard, Holdings and Sectors). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
+        "(it still shows on Overview, Holdings and Sectors). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
         "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
     )
     if accounts.empty:
@@ -828,7 +828,7 @@ def _goals_table() -> None:
     if accounts.empty:
         return
     st.markdown("**Savings goals**")
-    st.caption("Enter a goal amount to track an account as a savings goal on the Dashboard. "
+    st.caption("Enter a goal amount to track an account as a savings goal on the Overview tab. "
                "The name and date are optional; with a date it shows how much to save each month.")
     g = accounts[["id", "name", "goal_name", "goal_amount", "goal_date"]].copy()
     g["goal_date"] = pd.to_datetime(g["goal_date"], errors="coerce")
@@ -1540,7 +1540,7 @@ with st.sidebar:
     deposits = {}
     if active.empty:
         st.caption("Your accounts show up here once you add them.")
-    _picked = st.session_state.get("dash_acct", "All accounts")  # the Dashboard's Account picker
+    _picked = st.session_state.get("dash_acct", "All accounts")  # the Rebalance tab's Account picker
     for a in active.itertuples():
         if _picked != "All accounts" and a.name != _picked:
             continue
@@ -1676,8 +1676,8 @@ if (!d.__settingsLinks) {
   }, true);
 }
 </script>""", height=1)
-tab_dash, tab_sect, tab_hold, tab_targets = st.tabs(
-    ["Dashboard", "Sectors", "Holdings", "Targets"], key="main_tabs")
+tab_over, tab_dash, tab_sect, tab_hold, tab_targets = st.tabs(
+    ["Overview", "Rebalance", "Sectors", "Holdings", "Targets"], key="main_tabs")
 
 ALL = "All accounts"
 _acct_options = [ALL, *active["name"]]
@@ -1693,7 +1693,7 @@ _target_labels = {a.name: f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxa
 
 
 def _sync_acct(src: str, dst: str | None = None) -> None:
-    """Dashboard, Sectors, Holdings and Targets share one account choice. Called when any of them changes.
+    """Rebalance, Sectors, Holdings and Targets share one account choice. Called when any of them changes.
 
     "All accounts" goes with the Combined targets; an excluded account only exists on Holdings,
     so the other tabs show All accounts for it. Tabs that can't show the choice keep what they had.
@@ -1717,7 +1717,7 @@ def _sync_acct(src: str, dst: str | None = None) -> None:
             st.session_state["targets_for"] = _target_labels[name]
 
 
-if not st.session_state.get("_acct_linked"):  # first run: line every tab up with the Dashboard's choice
+if not st.session_state.get("_acct_linked"):  # first run: line every tab up with the Rebalance tab's choice
     st.session_state["_acct_linked"] = True
     _sync_acct("dash_acct")
 
@@ -1727,52 +1727,12 @@ preferred = dict(zip(groups["name"], groups["preferred_symbol"].where(groups["pr
 
 # ---------------- dashboard ----------------
 with tab_dash:
-    acct_choice = tab_heading("Dashboard", st.session_state.get("dash_acct", ALL), lambda: st.selectbox(
+    acct_choice = tab_heading("Rebalance", st.session_state.get("dash_acct", ALL), lambda: st.selectbox(
         "Account", _acct_options, key="dash_acct", label_visibility="collapsed", on_change=_sync_acct, args=("dash_acct",),
-        help="Show one account, or everything (savings goals, not-rebalanced accounts, overall view and every account). "
+        help="Show one account, or everything (the overall view and every account). "
              "Trades are suggestions only: place any orders yourself in your brokerage app.",
     ))
     show_all = acct_choice == ALL
-
-    # Savings goals (any account with a goal amount) and excluded accounts without one
-    _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
-    goal_accts = accounts[_has_goal]
-    not_reb = excluded[~_has_goal.loc[excluded.index]] if len(excluded) else excluded
-
-    def _acct_value(a) -> tuple[float, pd.DataFrame]:
-        h = holdings[holdings["account_id"] == a.id]
-        return float(h["value"].sum()) + float(a.cash or 0), h
-
-    if show_all and len(goal_accts):
-        with st.container(border=True, key="dsec_goals"):
-            st.subheader("Savings goals")
-            cols = st.columns(max(len(goal_accts), 1))
-            for col, a in zip(cols, goal_accts.itertuples()):
-                value, h = _acct_value(a)
-                gp = goal_progress(value, a.goal_amount, a.goal_date)
-                with col:
-                    label = a.goal_name if isinstance(a.goal_name, str) and a.goal_name.strip() else a.name
-                    num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
-                    st.metric(f"{label}{num}", money(value), help=", ".join(h["symbol"]) or None)
-                    st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
-                    if gp["per_month"]:
-                        st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
-                                   f"for {gp['months_left']} months to reach it by {a.goal_date}.")
-                    elif gp["remaining"] == 0:
-                        st.caption("Goal reached.")
-                    else:
-                        st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
-                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
-                    if a.excluded:
-                        st.caption("Not rebalanced.")
-    if show_all and len(not_reb):
-        with st.container(border=True, key="dsec_notreb"):
-            st.subheader("Not rebalanced")
-            cols = st.columns(max(len(not_reb), 1))
-            for col, a in zip(cols, not_reb.itertuples()):
-                value, h = _acct_value(a)
-                num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
-                col.metric(f"{a.name}{num}", money(value), help=", ".join(h["symbol"]) or None)
 
     # Per account data
     _sg = db.symbol_groups_df().dropna(subset=["group"])
@@ -1916,11 +1876,90 @@ with tab_dash:
             mime="text/csv",
         )
 
+
+# ---------------- overview ----------------
+# Drawn after the Rebalance tab so it can use the same drift results (per_acct); it still shows first.
+with tab_over:
+    import html as _html
+    tab_heading("Overview")
+    if not len(accounts):
+        st.info("No accounts yet. Import a holdings file in [⚙️ Settings > Import](?go=settings-import), "
+                "or add accounts in [⚙️ Settings > Accounts](?go=settings-accounts).")
+    else:
+        _sum = summary.account_summary(accounts, holdings)
+        with st.container(border=True, key="dsec_all"):
+            st.subheader("All accounts")
+            left, right = st.columns([2, 3], vertical_alignment="top")
+            with left:
+                st.metric("Total value", money(_sum["total"]),
+                          help="Every account, including savings goals and accounts that aren't rebalanced, "
+                               "plus uninvested cash.")
+                st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
+            with right:
+                lines = []
+                for r in _sum["rows"]:
+                    tag = " <span class='acct-tag'>Not rebalanced</span>" if r["excluded"] else ""
+                    tip = _html.escape(", ".join(r["symbols"]), quote=True)
+                    lines.append(f"<div class='acct-line' title='{tip}'><span>{_html.escape(r['name'])}{tag}</span>"
+                                 f"<span class='acct-val'><span>{money(r['value'])}</span>"
+                                 f"<span class='acct-pct'>{r['pct']:.0f}%</span></span></div>")
+                st.html("<style>"
+                        ".acct-lines{font-size:.9rem}"
+                        ".acct-line{display:flex;justify-content:space-between;gap:1rem;padding:.25rem 0;"
+                        "border-bottom:1px solid rgba(128,128,128,.15)}"
+                        ".acct-line:last-child{border-bottom:none}"
+                        ".acct-val{display:flex;gap:.75rem;font-variant-numeric:tabular-nums;white-space:nowrap}"
+                        ".acct-pct{width:2.5rem;text-align:right;opacity:.75}"
+                        ".acct-tag{opacity:.55;font-size:.75rem;margin-left:.4rem}"
+                        "</style><div class='acct-lines'>" + "".join(lines) + "</div>")
+            _pend_o = db.pending_df()
+            if len(_pend_o):
+                st.caption(f"{len(_pend_o)} imported holding(s) waiting for an account aren't counted. Sort them in "
+                           "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
+        _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values()], threshold)
+        if _off:
+            st.warning(f"{len(_off)} account(s) out of balance: {', '.join(_off)}. "
+                       "See the suggested trades on the [Rebalance tab](#tab-rebalance).")
+        elif any(v["tg"] for v in per_acct.values()):
+            st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
+                       "[Rebalance tab](#tab-rebalance).")
+
+    # Savings goals (any account with a goal amount) and excluded accounts without one
+    _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
+    goal_accts = accounts[_has_goal]
+
+    def _acct_value(a) -> tuple[float, pd.DataFrame]:
+        h = holdings[holdings["account_id"] == a.id]
+        return float(h["value"].sum()) + float(a.cash or 0), h
+
+    if len(goal_accts):
+        with st.container(border=True, key="dsec_goals"):
+            st.subheader("Savings goals")
+            cols = st.columns(max(len(goal_accts), 1))
+            for col, a in zip(cols, goal_accts.itertuples()):
+                value, h = _acct_value(a)
+                gp = goal_progress(value, a.goal_amount, a.goal_date)
+                with col:
+                    label = a.goal_name if isinstance(a.goal_name, str) and a.goal_name.strip() else a.name
+                    num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
+                    st.metric(f"{label}{num}", money(value), help=", ".join(h["symbol"]) or None)
+                    st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
+                    if gp["per_month"]:
+                        st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
+                                   f"for {gp['months_left']} months to reach it by {a.goal_date}.")
+                    elif gp["remaining"] == 0:
+                        st.caption("Goal reached.")
+                    else:
+                        st.caption(f"{money(gp['remaining'])} to go. Add a goal date in "
+                                   "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.")
+                    if a.excluded:
+                        st.caption("Not rebalanced.")
+
 # ---------------- sectors ----------------
 with tab_sect:
     sect_choice = tab_heading("Sectors", st.session_state.get("sect_acct", ALL), lambda: st.selectbox(
         "Account", _acct_options, key="sect_acct", label_visibility="collapsed", on_change=_sync_acct, args=("sect_acct",),
-        help="The same account choice as the Dashboard, Holdings and Targets tabs.",
+        help="The same account choice as the Rebalance, Holdings and Targets tabs.",
     ))
     show_sectors(holdings, active if sect_choice == ALL else active[active["name"] == sect_choice],
                  "all accounts" if sect_choice == ALL else sect_choice)
@@ -1937,7 +1976,7 @@ with tab_hold:
         acct_name = tab_heading(
             "Holdings", st.session_state.get("hold_acct", next(iter(names))),
             lambda: st.selectbox("Account", list(names), key="hold_acct", label_visibility="collapsed", on_change=_sync_acct, args=("hold_acct",),
-                                 help="The same account choice as the Dashboard, Sectors and Targets tabs."))
+                                 help="The same account choice as the Rebalance, Sectors and Targets tabs."))
         acct_id = int(names[acct_name])
 
         st.caption("To import a CSV, use [⚙️ Settings > Import](?go=settings-import). A row with symbol CASH sets the account's uninvested cash (shown in [⚙️ Settings > Accounts](?go=settings-accounts)) "
@@ -1985,7 +2024,7 @@ with tab_targets:
         "Targets", st.session_state.get("targets_for", next(iter(scopes))),
         lambda: st.selectbox("Targets for", list(scopes), key="targets_for", label_visibility="collapsed", on_change=_sync_acct,
                              args=("targets_for",), help="The same account choice as the other tabs. "
-                             "All accounts on the Dashboard goes with Combined targets. "
+                             "All accounts on the Rebalance tab goes with Combined targets. "
                              "Groups (in [⚙️ Settings > Groups](?go=settings-groups)) apply to every account."))
 
     scope = scopes[scope_label]
@@ -1994,7 +2033,7 @@ with tab_targets:
 
     if scope == COMBINED_SCOPE:
         target_by = "ticker" if all_ticker_accts else "group"
-        st.caption("Used by the Overall table on the Dashboard. Leave empty to use the mix of each account's targets. "
+        st.caption("Used by the Overall table on the Rebalance tab. Leave empty to use the mix of each account's targets. "
                    + ("Every account targets tickers, so these are by ticker." if target_by == "ticker"
                       else "These are by group (accounts that target tickers are rolled up by group there)."))
     else:
@@ -2028,7 +2067,7 @@ with tab_targets:
         _scope_h = holdings[holdings["account_id"].map(db.account_scope) == scope]
     _key = "group" if target_by == "group" else "symbol"
     if target_by == "group":
-        _scope_h = _scope_h[_scope_h["group"] != UNASSIGNED]  # same as the Dashboard: no group, no share
+        _scope_h = _scope_h[_scope_h["group"] != UNASSIGNED]  # same as the Rebalance tab: no group, no share
     _cur_val = _scope_h.groupby(_key)["value"].sum() if len(_scope_h) else pd.Series(dtype=float)
     _cur_pct = (_cur_val / _cur_val.sum() * 100) if _cur_val.sum() > 0 else _cur_val * 0
     cur_col = st.column_config.NumberColumn("Current %", format="%.1f", help="Today's share of this account's "

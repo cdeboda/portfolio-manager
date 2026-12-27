@@ -946,3 +946,53 @@ def test_getting_started_steps_clickable(tmp_path, monkeypatch):
         assert any(b.label == "Accounts look right" for b in at.button) is False  # viewing Set targets
         at.button(key="gs_step_check").click().run()
         assert any(b.label == "Accounts look right" for b in at.button) == imported
+
+
+def test_account_summary_totals_every_account():
+    from core import summary
+    accts = pd.DataFrame([dict(id=1, name="A", excluded=0, cash=100.0), dict(id=2, name="B", excluded=1, cash=0.0),
+                          dict(id=3, name="C", excluded=0, cash=float("nan"))])
+    hold = pd.DataFrame([dict(account_id=1, symbol="VTI", value=900.0), dict(account_id=2, symbol="BTC", value=1000.0),
+                         dict(account_id=3, symbol="X", value=float("nan"))])
+    s = summary.account_summary(accts, hold)
+    assert s["total"] == 2000 and s["cash"] == 100 and s["invested"] == 1900
+    assert [r["name"] for r in s["rows"]] == ["A", "C", "B"]          # rebalanced first, excluded last
+    assert [round(r["pct"]) for r in s["rows"]] == [50, 0, 50]
+    assert s["rows"][0]["symbols"] == ["VTI"]
+    empty = summary.account_summary(accts.iloc[0:0], hold.iloc[0:0])
+    assert empty["total"] == 0 and empty["rows"] == []
+    zero = summary.account_summary(accts.assign(cash=0.0), hold.iloc[0:0])
+    assert all(r["pct"] == 0 for r in zero["rows"])
+
+
+def test_out_of_band_accounts():
+    from core import summary
+    cur = pd.Series({"Stocks": 80.0, "Bonds": 20.0})
+    items = [("Drifted", cur, {"Stocks": 60, "Bonds": 40}), ("OK", cur, {"Stocks": 79, "Bonds": 21}),
+             ("No targets", cur, {}), ("Empty", pd.Series(dtype=float), {"Stocks": 100})]
+    assert summary.out_of_band_accounts(items, 5) == ["Drifted"]
+
+
+def test_overview_tab_renders(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    from conftest import _real_init_db
+    monkeypatch.setattr(_db, "init_db", _real_init_db)
+    app = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+    for with_accounts in (False, True):
+        d = tmp_path / str(with_accounts)
+        d.mkdir()
+        _empty_install(d, monkeypatch)
+        _db.set_setting("use_internet", "0")
+        if with_accounts:
+            a = _db.add_account("Individual", "1111", "taxable")
+            _db.replace_holdings(a, pd.DataFrame([dict(symbol="VTI", shares=10, price=300.0, avg_cost=None)]))
+        at = AppTest.from_file(app, default_timeout=60)
+        at.run()
+        assert not at.exception
+        assert [t.label for t in at.tabs][:2] == ["Overview", "Rebalance"]
+        if with_accounts:
+            assert any(m.label == "Total value" and m.value == "$3,000.00" for m in at.metric)
+        else:
+            assert any("No accounts yet" in i.value for i in at.info)
