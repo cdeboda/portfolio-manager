@@ -139,7 +139,7 @@ def _sticky_tabs_css() -> None:
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }}  /* account shown, faded like the tab headings */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
-    [data-testid="stMainBlockContainer"] {{ padding-top: 3.75rem; }}
+    [data-testid="stMainBlockContainer"] {{ padding-top: 3.75rem; padding-bottom: 1rem; }}  /* and no empty scroll past the last section */
     [data-testid="stLayoutWrapper"]:has(> .st-key-settings_links),
     [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) {{ display: none; }}
     /* Getting started steps above the tabs */
