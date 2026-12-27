@@ -1084,7 +1084,7 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     at.run()
     at.selectbox(key="hist_acct").select("Individual").run()
     assert not at.exception
-    assert any(c.value.startswith("Individual: +$1,100.00") for c in at.caption)   # 2000 -> 3100, Roth left out
+    assert any(c.value.startswith("Individual: <span class='chg-up'>+$1,100.00 (+55.0%)</span>") for c in at.caption)   # 2000 -> 3100, Roth left out
     at.selectbox(key="hist_acct").select("Roth").run()
     assert any("Not enough days saved for Roth" in c.value for c in at.caption)
 
