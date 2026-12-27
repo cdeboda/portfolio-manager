@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- Rebalance: each account's status is at the right end of its heading, and "On target" is green.
+
 ## 1.10.7 (Dec 27)
 - Rebalance: a suggested buy in a group with no preferred ticker now names the ticker you hold most of there, with its price and share count, instead of "None".
 - Targets: the Current % column is faded, as it's worked out from what you hold and can't be edited.

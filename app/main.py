@@ -136,6 +136,9 @@ def _sticky_tabs_css() -> None:
     }
     .st-key-settings_links { display: none !important; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
+    /* Rebalance: each account's status sits at the right end of its heading bar */
+    [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
+    [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > span { white-space: nowrap; }
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
     /* Changes in value: increases green, decreases red (mixed with the text color so they read well in light and dark) */
     .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
@@ -1967,7 +1970,7 @@ with tab_dash:
             state = ""  # where the account is now, before any trades
             if tg and value > 0:
                 n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
-                state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:gray[On target]]"
+                state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:green[On target]]"
             st.subheader(f"{a.name} · {tax}{state}", anchor=False)
             add = float(deposits.get(a.id, 0.0))
             cash_note = f"Invested {{{{{money(value)}}}}} · Uninvested cash {{{{{money(float(a.cash or 0))}}}}} (not counted)"
