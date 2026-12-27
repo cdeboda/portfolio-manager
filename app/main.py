@@ -720,8 +720,8 @@ def _hl_css() -> None:
                     unsafe_allow_html=True)
 
 
-SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Market data", "Rebalancing", "Appearance", "Backup", "About"]
-SETTINGS_DIVIDERS = ("Appearance", "About")  # a faint line above these: setup | app-wide | about
+SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Appearance", "Backup", "About"]
+SETTINGS_DIVIDERS = ("Rebalancing", "Appearance", "About")  # a faint line above these: your portfolio | trades and prices | app-wide | about
 
 
 def _doc_path(name: str) -> Path | None:
