@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- The empty space above the tabs is gone: they sit just under the top of the window, or right below the Getting started steps or a message when one is showing.
+
 ## 1.9.0 (Dec 26)
 - **New:** Overview tab, which the app opens on: the total value of every account (invested and cash), one line per account with its share, which accounts are out of balance, and your savings goals.
 - The app is now called Portfolio Manager, and the launcher is Portfolio Manager.bat. Your data stays as it is, and you can delete the old Portfolio Rebalancer.bat after updating.

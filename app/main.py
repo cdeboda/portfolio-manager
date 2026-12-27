@@ -54,6 +54,13 @@ def _sticky_tabs_css() -> None:
     /* The sticky bars take the page background from the app itself (every element between them and .stApp
        inherits it), so switching between light and dark mode updates them instantly with no hard-coded color. */
     .stApp *:has([role="tablist"]), .stApp *:has(h2.sticky-tab-heading) {{ background-color: inherit; }}
+    /* No empty space above the tabs: the page starts just under Streamlit's top bar (3.75rem), and the invisible
+       items before the tabs (styles, the Settings-link buttons) take no room in the layout */
+    @media screen {{ .stApp [data-testid="stMainBlockContainer"] {{ padding-top: 4.25rem; }} }}
+    [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has(style):has(~ .st-key-main_tabs, ~ * .st-key-main_tabs) {{
+        position: absolute;
+    }}
+    [data-testid="stLayoutWrapper"]:has(> .st-key-settings_links) {{ display: none; }}
     /* tab bar (Overview, Rebalance, ...) sticks just under Streamlit's top bar */
     [data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"] {{
         position: sticky; top: 3.75rem; z-index: 990; background-color: inherit;
