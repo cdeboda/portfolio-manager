@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.10.4 (Dec 27)
 - Overview: All accounts shows how the total changed from the last saved day, in green or red.
 - Value over time: hovering over a day also shows the change, in dollars and percent, from the previous saved day (named if it isn't the day before) and since the start of the range. Increases are green and decreases red, also in the line under the chart.
 - Value over time: a 1W range. Clicking the selected range again no longer clears it.
