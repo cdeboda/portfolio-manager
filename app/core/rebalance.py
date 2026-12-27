@@ -157,6 +157,71 @@ def plan_group_trades(
     return changes, why
 
 
+def fit_min_trade(changes: dict[str, float], current: pd.Series, min_trade: float) -> dict[str, float]:
+    """Adjust planned changes so none is under `min_trade` and the buys are still paid for.
+
+    Dropping small trades one by one can leave buys with no sells to fund them, or drop every buy when a little
+    cash is split many ways. Instead the money goes to the lines that need it most: the smallest trades are
+    folded into the bigger ones on the same side, and buys always equal the sells plus the cash added.
+    """
+    changes = {g: float(v) for g, v in changes.items() if abs(v) >= 0.005}
+    if min_trade <= 0 or all(abs(v) >= min_trade - 0.005 for v in changes.values()):
+        return changes
+    cash_in = max(sum(changes.values()), 0.0)
+    # A holding worth less than the minimum can't be sold in a big enough trade, so it stays.
+    sells = {g: -v for g, v in changes.items() if v < 0 and float(current.get(g, 0.0)) >= min_trade - 0.005}
+    sells = _fold_small(sells, sum(sells.values()), min_trade, {g: float(current.get(g, 0.0)) for g in sells})
+    buys = _fold_small({g: v for g, v in changes.items() if v > 0}, sum(sells.values()) + cash_in, min_trade)
+    return {**{g: -v for g, v in sells.items()}, **buys}
+
+
+def _fold_small(amounts: dict[str, float], total: float, smallest: float, most: dict[str, float] | None = None) -> dict[str, float]:
+    """Split `total` over the biggest of `amounts` so each gets at least `smallest`, and no more than `most` allows."""
+    planned = sum(amounts.values())
+    if planned <= 0 or total < smallest - 0.005:
+        return {}
+    ranked = sorted(((g, v * total / planned) for g, v in amounts.items()), key=lambda x: (-x[1], str(x[0])))
+    out: dict[str, float] = {}
+    for g, v in ranked:
+        v = max(v, smallest)
+        if out and sum(out.values()) + v > total + 0.005:
+            break
+        out[g] = min(v, total)
+    left = total - sum(out.values())
+    while left > 0.005:
+        room = {g: v for g, v in out.items() if most is None or v < most[g] - 0.005}
+        if not room:
+            break
+        base = sum(room.values())
+        for g, v in room.items():
+            add = left * v / base
+            out[g] = v + (add if most is None else min(add, most[g] - v))
+        left = total - sum(out.values())
+    return out
+
+
+def wash_sales(plans: list[tuple[str, str, pd.DataFrame]], exempt=lambda symbol: False) -> list[dict]:
+    """Suggested sales at a loss in a taxable account whose ticker another account is told to buy.
+
+    `plans` is (account, tax type, its symbol_trades). `exempt` says which tickers the rule doesn't cover (coins).
+    Returns symbol, loss (positive dollars), seller, buyer and roth (the buyer is a Roth) for each pair.
+    """
+    out = []
+    for seller, tax, sold in plans:
+        if tax != "taxable" or sold is None or sold.empty:
+            continue
+        for s in sold[sold["Action"] == "SELL"].to_dict("records"):
+            sym, gain = s["Symbol"], s["Est. gain ($)"]
+            if gain is None or pd.isna(gain) or gain >= 0 or exempt(sym):
+                continue
+            for buyer, buyer_tax, bought in plans:
+                if buyer == seller or bought is None or bought.empty:
+                    continue
+                if ((bought["Action"] == "BUY") & (bought["Symbol"] == sym)).any():
+                    out.append(dict(symbol=sym, loss=-float(gain), seller=seller, buyer=buyer, roth=buyer_tax == "roth"))
+    return out
+
+
 def cash_needed(current: pd.Series, targets: dict[str, float], threshold: float = 0.0) -> dict:
     """Cash to add so a buy-only rebalance reaches the targets without selling anything.
 
@@ -236,7 +301,7 @@ def symbol_trades(
     label = TAX_LABEL.get(tax_type, tax_type)
     rows = []
     for group, amt in sorted(group_changes.items(), key=lambda kv: kv[1]):  # sells first
-        if abs(amt) < max(min_trade, 0.01):
+        if abs(amt) < max(min_trade - 0.005, 0.01):
             continue
         in_group = holdings[holdings["group"] == group]
         if amt > 0:

@@ -481,7 +481,7 @@ def test_backup_and_restore(tmp_path, monkeypatch):
     _db.set_setting("drift_threshold", "9")
     kept = _db.restore_from_bytes(snap)
     assert _db.get_setting("drift_threshold") == "7"
-    assert (tmp_path / "portfolio-before-restore.db").exists() and kept.endswith("portfolio-before-restore.db")
+    assert (tmp_path / "portfolio-before-restore.db").exists() is False and (tmp_path / kept).exists()
     import pytest
     with pytest.raises(ValueError):
         _db.restore_from_bytes(b"not a database")
@@ -1136,3 +1136,201 @@ def test_hover_lines_name_the_last_saved_day_after_a_gap():
     assert list(out["prev"]) == ["", "+$10.00 (+10.0%)", "−$11.00 (−10.0%)", "$0.00 (0.0%)"]
     assert list(out["since"])[2] == "−$1.00 (−1.0%)"
     assert "'Since Dec 20, 2026'" in expr and all(f"'{x}':" in expr for x in out["label"][1:])
+
+
+def test_renaming_a_group_keeps_its_tickers_and_targets(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.save_symbol_groups(pd.DataFrame([dict(symbol="BND", group="Bonds"), dict(symbol="VTI", group="US Stocks")]))
+    db.save_targets("acct:1", {"US Stocks": 60, "Bonds": 40})
+    g = db.groups_df()
+    g = g.assign(old_name=g["name"])
+    swap = {"Bonds": "US Stocks", "US Stocks": "Bonds", "Cash Equivalents": "Cash Funds"}  # two names swapped, one new
+    db.save_groups(g.assign(name=g["name"].replace(swap)))
+    assert db.get_targets("acct:1") == {"Bonds": 60, "US Stocks": 40}
+    sg = db.symbol_groups_df().set_index("symbol")["group"]
+    assert sg["BND"] == "US Stocks" and sg["VTI"] == "Bonds" and sg["SGOV"] == "Cash Funds"
+    # a deleted row deletes the group, a new row (no old name) adds one, even with the deleted one's name
+    g = db.groups_df()
+    g = g.assign(old_name=g["name"])
+    g = pd.concat([g[g["name"] != "Bonds"], pd.DataFrame([dict(name="Bonds", old_name=None)])], ignore_index=True)
+    db.save_groups(g)
+    assert "Bonds" in set(db.groups_df()["name"]) and db.get_targets("acct:1") == {"US Stocks": 40}
+
+
+def test_ticker_groups_can_be_removed(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    sg = db.symbol_groups_df()
+    db.save_symbol_groups(sg[sg["symbol"] != "SGOV"], removed={"SGOV"})
+    assert "SGOV" not in set(db.symbol_groups_df()["symbol"])
+
+
+def test_new_account_never_inherits_a_deleted_ones_targets(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    b = db.add_account("B")
+    db.save_targets(db.account_scope(b), {"Bonds": 100})
+    db.save_ticker_targets(db.account_scope(b), {"BND": 100})
+    db.save_targets(db.COMBINED_SCOPE, {"Bonds": 100})
+    acc = db.accounts_df()
+    db.save_accounts(acc[acc["name"] != "B"])
+    c = db.add_account("C")
+    assert c > b and db.get_targets(db.account_scope(b)) == {} and db.get_ticker_targets(db.account_scope(b)) == {}
+    assert db.get_targets(db.COMBINED_SCOPE) == {"Bonds": 100}
+    db.save_accounts(db.accounts_df().iloc[0:0])  # deleting every account works too
+    assert db.accounts_df().empty
+    assert db.add_account("D") > c
+
+
+def test_older_database_keeps_everything_and_skips_used_ids(tmp_path, monkeypatch):
+    """A database from before 1.11.0: no id record, targets left over from a deleted account, and its history."""
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.save_targets("acct:1", {"Bonds": 100})
+    with db.connect() as c:
+        c.execute("INSERT INTO ticker_targets VALUES ('acct:8', 'BND', 100)")
+        c.execute("INSERT INTO value_history VALUES ('2026-01-02', 9, 'Gone', 5, 5)")
+        c.execute("DELETE FROM settings WHERE key = 'last_account_id'")
+    before = db.accounts_df()
+    db.init_db()
+    pd.testing.assert_frame_equal(db.accounts_df(), before)
+    assert db.get_targets("acct:1") == {"Bonds": 100} and db.get_ticker_targets("acct:8") == {}
+    assert len(db.history_df()) == 1
+    assert db.add_account("New") == 10
+
+
+def test_import_without_prices_or_costs_keeps_the_saved_ones(tmp_path, monkeypatch):
+    from core import autoimport
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=10, price=100, avg_cost=50),
+                                         dict(symbol="BND", shares=5, price=70, avg_cost=None)]))
+    db.replace_holdings(2, pd.DataFrame([dict(symbol="GLD", shares=1, price=200, avg_cost=150)]))
+    for replace in (True, False):
+        rows, _ = parse_holdings_csv("account,symbol,shares\nBrokerage,VTI,12\nBrokerage,GLD,1\nBrokerage,NEW,3\n")
+        rows["account_id"] = 1
+        autoimport.apply_import(rows, replace=replace)
+        h = db.holdings_df(1).set_index("symbol")
+        assert h.loc["VTI", ["shares", "price", "avg_cost"]].tolist() == [12, 100, 50]
+        assert h.loc["GLD", "price"] == 200 and pd.isna(h.loc["GLD", "avg_cost"])  # a price is the same everywhere, a cost isn't
+        assert h.loc["NEW", "price"] == 0
+    assert "BND" not in h.index
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=12, price=100, avg_cost=None)]))  # Holdings tab: cleared stays cleared
+    assert pd.isna(db.holdings_df(1).iloc[0]["avg_cost"])
+
+
+def test_small_trades_are_folded_so_buys_are_paid_for():
+    from core.rebalance import fit_min_trade
+    cur = pd.Series(dict(a=220.0, b=220.0, c=220.0, d=220.0, e=120.0))
+    ch, _ = plan_group_trades(cur, {k: 20 for k in cur.index})
+    fit = fit_min_trade(ch, cur, 25)
+    assert sum(fit.values()) == pytest.approx(0) and fit["e"] == pytest.approx(80)
+    assert all(abs(v) >= 24.99 for v in fit.values())
+    # $100 over five equal lines: four buys of $25 instead of none
+    even = pd.Series({k: 1000.0 for k in "abcde"})
+    ch, _ = plan_group_trades(even, {k: 20 for k in "abcde"}, cash_in=100)
+    fit = fit_min_trade(ch, even, 25)
+    assert sorted(fit.values()) == pytest.approx([25] * 4)
+    assert fit_min_trade({"a": 10.0}, even, 25) == {}                        # too little for one trade
+    assert fit_min_trade({"a": 500.0, "b": -500.0}, even, 25) == {"a": 500.0, "b": -500.0}
+
+
+def test_folded_trades_hold_for_many_cases():
+    import random
+    from core.rebalance import fit_min_trade
+    rnd = random.Random(4)
+    for _ in range(3000):
+        n = rnd.randint(1, 9)
+        names = [f"T{i}" for i in range(n)]
+        cur = pd.Series({k: rnd.choice([0.0, 5.0, rnd.uniform(1, 80), rnd.uniform(50, 5000)]) for k in names})
+        w = [rnd.choice([0, rnd.random()]) for _ in names]
+        w[0] += 0.01
+        tg = {k: 100 * x / sum(w) for k, x in zip(names, w)}
+        cash, least = rnd.choice([0, 0, rnd.uniform(1, 300)]), rnd.choice([0, 25, 100])
+        ch, _ = plan_group_trades(cur, tg, cash_in=cash, threshold=rnd.choice([0, 5]))
+        fit = fit_min_trade(ch, cur, least)
+        assert all(abs(v) >= least - 0.01 for v in fit.values())
+        assert all(-v <= cur.get(g, 0) + 0.01 for g, v in fit.items() if v < 0)       # never sells more than is held
+        assert sum(fit.values()) <= cash + 0.02                                       # buys are paid for
+        assert all(ch[g] * v > 0 for g, v in fit.items())                             # a buy never turns into a sell
+        for g, v in fit.items():                                                      # and none grows out of proportion
+            assert abs(v) <= abs(ch[g]) + least * n + 0.02
+
+
+def test_wash_sales_between_accounts():
+    from core.classify import is_coin
+    from core.rebalance import wash_sales
+    h = holdings([("VTI", "US Stocks", 10, 100, 120), ("BTC", "Crypto", 1, 1000, 2000)])
+    sell = symbol_trades({"US Stocks": -500, "Crypto": -500}, h, account="Individual", tax_type="taxable", preferred={})
+    buy = symbol_trades({"US Stocks": 300, "Crypto": 300}, h, account="Roth", tax_type="roth", preferred={})
+    got = wash_sales([("Individual", "taxable", sell), ("Roth", "roth", buy)], exempt=is_coin)
+    assert got == [dict(symbol="VTI", loss=100.0, seller="Individual", buyer="Roth", roth=True)]
+    assert wash_sales([("Other", "taxable", buy), ("Individual", "taxable", sell)], exempt=is_coin)[0]["roth"] is False
+    assert wash_sales([("Roth", "roth", sell), ("Individual", "taxable", buy)]) == []       # losses in a Roth don't count
+    gain = symbol_trades({"US Stocks": -500}, holdings([("VTI", "US Stocks", 10, 100, 50)]), account="I", tax_type="taxable", preferred={})
+    assert wash_sales([("I", "taxable", gain), ("Roth", "roth", buy)]) == []
+
+
+def test_automatic_backups(tmp_path, monkeypatch):
+    from datetime import date
+    from core import snapshots
+    (tmp_path / "data").mkdir()
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "data" / "p.db"))
+    db.init_db()
+    folder = tmp_path / "backups"
+    assert snapshots.default_folder() == str(folder)
+    assert snapshots.run(date(2026, 1, 1))["ok"] and snapshots.run(date(2026, 1, 1)) is None
+    (folder / "portfolio-before-1.0.0.db").write_text("mine")
+    (folder / "portfolio-auto-notes.db").write_text("mine")
+    db.set_setting("backup_keep", "3")
+    for d in range(2, 7):
+        assert snapshots.run(date(2026, 1, d))["ok"]
+    assert [str(d) for d, _ in snapshots.saved(str(folder))] == ["2026-01-06", "2026-01-05", "2026-01-04"]
+    assert (folder / "portfolio-before-1.0.0.db").exists() and (folder / "portfolio-auto-notes.db").exists()
+    assert not list(folder.glob("*.tmp"))
+    db.set_setting("backup_every", "Every week")
+    assert snapshots.run(date(2026, 1, 12)) is None and snapshots.run(date(2026, 1, 13))["ok"]
+    db.set_setting("drift_threshold", "9")
+    db.restore_from_bytes(snapshots.saved(str(folder))[1][1].read_bytes())  # an automatic backup restores
+    assert db.get_setting("drift_threshold") == "5.0"
+    db.set_setting("backup_folder", str(tmp_path / "typo" / "folder"))
+    assert snapshots.run(date(2026, 3, 1))["ok"] is False and not (tmp_path / "typo").exists()
+    db.set_setting("auto_backup", "0")
+    assert snapshots.run(date(2026, 4, 1)) is None
+
+
+def test_every_restore_keeps_its_own_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    snap = db.backup_bytes()
+    kept = [db.restore_from_bytes(snap) for _ in range(3)]
+    assert len(set(kept)) == 3 and len(list(tmp_path.glob("portfolio-before-restore-*.db"))) == 3
+    for _ in range(4):
+        db.restore_from_bytes(snap)
+    assert len(list(tmp_path.glob("portfolio-before-restore-*.db"))) == 5
+
+
+def test_rebalance_holds_trades_back_without_a_price_and_warns_of_a_wash_sale(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from conftest import _real_init_db
+    monkeypatch.setattr(db, "init_db", _real_init_db)
+    _empty_install(tmp_path, monkeypatch)
+    db.set_setting("use_internet", "0")
+    a, b = db.add_account("Individual"), db.add_account("My Roth", None, "roth")
+    for i, vti, bnd in ((a, 90, 10), (b, 10, 90)):
+        db.replace_holdings(i, pd.DataFrame([dict(symbol="VTI", shares=vti, price=100, avg_cost=120),
+                                             dict(symbol="BND", shares=bnd, price=100, avg_cost=90)]))
+        db.set_target_by(i, "ticker")
+        db.save_ticker_targets(db.account_scope(i), {"VTI": 50, "BND": 50})
+    app = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+    at = AppTest.from_file(app, default_timeout=60).run()
+    assert not at.exception
+    assert sum("Possible wash sale" in e.value and "gone for good" in e.value for e in at.error) == 2
+    assert not any("No price for" in w.value for w in at.warning)
+    db.update_prices({"BND": 0})
+    at = AppTest.from_file(app, default_timeout=60).run()
+    assert not at.exception and not at.error
+    assert sum("Trades are held back" in w.value for w in at.warning) == 2
+    assert any("totals here are too low" in w.value for w in at.warning)

@@ -187,7 +187,7 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
         warnings.append("No price column: price was worked out from market value / shares.")
     else:
         df["price"] = None
-        warnings.append("No price column: prices are blank, so enter them or use Refresh prices.")
+        warnings.append("No price column: tickers you already have keep their price. For new ones, enter it or use Refresh prices.")
     if value is not None:  # cash rows: use the dollar value, so a missing or odd price can't skew it
         cash_val = value.where(value.notna(), df["shares"] * df["price"].fillna(1.0))
         df.loc[is_cash, "shares"] = cash_val[is_cash]

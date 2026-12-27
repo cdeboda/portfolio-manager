@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -111,6 +112,8 @@ def init_db(path: str | None = None) -> None:
     with connect(path) as c:
         c.executescript(SCHEMA)
         _migrate(c)
+        _note_account_ids(c)
+        _drop_orphan_targets(c)
         for k, v in DEFAULT_SETTINGS.items():
             c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
         if c.execute("SELECT value FROM settings WHERE key = 'accounts_checked'").fetchone() is None:
@@ -156,6 +159,32 @@ def _migrate(c) -> None:
         else:
             c.execute("UPDATE groups SET name = ? WHERE name = ?", (CASH_EQUIV, CASH_GROUP))
         c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('cash_v2', '1')")
+
+
+def _note_account_ids(c) -> int:
+    """Remember the highest account id ever used, and return it. SQLite would give a new account the id of a
+    deleted one, and with it that account's targets and value history."""
+    row = c.execute("SELECT value FROM settings WHERE key = 'last_account_id'").fetchone()
+    high = int(row["value"]) if row else 0
+    for sql in ("SELECT MAX(id) FROM accounts", "SELECT MAX(account_id) FROM value_history",
+                "SELECT MAX(CAST(substr(scope, 6) AS INTEGER)) FROM targets WHERE scope LIKE 'acct:%'",
+                "SELECT MAX(CAST(substr(scope, 6) AS INTEGER)) FROM ticker_targets WHERE scope LIKE 'acct:%'"):
+        high = max(high, int(c.execute(sql).fetchone()[0] or 0))
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('last_account_id', ?)", (str(high),))
+    return high
+
+
+def _new_account_id(c) -> int:
+    """The id for an account about to be added: never one that was used before."""
+    new = _note_account_ids(c) + 1
+    c.execute("UPDATE settings SET value = ? WHERE key = 'last_account_id'", (str(new),))
+    return new
+
+
+def _drop_orphan_targets(c) -> None:
+    """Delete the targets of accounts that no longer exist."""
+    for table in ("targets", "ticker_targets"):
+        c.execute(f"DELETE FROM {table} WHERE scope LIKE 'acct:%' AND scope NOT IN (SELECT 'acct:' || id FROM accounts)")
 
 
 # ---------- settings ----------
@@ -212,23 +241,26 @@ def save_accounts(df: pd.DataFrame) -> None:
                 )
                 keep_ids.append(int(r["id"]))
             else:
-                cur = c.execute(
-                    """INSERT INTO accounts(name, number, tax_type, excluded, cash, goal_name, goal_amount, goal_date)
-                       VALUES (?,?,?,?,?,?,?,?)""",
-                    vals,
+                new_id = _new_account_id(c)
+                c.execute(
+                    """INSERT INTO accounts(id, name, number, tax_type, excluded, cash, goal_name, goal_amount, goal_date)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (new_id, *vals),
                 )
-                keep_ids.append(cur.lastrowid)
-        if keep_ids:
-            q = ",".join("?" * len(keep_ids))
-            c.execute(f"DELETE FROM accounts WHERE id NOT IN ({q})", keep_ids)
+                keep_ids.append(new_id)
+        _note_account_ids(c)  # before deleting, so the deleted accounts' ids aren't used again
+        q = ",".join("?" * len(keep_ids))
+        c.execute(f"DELETE FROM accounts WHERE id NOT IN ({q})", keep_ids)
+        _drop_orphan_targets(c)
 
 
 def add_account(name: str, number: str | None = None, tax_type: str = "taxable") -> int:
     """Create one account and return its id."""
     with connect() as c:
-        cur = c.execute("INSERT INTO accounts(name, number, tax_type, excluded, cash) VALUES (?,?,?,0,0)",
-                        (name.strip(), number or None, tax_type if tax_type in ("taxable", "roth") else "taxable"))
-        return int(cur.lastrowid)
+        new_id = _new_account_id(c)
+        c.execute("INSERT INTO accounts(id, name, number, tax_type, excluded, cash) VALUES (?,?,?,?,0,0)",
+                  (new_id, name.strip(), number or None, tax_type if tax_type in ("taxable", "roth") else "taxable"))
+        return new_id
 
 
 def save_goals(df: pd.DataFrame) -> None:
@@ -282,13 +314,16 @@ def holdings_df(account_id: int | None = None) -> pd.DataFrame:
     return df
 
 
-def replace_holdings(account_id: int, df: pd.DataFrame) -> int:
+def replace_holdings(account_id: int, df: pd.DataFrame, fill_missing: bool = False) -> int:
     """Replace every holding in one account with the rows in df (symbol, shares, price, avg_cost).
 
-    CASH rows set the account's cash instead of becoming a holding."""
+    CASH rows set the account's cash instead of becoming a holding. With `fill_missing` (imports), a row with
+    no price or average cost keeps the one already saved for that ticker."""
     rows = _clean_holding_rows(df)
     cash = cash_total(df)
     with connect() as c:
+        if fill_missing:
+            rows = [_fill_from_saved(c, account_id, r) for r in rows]
         if cash is not None:
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
         c.execute("DELETE FROM holdings WHERE account_id = ?", (account_id,))
@@ -299,10 +334,26 @@ def replace_holdings(account_id: int, df: pd.DataFrame) -> int:
     return len(rows)
 
 
+def _fill_from_saved(c, account_id: int, row: tuple) -> tuple:
+    """Fill in a missing price or average cost from what's saved. A price can come from another account."""
+    sym, shares, price, cost = row
+    old = c.execute("SELECT price, avg_cost FROM holdings WHERE account_id = ? AND symbol = ?", (account_id, sym)).fetchone()
+    if price <= 0:
+        price = float(old["price"] or 0) if old else 0.0
+        if price <= 0:
+            other = c.execute("SELECT MAX(price) FROM holdings WHERE symbol = ?", (sym,)).fetchone()[0]
+            price = float(other or 0)
+    if cost is None and old:
+        cost = old["avg_cost"]
+    return sym, shares, price, cost
+
+
 def upsert_holdings(account_id: int, df: pd.DataFrame) -> int:
+    """Add rows to an account, or update the tickers it has. A missing price or average cost keeps the saved one."""
     rows = _clean_holding_rows(df)
     cash = cash_total(df)
     with connect() as c:
+        rows = [_fill_from_saved(c, account_id, r) for r in rows]
         if cash is not None:
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
         c.executemany(
@@ -436,8 +487,14 @@ def groups_df() -> pd.DataFrame:
 
 
 def save_groups(df: pd.DataFrame) -> None:
+    """Make the groups match `df` (name, preferred_symbol). Groups that aren't in it are deleted.
+
+    With an `old_name` column (each row's name before editing), a changed name renames the group, so its tickers
+    and targets stay with it. Without one, a new name is a new group."""
     with connect() as c:
         names = []
+        if "old_name" in df.columns:
+            _rename_groups(c, df)
         for r in df.to_dict("records"):
             name = str(r.get("name") or "").strip()
             if not name or name == "nan":
@@ -457,6 +514,22 @@ def save_groups(df: pd.DataFrame) -> None:
             c.execute("DELETE FROM groups")
 
 
+def _rename_groups(c, df: pd.DataFrame) -> None:
+    moves = {}
+    for r in df.to_dict("records"):
+        old, new = r.get("old_name"), r.get("name")
+        if isinstance(old, str) and isinstance(new, str) and new.strip():
+            moves[old] = new.strip()
+    for r in c.execute("SELECT name FROM groups").fetchall():  # deleted rows first: their names can be used again
+        if r["name"] not in moves:
+            c.execute("DELETE FROM groups WHERE name = ?", (r["name"],))
+    moves = {o: n for o, n in moves.items() if o != n}
+    for i, old in enumerate(moves):  # by way of temporary names, so two groups can swap names
+        c.execute("UPDATE groups SET name = ? WHERE name = ?", (f"\x00{i}", old))
+    for i, new in enumerate(moves.values()):
+        c.execute("UPDATE groups SET name = ? WHERE name = ?", (new, f"\x00{i}"))
+
+
 def symbol_groups_df() -> pd.DataFrame:
     """Every symbol held anywhere, with its group (blank if unassigned)."""
     with connect() as c:
@@ -468,8 +541,10 @@ def symbol_groups_df() -> pd.DataFrame:
         )
 
 
-def save_symbol_groups(df: pd.DataFrame) -> None:
+def save_symbol_groups(df: pd.DataFrame, removed=()) -> None:
+    """Set each ticker's group. Tickers in `removed` lose theirs."""
     with connect() as c:
+        c.executemany("DELETE FROM symbol_groups WHERE symbol = ?", [(str(s),) for s in removed])
         for r in df.to_dict("records"):
             sym = str(r.get("symbol") or "").strip().upper()
             grp = r.get("group")
@@ -550,7 +625,8 @@ def backup_bytes() -> bytes:
 
 
 def restore_from_bytes(data: bytes) -> str:
-    """Replace the database with a backup. The current one is kept as portfolio-before-restore.db.
+    """Replace the database with a backup. The current one is kept next to it as
+    portfolio-before-restore-<date>-<time>.db (the newest 5 are kept).
 
     Raises ValueError if `data` isn't a backup from this app.
     """
@@ -569,7 +645,12 @@ def restore_from_bytes(data: bytes) -> str:
         if not {"accounts", "holdings", "settings"} <= tables:
             raise ValueError("That file isn't a backup from this app.")
         path = db_path()
-        keep = os.path.join(os.path.dirname(os.path.abspath(path)), "portfolio-before-restore.db")
+        folder = Path(path).resolve().parent
+        stem = f"portfolio-before-restore-{datetime.now():%Y-%m-%d-%H%M%S}"
+        keep, n = folder / f"{stem}.db", 1
+        while keep.exists():  # never write over an earlier copy
+            n += 1
+            keep = folder / f"{stem}-{n}.db"
         with open(keep, "wb") as fh:
             fh.write(backup_bytes())
         src = sqlite3.connect(tmp)
@@ -579,7 +660,10 @@ def restore_from_bytes(data: bytes) -> str:
         src.close()
         dst.close()
     init_db()  # bring an older backup up to date
-    return keep
+    copies = sorted(folder.glob("portfolio-before-restore-????-??-??-??????*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in copies[5:]:
+        old.unlink(missing_ok=True)
+    return str(keep)
 
 
 # ---- value history (Overview chart) ----
@@ -649,10 +733,10 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
         for key, a in new_accounts.items():
             if not any(v == key for v in dest.values()):
                 continue
-            cur = c.execute("INSERT INTO accounts(name, number, tax_type, excluded, cash) VALUES (?,?,?,0,0)",
-                            (a["name"].strip(), a.get("number") or None,
-                             a["tax_type"] if a.get("tax_type") in ("taxable", "roth") else "taxable"))
-            made[key] = int(cur.lastrowid)
+            made[key] = _new_account_id(c)
+            c.execute("INSERT INTO accounts(id, name, number, tax_type, excluded, cash) VALUES (?,?,?,?,0,0)",
+                      (made[key], a["name"].strip(), a.get("number") or None,
+                       a["tax_type"] if a.get("tax_type") in ("taxable", "roth") else "taxable"))
         by_acct: dict[int, list[int]] = {}
         for rid, d in dest.items():
             if rid not in p.index:
@@ -672,7 +756,8 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
             if cash_rows.any():
                 c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?" if add else
                           "UPDATE accounts SET cash = ? WHERE id = ?", (cash_total(part) or 0.0, aid))
-            rows = _clean_holding_rows(combine_rows(part[~cash_rows]))
+            rows = [_fill_from_saved(c, aid, r) if r[2] <= 0 else r
+                    for r in _clean_holding_rows(combine_rows(part[~cash_rows]))]
             if add:  # a ticker the account already holds: the shares add up, average cost weighted
                 sql = """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
                    ON CONFLICT(account_id, symbol) DO UPDATE SET shares = holdings.shares + excluded.shares,

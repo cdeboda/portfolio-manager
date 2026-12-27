@@ -154,7 +154,7 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
     db.set_last_import_accounts(parsed["account_id"].dropna())  # even none: sorting waiting rows defaults from it
     for aid, part in parsed.dropna(subset=["account_id"]).groupby("account_id"):
         part = db.combine_rows(part)  # two names in the file linked to one account: the same ticker adds up
-        total += db.replace_holdings(int(aid), part) if replace else db.upsert_holdings(int(aid), part)
+        total += db.replace_holdings(int(aid), part, fill_missing=True) if replace else db.upsert_holdings(int(aid), part)
     grp = parsed.dropna(subset=["account_id", "group"])
     grp = grp[grp["group"].astype(str).str.len() > 0]
     if len(grp):

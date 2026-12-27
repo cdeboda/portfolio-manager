@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import autoimport, db, sectors, summary
+from core import autoimport, db, sectors, snapshots, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
 from core.classify import is_coin, suggest_groups
@@ -25,7 +25,9 @@ from core.rebalance import (
     cash_needed,
     rollup_ticker_targets,
     values_after,
+    wash_sales,
     current_by_group,
+    fit_min_trade,
     goal_progress,
     plan_group_trades,
     symbol_trades,
@@ -610,6 +612,13 @@ def _blank(series: pd.Series) -> pd.Series:
     return series.isna() | series.astype(str).str.strip().eq("")
 
 
+def _listed_twice(symbols: pd.Series) -> str | None:
+    """Why a table can't be saved when a ticker is in it twice, or None. CASH rows can repeat: they add up."""
+    s = symbols.fillna("").astype(str).str.strip().str.upper()
+    dup = s[s.duplicated() & s.ne("") & ~s.map(db.is_cash_symbol)]
+    return f"{dup.iloc[0]} is in the table twice. Combine the rows, or remove one." if len(dup) else None
+
+
 def _set_cash_to_add(account_id: int, amount: float) -> None:
     st.session_state[f"dep_{account_id}"] = round(float(amount), 2)
 
@@ -665,6 +674,21 @@ def show_trades(trades: pd.DataFrame, show_gain: bool = True) -> None:
         .format({k: v for k, v in fmt.items() if k in t.columns}, na_rep="")
     )
     st.dataframe(styled, hide_index=True, width="stretch")
+
+
+def show_wash_sale(w: dict, selling: bool) -> None:
+    """Warn, in both accounts, that one is told to buy what the other sells at a loss."""
+    sym, loss = w["symbol"], money(w["loss"])
+    what = (f"this sells {sym} at an estimated loss of {loss}, and {w['buyer']} is told to buy {sym}" if selling else
+            f"this buys {sym}, and {w['seller']} is told to sell it at an estimated loss of {loss}")
+    effect = ("Because the buy is in a Roth, that loss could be gone for good: it can't be deducted, and it isn't added to the "
+              "cost of the new shares." if w["roth"] else
+              "You couldn't deduct that loss now: it would be added to the cost of the new shares instead.")
+    text = (f"**Possible wash sale:** {what}. {effect} The rule covers buys within 30 days before or after the sale. "
+            f"To avoid it, buy a different fund in {w['buyer']}, or don't place both trades.")
+    (st.error if w["roth"] else st.warning)(text.replace("$", "\\$"), icon="⚠️")
+    st.caption("This only compares the trades suggested here. It can't see trades you've already placed, reinvested dividends, or "
+               "similar funds with another ticker, which may count too. General information, not tax advice.")
 
 
 # ---------------- sidebar ----------------
@@ -724,8 +748,10 @@ SETTINGS_LINKS = {
     "settings-rebalancing--drift": ("Rebalancing", "drift"),
     "settings-rebalancing--min-holding": ("Rebalancing", "min_holding"),
     "settings-backup": ("Backup", "restore"),
+    "settings-backup--auto": ("Backup", "auto_backup"),
 }
-_CFG_HIGHLIGHT = {"drift_threshold": "drift", "min_holding": "min_holding", "use_internet": "internet"}
+_CFG_HIGHLIGHT = {"drift_threshold": "drift", "min_holding": "min_holding", "use_internet": "internet",
+                  "auto_backup": "auto_backup", "backup_folder": "auto_backup"}
 
 
 def _open_settings_link(slug: str) -> None:
@@ -1276,24 +1302,35 @@ def _settings_groups() -> None:
         return "Groups saved."
 
     autosave_editor(
-        groups, "groups_edit", _save_groups, _check_groups, num_rows="dynamic", hide_index=True,
-        column_config={"name": st.column_config.TextColumn("Group", required=True),
+        groups.assign(old_name=groups["name"]),  # hidden: tells a renamed group from a new one
+        "groups_edit", _save_groups, _check_groups, num_rows="dynamic", hide_index=True,
+        column_order=["name", "preferred_symbol"],
+        confirm_deletes="Delete {n} group(s)? Their targets are deleted too, and their tickers are left with no group.",
+        column_config={"name": st.column_config.TextColumn("Group", required=True, help="Renaming a group keeps its tickers "
+                                                           "and targets. The Sectors tab knows Bonds, Cash Equivalents, Crypto and "
+                                                           "Commodities by these names, so it's best to leave those four as they are."),
                        "preferred_symbol": st.column_config.TextColumn("Preferred ticker for buys")},
     )
 
     st.subheader("Which group each ticker belongs to")
 
     def _save_sg(e: pd.DataFrame) -> str:
-        db.save_symbol_groups(e)
+        gone = set(sg["symbol"]) - set(e["symbol"].astype(str).str.strip().str.upper())
+        db.save_symbol_groups(e, removed=gone)
         return "Ticker groups saved."
 
+    def _check_sg(e: pd.DataFrame) -> str | None:
+        if _blank(e["symbol"]).any():
+            return "give the new row a ticker."
+        return _listed_twice(e["symbol"])
+
     autosave_editor(
-        sg, "sg_edit", _save_sg, lambda e: "give the new row a ticker." if _blank(e["symbol"]).any() else None,
+        sg, "sg_edit", _save_sg, _check_sg,
         hide_index=True, num_rows="dynamic",
         column_config={"symbol": st.column_config.TextColumn("Ticker"),
                        "group": st.column_config.SelectboxColumn("Group", options=list(groups["name"]))},
     )
-    st.caption("Changes save automatically.")
+    st.caption("Changes save automatically. A ticker you still hold stays in the table if you remove its row, with no group.")
 
 
 def _settings_import_file() -> None:
@@ -1519,16 +1556,58 @@ def _settings_market() -> None:
 
 
 
+def _settings_auto_backup() -> None:
+    st.subheader("Automatic backups")
+    cfg = snapshots.settings()
+
+    def _save(key: str, kind: str = "str") -> None:
+        _save_cfg(key, kind)
+        st.session_state.pop("_backup_checked", None)  # a backup may be due with the new settings
+
+    with _hl("auto_backup"):
+        st.toggle("Back up my data automatically", key=_cfg_widget_value("auto_backup", cfg["enabled"]),
+                  on_change=_save, args=("auto_backup", "bool"),
+                  help="Saves a copy when the app opens, before that day's import or price refresh, if one is due.")
+        c1, c2, c3 = st.columns([2, 2, 5])
+        _every = db.get_setting("backup_every", "Every day")
+        c1.selectbox("How often", list(snapshots.EVERY), disabled=not cfg["enabled"],
+                     key=_cfg_widget_value("backup_every", _every if _every in snapshots.EVERY else "Every day"),
+                     on_change=_save, args=("backup_every",))
+        c2.number_input("Backups to keep", min_value=1, max_value=365, step=1, disabled=not cfg["enabled"],
+                        key=_cfg_widget_value("backup_keep", cfg["keep"]), on_change=_save, args=("backup_keep",),
+                        help="When a new backup is saved, the oldest automatic ones beyond this number are deleted. "
+                             "Other files in the folder are never touched.")
+        c3.text_input("Folder", key=_cfg_widget_value("backup_folder", db.get_setting("backup_folder", "")),
+                      placeholder=snapshots.default_folder(), disabled=not cfg["enabled"], on_change=_save, args=("backup_folder",),
+                      help="Leave blank for the app's backups folder. A folder on another drive also protects you if this one fails.")
+    if cfg["enabled"] and not os.path.isdir(cfg["folder"]) and not os.path.isdir(os.path.dirname(os.path.abspath(cfg["folder"]))):
+        st.warning(f"That folder doesn't exist, so backups aren't being saved: {cfg['folder']}")
+    have = snapshots.saved(cfg["folder"])
+    last = f"{have[0][0]:%b} {have[0][0].day}, {have[0][0].year}" if have else ""
+    st.caption(f"Saved in **{cfg['folder']}**. "
+               + (f"{len(have)} there now, the latest from {last}." if have else "None there yet."))
+    if st.button("Back up now", help="Saves today's automatic backup again with your data as it is now."):
+        b = snapshots.run(force=True)
+        st.session_state["backup_msg"] = (b["ok"], b["message"])
+        st.rerun(scope="fragment")
+    if "backup_msg" in st.session_state:
+        _ok, _msg = st.session_state.pop("backup_msg")
+        (st.success if _ok else st.warning)(_msg)
+
+
 def _settings_data() -> None:
+    _settings_auto_backup()
+    st.divider()
     st.subheader("Backup & restore")
     st.caption(f"Your data is saved in **{os.path.abspath(db.db_path())}**. App updates never touch it.")
-    st.download_button("Back up my data", db.backup_bytes(),
+    st.download_button("Download a backup", db.backup_bytes(),
                        file_name=f"portfolio-backup-{pd.Timestamp.now():%Y-%m-%d}.db",
                        mime="application/octet-stream")
-    up = _hl("restore").file_uploader("Restore from a backup", type=["db"], key="restore_file")
+    up = _hl("restore").file_uploader("Restore from a backup", type=["db"], key="restore_file",
+                                       help="Choose a downloaded backup, or one from the automatic backups folder above.")
     if up is not None:
         st.warning("Restoring replaces all your accounts, holdings, targets and settings with the backup's. "
-                   "Your current data is kept as portfolio-before-restore.db in the data folder.")
+                   "Your current data is saved in the data folder first, as portfolio-before-restore with the date and time.")
         if st.button("Restore this backup", type="primary"):
             try:
                 kept = db.restore_from_bytes(up.getvalue())
@@ -1610,6 +1689,20 @@ def settings_dialog() -> None:
         # A change inside the dialog only reruns the dialog. Rerun the whole page so values behind it
         # (cash needed, trades, drift) update right away; the dialog stays open because settings_open is set.
         st.rerun(scope="app")
+
+
+# ---- automatic backup: before today's import or price refresh changes anything ----
+def _backup_if_due() -> None:
+    today = f"{pd.Timestamp.now():%Y-%m-%d}"
+    if st.session_state.get("_backup_checked") == today:
+        return
+    st.session_state["_backup_checked"] = today
+    b = snapshots.run()
+    if b and not b["ok"]:
+        st.session_state["flash"] = ("warning", b["message"] + " Check the folder in [⚙️ Settings > Backup](?go=settings-backup--auto).")
+
+
+_backup_if_due()
 
 
 # ---- auto-import (watched folder) ----
@@ -1916,8 +2009,22 @@ with tab_dash:
             pref = preferred
             g_cur, g_tg = None, tg
         cur = current_by_group(h)
-        per_acct[a.id] = dict(a=a, h=h, cur=cur, tg=tg, pref=pref, ignored=ignored,
+        # A holding with no price counts as $0, which would make its line look empty: no trades until it has one
+        no_price = sorted(set(h.loc[~(h["price"].fillna(0) > 0), "symbol"]))
+        changes, why, trades = {}, "", symbol_trades({}, h, account=a.name, tax_type=a.tax_type, preferred={})
+        if tg and not no_price:
+            planned, why = plan_group_trades(cur, tg, cash_in=float(deposits.get(a.id, 0.0)), mode=mode, threshold=threshold,
+                                             unit="ticker" if a.target_by == "ticker" else "group")
+            changes = fit_min_trade(planned, cur, min_trade)
+            if changes and any(0.005 <= abs(v) < min_trade - 0.005 for v in planned.values()):
+                why += f" Trades under your {money(min_trade)} minimum are folded into the bigger ones."
+            trades = symbol_trades(changes, h, account=a.name, tax_type=a.tax_type, preferred=pref, min_trade=min_trade)
+            changes = changes or planned
+        per_acct[a.id] = dict(no_price=no_price, changes=changes, why=why, trades=trades,
+                              a=a, h=h, cur=cur, tg=tg, pref=pref, ignored=ignored,
                               g_cur=cur if g_cur is None else g_cur, g_tg=g_tg)
+    # Every account's trades, also when one account is shown: a wash sale involves two of them
+    wash = wash_sales([(v["a"].name, v["a"].tax_type, v["trades"]) for v in per_acct.values()], exempt=is_coin)
     unassigned = pd.concat(unassigned_parts) if unassigned_parts else holdings.iloc[0:0]
 
     _pend = db.pending_df()
@@ -1973,7 +2080,9 @@ with tab_dash:
             tax = "Roth" if a.tax_type == "roth" else "Taxable"
             value = float(cur.sum())
             state = ""  # where the account is now, before any trades
-            if tg and value > 0:
+            if v["no_price"]:
+                state = " :small[:orange[Price missing]]"
+            elif tg and value > 0:
                 n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
                 state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:green[On target]]"
             st.subheader(f"{a.name} · {tax}{state}", anchor=False)
@@ -2003,21 +2112,31 @@ with tab_dash:
                 if value > 0:
                     show_current_only(cur, label)
                 continue
-            changes, why = plan_group_trades(cur, tg, cash_in=deposits.get(a.id, 0.0), mode=mode, threshold=threshold,
-                                             unit=label.lower())
-            trades = symbol_trades(changes, h, account=a.name, tax_type=a.tax_type, preferred=v["pref"], min_trade=min_trade)
+            if v["no_price"]:
+                st.warning(f"No price for {', '.join(v['no_price'])}, so {'it counts' if len(v['no_price']) == 1 else 'they count'} "
+                           "as $0 here and the percentages are off. Trades are held back until there's a price: use "
+                           "**Refresh prices** in the sidebar, or enter one on the Holdings tab.".replace("$", "\\$"))
+                show_current_only(cur, label)
+                continue
+            changes, why, trades = v["changes"], v["why"], v["trades"]
             if value > 0 or len(trades):
                 after = values_after(cur, trades) if len(trades) else None
                 show_allocation(allocation_table(cur, tg, threshold, after=after),
                                 label="Ticker" if a.target_by == "ticker" else "Group")
                 if after is not None:
                     st.caption("The → columns show where each line is now and where it would land if you place every suggested trade below.")
-            st.markdown(f"**Suggestion:** {why}")
+            st.markdown(f"**Suggestion:** {why}".replace("$", "\\$"))
             if mode == "deposits" and value > 0:
                 show_cash_needed(a, cur, tg, threshold)
             if a.target_by == "ticker" and len(trades):
                 # trades were planned per ticker; show each ticker's real group
                 trades["Group"] = trades["Symbol"].map(lambda x: sym_group.get(x, UNASSIGNED))
+            for w in wash:
+                if a.name in (w["seller"], w["buyer"]):
+                    show_wash_sale(w, selling=a.name == w["seller"])
+                    side, other = ("SELL", f"{w['buyer']} buys") if a.name == w["seller"] else ("BUY", f"{w['seller']} sells")
+                    trades.loc[(trades["Symbol"] == w["symbol"]) & (trades["Action"] == side), "Note"] = \
+                        f"Possible wash sale: {other} {w['symbol']}."
             if len(trades):
                 show_trades(trades, show_gain=a.tax_type != "roth")  # gains only matter in taxable accounts
                 buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
@@ -2049,13 +2168,20 @@ with tab_over:
     else:
         _sum = summary.account_summary(accounts, holdings)
         # What to act on first: which accounts have drifted (same results and threshold as the Rebalance tab)
-        _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values()], threshold)
+        _ignored = {(i, s) for i, v in per_acct.items() for s in v["ignored"]["symbol"]}
+        _unpriced = [(r.account, r.symbol) for r in holdings[~(holdings["price"].fillna(0) > 0)].itertuples()
+                     if (r.account_id, r.symbol) not in _ignored]
+        if _unpriced:
+            st.warning("No price for " + ", ".join(f"{s} ({n})" for n, s in _unpriced[:8])
+                       + (f" and {len(_unpriced) - 8} more" if len(_unpriced) > 8 else "")
+                       + ", so the totals here are too low. Use **Refresh prices** in the sidebar, or enter a price on the Holdings tab.")
+        _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values() if not v["no_price"]], threshold)
         if _off:
             _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
             _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
             st.warning(f"{_are} out of balance: {', '.join(_off)}. "
                        f"See the suggested trades on the [Rebalance tab](?go=tab-rebalance){_pick}.")
-        elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
+        elif any(v["tg"] and float(v["cur"].sum()) > 0 and not v["no_price"] for v in per_acct.values()):
             st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
                        "[Rebalance tab](?go=tab-rebalance).")
         # With savings goals, All accounts and Savings goals sit side by side at the same height (total above the
@@ -2172,7 +2298,7 @@ with tab_hold:
                 return "give the new row a symbol."
             if e["shares"].isna().any():
                 return "enter a share count (for CASH, the dollar amount)."
-            return None
+            return _listed_twice(e["symbol"])
 
         autosave_editor(
             h, f"hold_edit_{acct_id}",

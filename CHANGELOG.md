@@ -3,7 +3,19 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **New:** Automatic backups: a copy of your data is saved in the backups folder when the app opens, once a day. Settings > Backup sets how often, how many to keep and which folder, or turns it off.
+- **New:** Rebalance warns about a possible wash sale when one account is told to sell a ticker at a loss and another to buy it, with a stronger warning when the buy is in a Roth, where the loss could be gone for good.
 - **Changed:** Changelog: every entry starts with New, Changed or Fixed, listed in that order in each version.
+- **Changed:** Settings > Groups: deleting a group asks first.
+- **Fixed:** Renaming a group keeps its tickers and targets.
+- **Fixed:** Rebalance: a holding with no price no longer leads to wrong trades. The account's trades are held back until it has one, and Overview says which tickers need a price.
+- **Fixed:** Rebalance: suggested buys are always covered by the sells and the cash added. Trades under your minimum are folded into the bigger ones instead of being dropped.
+- **Fixed:** Rebalance: a small amount of cash goes to the lines that need it most, instead of suggesting nothing when each share of it is under your minimum trade.
+- **Fixed:** Importing a file with no prices or average costs keeps the ones you have.
+- **Fixed:** Holdings: entering a ticker that's already in the table asks you to combine the rows, instead of keeping only the last one.
+- **Fixed:** Settings > Groups: removing a ticker you no longer hold from the ticker groups table works.
+- **Fixed:** Settings > Accounts: you can delete your only account, and a new account no longer gets a deleted one's targets and value history.
+- **Fixed:** Restoring a backup more than once keeps a dated copy of your data each time, instead of overwriting the first one.
 
 ## 1.10.8 (Dec 27)
 - **Changed:** Rebalance: each account's status is at the right end of its heading, and "On target" is green.
