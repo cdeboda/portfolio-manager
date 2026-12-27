@@ -996,3 +996,16 @@ def test_overview_tab_renders(tmp_path, monkeypatch):
             assert any(m.label == "Total value" and m.value == "$3,000.00" for m in at.metric)
         else:
             assert any("No accounts yet" in i.value for i in at.info)
+
+
+def test_goal_state_dates():
+    from core import summary
+    from core.rebalance import goal_progress
+    today = pd.Timestamp("2026-12-26")
+    st_ = lambda v, d: summary.goal_state(goal_progress(v, 1000, d, today=today), d, today=today)
+    assert st_(500, "2026-12-31") == "due_this_month"    # later this month: not passed
+    assert st_(500, "2026-12-01") == "passed"
+    assert st_(500, "2025-06-30") == "passed"
+    assert st_(500, "2027-06-30") == "monthly"
+    assert st_(500, None) == "no_date"
+    assert st_(1000, "2026-12-01") == "reached"

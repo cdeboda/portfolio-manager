@@ -46,3 +46,15 @@ def out_of_band_accounts(items, threshold: float) -> list[str]:
         if bool(allocation_table(cur, tg, threshold)["Out of band"].any()):
             out.append(name)
     return out
+
+
+def goal_state(gp: dict, goal_date, today: pd.Timestamp | None = None) -> str:
+    """Which note a savings goal gets: monthly, reached, due_this_month, passed or no_date."""
+    today = today or pd.Timestamp.today().normalize()
+    if gp.get("per_month"):
+        return "monthly"
+    if gp.get("remaining") == 0:
+        return "reached"
+    if goal_date and gp.get("months_left") is not None:
+        return "passed" if pd.Timestamp(goal_date) < today else "due_this_month"
+    return "no_date"

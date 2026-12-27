@@ -1947,12 +1947,15 @@ with tab_over:
                     num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
                     st.metric(f"{label}{num}", money(value), help=", ".join(row.get("symbols", [])) or None)
                     st.progress(gp["pct"], text=f"{gp['pct']*100:.0f}% of {money(a.goal_amount)}")
-                    if gp["per_month"]:
+                    _gs = summary.goal_state(gp, a.goal_date)
+                    if _gs == "monthly":
                         st.caption(f"{money(gp['remaining'])} to go: about {money(gp['per_month'])}/month "
                                    f"for {gp['months_left']} months to reach it by {a.goal_date}.")
-                    elif gp["remaining"] == 0:
+                    elif _gs == "reached":
                         st.caption("Goal reached.")
-                    elif gp["months_left"] is not None:
+                    elif _gs == "due_this_month":
+                        st.caption(f"{money(gp['remaining'])} to go by {a.goal_date}.")
+                    elif _gs == "passed":
                         st.caption(f"{money(gp['remaining'])} to go. The goal date ({a.goal_date}) has passed: set a new one in "
                                    "[⚙️ Settings > Accounts](?go=settings-accounts--goals).")
                     else:
