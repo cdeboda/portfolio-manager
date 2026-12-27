@@ -1708,8 +1708,8 @@ _getting_started()
 with st.container(key="settings_links"):
     for _slug in SETTINGS_LINKS:
         st.button(_slug, key="goto_" + _slug.replace("-", "_"), on_click=_open_settings_link, args=(_slug,))
-    # The script is added to the page itself, not run in this frame: Streamlit rebuilds the frame when Settings
-    # opens or closes, and click handlers that belong to a removed frame stop working.
+    # The script is added to the page itself, not run in this frame: Streamlit sometimes rebuilds the
+    # frame while the page is open, and click handlers that belong to a removed frame stop working.
     st.iframe("""<script>
 const page = window.parent.document;
 const setup = () => {
