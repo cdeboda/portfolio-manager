@@ -48,6 +48,12 @@ def test_within_band_no_trades():
     assert "within" in why
 
 
+def test_suggestion_names_tickers_or_groups():
+    cur = pd.Series({"VOO": 60.0, "BND": 40.0})
+    assert plan_group_trades(cur, {"VOO": 60, "BND": 40}, unit="ticker")[1].startswith("Every ticker is within")
+    assert plan_group_trades(cur, {"VOO": 60, "BND": 40})[1].startswith("Every group is within")
+
+
 def test_deposits_only_never_sells_and_spends_exactly_deposit():
     cur = pd.Series({"US Stocks": 7000.0, "International Stocks": 2000.0, "Bonds": 1000.0})
     ch, _ = plan_group_trades(cur, TARGETS, mode="deposits", cash_in=500)

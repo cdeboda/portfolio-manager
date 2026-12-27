@@ -142,10 +142,10 @@ def _sticky_tabs_css() -> None:
     .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
     /* faded lines with a change in them: fade the text, not the whole line, so the colored change stays clear */
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
-    /* savings goals: the amounts keep the full text color, the words around them are faded */
-    .st-key-dsec_goals [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
-    .st-key-dsec_goals .amt { font-weight: 600; }
-    .st-key-dsec_goals .dim { opacity: 0.6; }
+    /* savings goals and Rebalance: the amounts keep the full text color, the words around them are faded */
+    [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
+    .amt { font-weight: 600; }
+    .dim { opacity: 0.6; }
     .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
     .st-key-total_split { margin-top: -1rem; }
     .st-key-dsec_goals [data-testid="stElementContainer"]:has([data-testid="stProgress"]) { margin-top: -1rem; }  /* the same for a goal's progress */
@@ -308,6 +308,20 @@ def money(x: float) -> str:
     return f"${x:,.2f}"
 
 
+def amount_note(text: str) -> str:
+    """A caption (as HTML) with faded words and its dollar amounts, written {{$1.00}}, standing out."""
+    import html
+    text = html.escape(text, quote=False).replace("$", r"\$")
+    text = re.sub(r"\{\{(.*?)\}\}", r"</span><b class='amt'>\1</b><span class='dim'>", text)
+    return f"<span class='dim'>{text}</span>"
+
+
+def by_theme(light: str, dark: str) -> str:
+    """A color for table cells, which can't follow the theme by themselves."""
+    chosen = db.get_setting("theme", "") or "system"
+    return dark if (st.context.theme.type if chosen == "system" else chosen) == "dark" else light
+
+
 def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
     t = table.copy()
     t["Status"] = t["Out of band"].map({True: "⚠️ Out of band", False: "OK"})
@@ -330,8 +344,16 @@ def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
             cols.remove(c)
         i = cols.index("Target %") + 1
         cols[i:i] = ["Current → after %", "Drift → after (pts)"]
+    warn = f"color: {by_theme('#b45309', '#fbbf24')}; font-weight: 600"
+    faded = f"color: {by_theme('#8a8a8a', '#8f8f8f')}"
+    drift_col = "Drift → after (pts)" if "Drift → after (pts)" in cols else "Drift (pts)"
+
+    def _row_style(row: pd.Series) -> list[str]:
+        out = row["Status"] != "OK"
+        return [warn if out and c in (drift_col, "Status") else faded if c == "Status" else "" for c in row.index]
+
     st.dataframe(
-        t[cols],
+        t[cols].style.apply(_row_style, axis=1),
         hide_index=True,
         width="stretch",
         column_config={
@@ -586,7 +608,7 @@ def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float) -> None:
     """Buy-only helper: how much cash would reach the targets without selling."""
     need = cash_needed(cur, tg, threshold)
     exact, band, blocked = need["exact"], need["in_band"], need["blocked"]
-    with st.container(border=True):
+    with st.container(border=True, gap="xsmall"):
         st.markdown("**Cash needed to rebalance without selling**")
         if blocked:
             names = ", ".join(blocked[:6]) + (f" and {len(blocked) - 6} more" if len(blocked) > 6 else "")
@@ -594,37 +616,40 @@ def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float) -> None:
                        "can't be hit exactly without selling. The number below gets everything within the drift threshold.")
         rows = [] if blocked else [("Hit every target exactly", exact)]
         rows.append((f"Get everything within ±{threshold:g} pts", band))
-        cols = st.columns(len(rows))
-        for col, (label, amt) in zip(cols, rows):
+        for label, amt in rows:
             if amt is None:
-                col.metric(label, "Not possible")
-                col.caption("A 0% target can't get within 0 pts without selling. Raise the drift threshold in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--drift).")
-                continue
-            col.metric(label, money(amt))
-            if amt > 0.005:
-                col.button(f"Use {money(amt)}", key=f"use_{a.id}_{label}", on_click=_set_cash_to_add,
-                           args=(a.id, amt), help="Puts this amount in Cash to add for this account.")
+                st.markdown(f"{label}: **not possible**. A 0% target can't get within 0 pts without selling. Raise the "
+                            "drift threshold in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--drift).")
+            elif amt > 0.005:
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.markdown(f"{label}: **\\{money(amt)}**", width="content")
+                    st.button("Use this amount", key=f"use_{a.id}_{label}", on_click=_set_cash_to_add,
+                              args=(a.id, amt), help="Puts this amount in Cash to add for this account.")
             else:
-                col.caption("Already there: no cash needed.")
+                st.markdown(f"{label}: no cash needed")
 
 
 BUY_BG, SELL_BG = "rgba(34, 197, 94, 0.18)", "rgba(239, 68, 68, 0.18)"
-BUY_FG, SELL_FG = "#15803d", "#b91c1c"
 
 
 def _trade_row_style(row: pd.Series) -> list[str]:
     bg = BUY_BG if row["Action"] == "BUY" else SELL_BG
-    fg = BUY_FG if row["Action"] == "BUY" else SELL_FG
+    fg = by_theme("#15803d", "#4ade80") if row["Action"] == "BUY" else by_theme("#b91c1c", "#fca5a5")
     return [f"background-color: {bg}; color: {fg}; font-weight: 600" if col in ("Action", "Amount ($)")
             else f"background-color: {bg}" for col in row.index]
 
 
 def show_trades(trades: pd.DataFrame, show_gain: bool = True) -> None:
-    """Trade table with buys tinted green and sells tinted red. Est. gain is hidden where it can't apply."""
-    t = trades.copy()
+    """One account's trades, with buys tinted green and sells tinted red. Est. gain is hidden where it can't apply.
+
+    The account and its tax type are in the heading above, so those columns are only in the CSV download."""
+    t = trades.drop(columns=["Account", "Tax"])
     if not show_gain:
         t = t.drop(columns=["Est. gain ($)"])
-    fmt = {"Amount ($)": "${:,.2f}", "Price": "${:,.2f}", "Est. gain ($)": "${:,.2f}", "Est. shares": "{:,.4f}"}
+    def _signed(x: float) -> str:
+        return f"{'−' if x < 0 else ''}${abs(x):,.2f}"
+
+    fmt = {"Amount ($)": _signed, "Price": "${:,.2f}", "Est. gain ($)": _signed, "Est. shares": "{:,.4f}"}
     styled = (
         t.style.apply(_trade_row_style, axis=1)
         .format({k: v for k, v in fmt.items() if k in t.columns}, na_rep="")
@@ -1729,6 +1754,7 @@ _getting_started()
 with st.container(key="settings_links"):
     for _slug in SETTINGS_LINKS:
         st.button(_slug, key="goto_" + _slug.replace("-", "_"), on_click=_open_settings_link, args=(_slug,))
+    st.button("theme changed", key="theme_changed")  # pressed by the script, to redraw colors chosen by by_theme()
     # The script is added to the page itself, not run in this frame: Streamlit sometimes rebuilds the
     # frame while the page is open, and click handlers that belong to a removed frame stop working.
     st.iframe("""<script>
@@ -1739,6 +1765,11 @@ const setup = () => {
   const fix = () => d.querySelectorAll('input[type=number]').forEach(i => { if (i.getAttribute("step") !== "any") i.setAttribute("step", "any"); });
   new MutationObserver(fix).observe(d.body, {subtree: true, childList: true, attributes: true, attributeFilter: ["step"]});
   fix();
+  // the computer switched between light and dark: redraw once Streamlit has switched too
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(() => {
+    const b = d.querySelector(".st-key-theme_changed button");
+    if (b) b.click();
+  }, 500));
   // chart hover boxes: color the changes, e.g. +$5.00 (+0.1%), as the charts have no option for it
   new MutationObserver(() => d.querySelectorAll("#vg-tooltip-element td.value").forEach(c => {
     const s = c.textContent.trim().slice(0, 2);
@@ -1899,24 +1930,23 @@ with tab_dash:
             # Combined targets (Targets tab > Combined targets) win when set; otherwise the mix of each account's targets.
             combined_t = db.get_ticker_targets(COMBINED_SCOPE) if all_ticker else db.get_targets(COMBINED_SCOPE)
             if combined_t:
-                overall_t, note = combined_t, "Compared with your combined targets (Targets tab, Combined targets)."
+                overall_t, note = combined_t, "your combined targets"
+                tip = "Your combined targets are on the Targets tab, under Combined targets."
             else:
-                overall_t, note = implied, ("Compared with the value-weighted mix of each account's targets "
-                                            "(set combined targets on the Targets tab to compare with those instead).")
-            st.caption(f"Total distribution across {', '.join(active['name'])}, by {unit}. {note} "
-                       "Trades are still suggested per account below.")
+                overall_t, note = implied, "each account's targets, weighted by value"
+                tip = "To compare with combined targets instead, set them on the Targets tab."
+            st.caption(f"Your rebalanced accounts together, by {unit}, compared with {note}.",
+                       help=f"Includes {', '.join(active['name'])}. {tip} Trades are suggested per account below.")
             if not all_ticker and any(v["a"].target_by == "ticker" for v in per_acct.values()):
                 st.caption("Accounts that target individual tickers are rolled up here by each ticker's group.")
-            c1, c2 = st.columns([1, 3])
-            c1.metric("Invested total", money(float(overall.sum())),
+            st.metric("Invested total", money(float(overall.sum())),
                       help="Holdings in the accounts that get rebalanced. Uninvested cash and accounts that aren't "
                            "rebalanced aren't included.")
             if overall.sum() > 0:
-                with c2:
-                    if overall_t:
-                        show_allocation(allocation_table(overall, overall_t, threshold), label="Ticker" if all_ticker else "Group")
-                    else:
-                        show_current_only(overall, "Ticker" if all_ticker else "Group")
+                if overall_t:
+                    show_allocation(allocation_table(overall, overall_t, threshold), label="Ticker" if all_ticker else "Group")
+                else:
+                    show_current_only(overall, "Ticker" if all_ticker else "Group")
 
     # Per account
     all_trades = []
@@ -1926,20 +1956,25 @@ with tab_dash:
             continue
         with st.container(border=True, key=f"dsec_acct_{a.id}"):
             tax = "Roth" if a.tax_type == "roth" else "Taxable"
-            st.subheader(f"{a.name} · {tax}")
-            target_by_radio(int(a.id), a.target_by, "dash")
             value = float(cur.sum())
+            state = ""  # where the account is now, before any trades
+            if tg and value > 0:
+                n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
+                state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:gray[On target]]"
+            st.subheader(f"{a.name} · {tax}{state}", anchor=False)
+            target_by_radio(int(a.id), a.target_by, "dash")
             add = float(deposits.get(a.id, 0.0))
-            cash_note = f"Invested {money(value)} · Uninvested cash {money(float(a.cash or 0))} (not counted)"
+            cash_note = f"Invested {{{{{money(value)}}}}} · Uninvested cash {{{{{money(float(a.cash or 0))}}}}} (not counted)"
             if add:
-                cash_note += f" · Adding {money(add)} to this rebalance"
-            st.caption(cash_note)
+                cash_note += f" · Adding {{{{{money(add)}}}}} to this rebalance"
+            st.caption(amount_note(cash_note), unsafe_allow_html=True)
             ign = v["ignored"]
             if len(ign):
                 ign = ign.groupby("symbol")["value"].sum().fillna(0).sort_values(ascending=False)
-                st.caption(f"Ignored (under {money(min_holding)}, no target): "
-                           + ", ".join(f"{sym} {money(val)}" for sym, val in ign.items())
-                           + ". Change this in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--min-holding).")
+                st.caption(amount_note(f"Ignored (under {money(min_holding)}, no target): "
+                                       + ", ".join(f"{sym} {{{{{money(val)}}}}}" for sym, val in ign.items())
+                                       + ". Change this in [⚙️ Settings > Rebalancing](?go=settings-rebalancing--min-holding)."),
+                           unsafe_allow_html=True)
             if add > float(a.cash or 0) + 0.005:
                 st.warning(f"You're adding {money(add)}, more than the {money(float(a.cash or 0))} cash in this account. "
                            "Deposit the difference before placing the buys.")
@@ -1950,7 +1985,8 @@ with tab_dash:
                 if value > 0:
                     show_current_only(cur, label)
                 continue
-            changes, why = plan_group_trades(cur, tg, cash_in=deposits.get(a.id, 0.0), mode=mode, threshold=threshold)
+            changes, why = plan_group_trades(cur, tg, cash_in=deposits.get(a.id, 0.0), mode=mode, threshold=threshold,
+                                             unit=label.lower())
             trades = symbol_trades(changes, h, account=a.name, tax_type=a.tax_type, preferred=v["pref"], min_trade=min_trade)
             if value > 0 or len(trades):
                 after = values_after(cur, trades) if len(trades) else None
@@ -1967,8 +2003,8 @@ with tab_dash:
             if len(trades):
                 show_trades(trades, show_gain=a.tax_type != "roth")  # gains only matter in taxable accounts
                 buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
-                sells = -trades.loc[trades["Amount ($)"] < 0, "Amount ($)"].sum()
-                st.caption(f"Buys {money(buys)} · Sells {money(sells)}")
+                sells = abs(trades.loc[trades["Amount ($)"] < 0, "Amount ($)"].sum())
+                st.caption(amount_note(f"Buys {{{{{money(buys)}}}}} · Sells {{{{{money(sells)}}}}}"), unsafe_allow_html=True)
                 all_trades.append(trades)
             elif changes:
                 st.caption("All suggested trades are below your minimum trade size.")

@@ -2,6 +2,13 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- Rebalance: the suggested trades are easier to read: clear green and red in dark mode, sells shown as −$2,334.00, shorter notes that fit, and no Account and Tax columns (they're in the heading, and still in the CSV).
+- Rebalance: out-of-band lines are amber, and each account's heading says how many there are or "On target".
+- Rebalance: the cash needed to rebalance without selling takes one line per option.
+- Rebalance: the Overall table uses the full width, with the invested total above it and a shorter description.
+- Rebalance: dollar amounts stand out from the text around them, and the suggestions say "ticker" for accounts that target individual tickers.
+
 ## 1.10.5 (Dec 27)
 - Overview and Value over time: a very small change now shows as <0.01% instead of 0.00%.
 

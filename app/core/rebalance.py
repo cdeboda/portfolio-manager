@@ -99,6 +99,7 @@ def plan_group_trades(
     cash_in: float = 0.0,
     mode: str = "full",
     threshold: float = 5.0,
+    unit: str = "group",
 ) -> tuple[dict[str, float], str]:
     """Dollar change per group. Buys and sells net out to `cash_in` (the cash added to this rebalance).
 
@@ -106,6 +107,7 @@ def plan_group_trades(
                  plus cash_in. If nothing is out of band, only cash_in is invested, without selling.
     mode="deposits": never sell. cash_in goes to underweight groups, in proportion to how far
                  below target each one is.
+    `unit` is what the explanation calls a line: "group" or "ticker".
     Returns (changes, explanation).
     """
     cash_in = max(float(cash_in or 0.0), 0.0)
@@ -134,7 +136,7 @@ def plan_group_trades(
 
     if cash_in <= 0.005:
         if mode == "full":
-            return {}, "Every group is within the drift threshold. Add cash in the sidebar to get buy suggestions."
+            return {}, f"Every {unit} is within the drift threshold. Add cash in the sidebar to get buy suggestions."
         return {}, "No cash added. Enter an amount under Cash to add in the sidebar to get buy suggestions."
 
     shortfall = {g: max(0.0, targets[g] / 100 * total - float(current.get(g, 0.0))) for g in targets}
@@ -149,9 +151,9 @@ def plan_group_trades(
         rest = cash_in - need
         for g, pct in targets.items():
             changes[g] = changes.get(g, 0.0) + rest * pct / tsum
-    why = "Buy only, no sells: adding cash to underweight groups, in proportion to how far below target each one is."
+    why = f"Buy only, no sells: adding cash to underweight {unit}s, in proportion to how far below target each one is."
     if mode == "full":
-        why = "Every group is within the drift threshold, so only the added cash is invested (no sells)."
+        why = f"Every {unit} is within the drift threshold, so only the added cash is invested (no sells)."
     return changes, why
 
 
@@ -266,11 +268,11 @@ def symbol_trades(
             if tax_type == "roth":
                 note = "Inside Roth: no tax on this sale."
             elif gain is None:
-                note = "Taxable sale: add average cost to estimate the gain."
+                note = "Taxable sale: add average cost to see the gain."
             elif gain >= 0:
-                note = f"Taxable sale: est. realized gain ${gain:,.0f}. Check holding period (short vs long term)."
+                note = "Taxable gain: check if it's short or long term."
             else:
-                note = f"Taxable sale: est. realized loss ${-gain:,.0f}. Watch wash-sale rules if you rebuy within 30 days."
+                note = "Taxable loss: wash-sale rules apply if you rebuy within 30 days."
             rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note))
     cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
     return pd.DataFrame(rows, columns=cols)
