@@ -55,6 +55,7 @@ def goal_state(gp: dict, goal_date, today: pd.Timestamp | None = None) -> str:
         return "monthly"
     if gp.get("remaining") == 0:
         return "reached"
-    if goal_date and gp.get("months_left") is not None:
+    has_date = goal_date is not None and not pd.isna(goal_date) and bool(str(goal_date).strip())
+    if has_date and gp.get("months_left") is not None:
         return "passed" if pd.Timestamp(goal_date) < today else "due_this_month"
     return "no_date"

@@ -306,7 +306,7 @@ def goal_progress(value: float, goal: float | None, goal_date: str | None, today
     if goal and goal > 0:
         out["pct"] = min(value / goal, 1.0)
         out["remaining"] = max(goal - value, 0.0)
-        if goal_date:
+        if goal_date is not None and not pd.isna(goal_date) and str(goal_date).strip():
             end = pd.Timestamp(goal_date)
             months = (end.year - today.year) * 12 + (end.month - today.month)
             out["months_left"] = months

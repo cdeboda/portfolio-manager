@@ -1008,4 +1008,29 @@ def test_goal_state_dates():
     assert st_(500, "2025-06-30") == "passed"
     assert st_(500, "2027-06-30") == "monthly"
     assert st_(500, None) == "no_date"
+    assert st_(500, float("nan")) == "no_date"          # an empty date arrives from the db as NaN
+    assert goal_progress(500, 1000, float("nan"), today=today)["months_left"] is None
     assert st_(1000, "2026-12-01") == "reached"
+
+
+def test_overview_goal_without_date_shows_no_nan(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    from conftest import _real_init_db
+    monkeypatch.setattr(_db, "init_db", _real_init_db)
+    _empty_install(tmp_path, monkeypatch)
+    _db.set_setting("use_internet", "0")
+    a = _db.add_account("Saver", "1111", "taxable")
+    b = _db.add_account("Dated", "2222", "taxable")
+    _db.replace_holdings(a, pd.DataFrame([dict(symbol="SGOV", shares=5, price=70.0, avg_cost=None)]))
+    _db.replace_holdings(b, pd.DataFrame([dict(symbol="SGOV", shares=5, price=70.0, avg_cost=None)]))
+    _db.save_goals(pd.DataFrame([dict(id=a, goal_name="No date", goal_amount=1000.0, goal_date=None),
+                                 dict(id=b, goal_name="Dated", goal_amount=1000.0, goal_date="2030-06-30")]))
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60)
+    at.run()
+    assert not at.exception
+    caps = [c.value for c in at.caption]
+    assert not any("nan" in c for c in caps)
+    assert any("Add a goal date" in c for c in caps)
+    assert any("/month" in c for c in caps)
