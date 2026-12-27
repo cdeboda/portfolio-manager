@@ -1079,3 +1079,12 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     at.run()
     assert not at.exception
     assert any("since Jan 2, 2026" in c.value for c in at.caption)
+    b = _db.add_account("Roth", "2222", "roth")
+    _db.replace_holdings(b, pd.DataFrame([dict(symbol="VXUS", shares=10, price=60.0, avg_cost=None)]))
+    at = AppTest.from_file(app, default_timeout=60)
+    at.run()
+    at.selectbox(key="hist_acct").select("Individual").run()
+    assert not at.exception
+    assert any(c.value.startswith("Individual: +$1,100.00") for c in at.caption)   # 2000 -> 3100, Roth left out
+    at.selectbox(key="hist_acct").select("Roth").run()
+    assert any("Not enough days saved for Roth" in c.value for c in at.caption)

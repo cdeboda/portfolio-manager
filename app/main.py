@@ -135,6 +135,7 @@ def _sticky_tabs_css() -> None:
         font-size: 1.35rem; font-weight: 700; line-height: 1.3; margin: -3rem 2.5rem 0.6rem 0;  /* up into the empty header row */
     }}
     .st-key-settings_links {{ display: none !important; }}
+    .st-key-dsec_hist [data-testid="stElementToolbar"] {{ display: none; }}  /* it would cover the account picker */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] {{ padding-top: 3.75rem; }}
@@ -409,8 +410,8 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
 
 
-def value_history_box() -> None:
-    """Overview: total value of every account over time, from the snapshot saved each day the app is used."""
+def value_history_box(order: list[tuple[int, str]]) -> None:
+    """Overview: total value over time, of every account or one (`order` = (id, name) as All accounts lists them)."""
     import altair as alt
 
     with st.container(border=True, key="dsec_hist"):
@@ -421,11 +422,21 @@ def value_history_box() -> None:
             st.caption("This chart fills in as you use the app: it saves the total value of your accounts once a day, "
                        "so a line appears from your second day.")
             return
-        rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range",
-                                   label_visibility="collapsed") or "All"
-        s = summary.total_series(hist, rng)
+        names = dict(order)
+        if st.session_state.get("hist_acct") not in [ALL, *names.values()]:
+            st.session_state.pop("hist_acct", None)
+        c_rng, c_acct = st.columns([5, 2], vertical_alignment="center")
+        with c_rng:
+            rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range",
+                                       label_visibility="collapsed") or "All"
+        with c_acct:
+            pick = st.selectbox("Account", [ALL, *names.values()], key="hist_acct", label_visibility="collapsed",
+                                help="Show the total of every account, or just one. Only this chart changes.")
+        acct_id = next((i for i, nm in names.items() if nm == pick), None)
+        s = summary.total_series(hist, rng, account_id=acct_id)
         if len(s) < 2:
-            st.caption(f"Not enough days saved in the last {rng} yet. Choose All to see everything.")
+            who = "" if acct_id is None else f" for {pick}"
+            st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
             return
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
         tip = [alt.Tooltip("day:T", title="Date", format="%b %-d, %Y"), alt.Tooltip("total:Q", title="Total value", format="$,.2f")]
@@ -442,7 +453,7 @@ def value_history_box() -> None:
         ch = float(last["total"] - first["total"])
         pct = f" ({ch / first['total'] * 100:+.1f}%)" if first["total"] else ""
         sign = "+" if ch >= 0 else "−"
-        st.caption(f"{sign}{money(abs(ch))}{pct} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
+        st.caption(("" if acct_id is None else f"{pick}: ") + f"{sign}{money(abs(ch))}{pct} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
                    "change, so this is your total value, not your investment return.")
 
 
@@ -1981,7 +1992,8 @@ with tab_over:
                            "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
 
     if len(accounts):
-        value_history_box()
+        _order = [(r["id"], r["name"]) for r in summary.account_summary(accounts, holdings)["rows"]]
+        value_history_box(_order)
 
     # Savings goals: any account with a goal amount. Values come from the All accounts summary so both boxes agree.
     _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0

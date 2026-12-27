@@ -77,8 +77,11 @@ def history_changed(saved_today: pd.DataFrame, rows: list[dict]) -> bool:
 RANGES = {"1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
 
 
-def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None) -> pd.DataFrame:
-    """Total value per day (every account), as columns day (Timestamp) and total, limited to the range."""
+def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
+                 account_id: int | None = None) -> pd.DataFrame:
+    """Total value per day (every account, or just `account_id`), as columns day (Timestamp) and total, in the range."""
+    if history is not None and account_id is not None:
+        history = history[history["account_id"] == account_id]
     if history is None or not len(history):
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float)})
     h = history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
