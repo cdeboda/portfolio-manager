@@ -205,7 +205,9 @@ o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-
 o.innerHTML = "<h2 style='margin:0'>Portfolio Rebalancer has stopped</h2>"
   + "<p style='margin:0;opacity:.75'>You can close this tab. Your data is saved.</p>";
 d.body.appendChild(o);
-try { window.top.close(); } catch (e) {}
+// Close the tab from the page itself: a script in this frame isn't allowed to. Browsers allow it when the tab
+// has shown only this page (as the launcher opens it); otherwise the "has stopped" message above stays.
+const k = d.createElement("script"); k.textContent = "try { window.close(); } catch (e) {}"; d.body.appendChild(k);
 </script>""", height=1)
     quit_app.stop_soon()
     st.stop()
