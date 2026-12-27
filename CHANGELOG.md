@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.11.1 (Dec 27)
 - **Fixed:** Rebalance: when a group's sale is split across several tickers, none of the sales is under your minimum trade, unless that's all there is to sell.
 
 ## 1.11.0 (Dec 27)
