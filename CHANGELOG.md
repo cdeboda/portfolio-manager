@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.8.4 (Dec 26)
 - Settings moved from the tab bar to the bottom of the sidebar, above Quit.
 - Quit stops the app right away, with no confirmation step.
 - Quit also closes the browser tab (Brave, Chrome).
