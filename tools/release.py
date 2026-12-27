@@ -96,6 +96,10 @@ def data_copy(install: Path):
     folder = Path(tempfile.mkdtemp(prefix="pm-data-"))
     try:
         copy_db(install / "data" / "portfolio.db", folder / "portfolio.db")
+        c = sqlite3.connect(folder / "portfolio.db")
+        c.execute("DELETE FROM settings WHERE key = 'backup_folder'")  # its automatic backups stay in this folder
+        c.commit()
+        c.close()
         for f in (install / "data").glob("*.csv"):
             shutil.copy2(f, folder)
         yield folder

@@ -41,7 +41,8 @@ def copy_db(src: Path, dst: Path) -> None:
         sys.exit(f"No database at {src}")
     a, b = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True), sqlite3.connect(dst)
     a.backup(b)
-    for key, value in (("use_internet", "0"), ("auto_import", "0"), ("theme", "")):  # "" follows the browser
+    for key, value in (("use_internet", "0"), ("auto_import", "0"), ("theme", ""),  # "" follows the browser
+                       ("backup_folder", "")):  # never the real backups folder
         b.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
     b.commit()

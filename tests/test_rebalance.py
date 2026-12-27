@@ -1334,3 +1334,25 @@ def test_rebalance_holds_trades_back_without_a_price_and_warns_of_a_wash_sale(tm
     assert not at.exception and not at.error
     assert sum("Trades are held back" in w.value for w in at.warning) == 2
     assert any("totals here are too low" in w.value for w in at.warning)
+
+
+def test_a_split_sale_stays_at_or_above_the_minimum():
+    import random
+    from core.rebalance import _split_sale
+    assert _split_sale([100, 500], 110, 25) == [85, 25]         # not 100 and 10
+    assert _split_sale([30, 500], 40, 25) == [0, 40]            # can't be split: all from the one that can cover it
+    assert _split_sale([10, 500], 40, 25) == [0, 40]            # a small holding is left alone
+    assert _split_sale([10, 30], 40, 25) == [10, 30]            # selling out of the group sells everything
+    rnd = random.Random(7)
+    under = 0
+    for _ in range(5000):
+        values = [rnd.choice([rnd.uniform(1, 60), rnd.uniform(20, 900)]) for _ in range(rnd.randint(1, 6))]
+        amount = rnd.uniform(25, sum(values)) if sum(values) > 25 else sum(values)
+        out = _split_sale(values, amount, 25)
+        assert sum(out) == pytest.approx(amount) and all(-0.001 <= x <= v + 0.01 for x, v in zip(out, values))
+        small = [x for x in out if 0.005 < x < 24.99]
+        under += bool(small) and sum(v for v in values if v >= 25) >= amount
+    assert under < 50                                            # only when no split could avoid it
+    h = holdings([("A", "US Stocks", 1, 100, None), ("B", "US Stocks", 5, 99, None)])
+    tr = symbol_trades({"US Stocks": -505}, h, account="x", tax_type="roth", preferred={}, min_trade=25)
+    assert sorted(tr["Amount ($)"]) == [-480, -25]

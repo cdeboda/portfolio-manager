@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Fixed:** Rebalance: when a group's sale is split across several tickers, none of the sales is under your minimum trade, unless that's all there is to sell.
+
 ## 1.11.0 (Dec 27)
 - **New:** Automatic backups: a copy of your data is saved in the backups folder when the app opens, once a day. Settings > Backup sets how often, how many to keep and which folder, or turns it off.
 - **New:** Rebalance warns about a possible wash sale when one account is told to sell a ticker at a loss and another to buy it, with a stronger warning when the buy is in a Roth, where the loss could be gone for good.

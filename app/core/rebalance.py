@@ -324,11 +324,9 @@ def symbol_trades(
             lots = lots.sort_values(["gain_ratio", "value"], ascending=[True, False])
         else:
             lots = lots.sort_values("value", ascending=False)
-        for r in lots.itertuples():
-            if remaining < 0.005:
-                break
-            take = min(remaining, r.value)
-            remaining -= take
+        for r, take in zip(lots.itertuples(), _split_sale(list(lots["value"].astype(float)), remaining, min_trade)):
+            if take < 0.005:
+                continue
             shares = take / r.price if r.price else None
             gain = (r.price - r.avg_cost) * shares if tax_type == "taxable" and pd.notna(r.avg_cost) and shares else None
             if tax_type == "roth":
@@ -342,6 +340,36 @@ def symbol_trades(
             rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note))
     cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
     return pd.DataFrame(rows, columns=cols)
+
+
+def _split_sale(values: list[float], amount: float, min_trade: float) -> list[float]:
+    """How much to sell of each holding, taking them in the order given, so no sale is under `min_trade`.
+
+    The full amount always comes first (it pays for the buys): when only small holdings are left to sell, or
+    selling out of the whole group, a sale can still be smaller than the minimum.
+    """
+    def fill(allowed: list[bool]) -> list[float]:
+        left, out = amount, []
+        for v, ok in zip(values, allowed):
+            out.append(min(left, v) if ok and left > 0.005 else 0.0)
+            left -= out[-1]
+        return out
+
+    big = [v >= min_trade - 0.005 for v in values]
+    if sum(v for v, ok in zip(values, big) if ok) < amount - 0.005:
+        return fill([True] * len(values))
+    out = fill(big)
+    used = [i for i, x in enumerate(out) if x > 0.005]
+    if not used or out[used[-1]] >= min_trade - 0.005:
+        return out
+    last, short = used[-1], min_trade - out[used[-1]]
+    for i in reversed(used[:-1]):  # the last sale is too small: move some of an earlier one to it
+        if out[i] - short >= min_trade:
+            out[i] -= short
+            out[last] = min_trade
+            return out
+    one = next((i for i, v in enumerate(values) if v >= amount - 0.005), None)  # or sell it all from one holding
+    return [amount if i == one else 0.0 for i in range(len(values))] if one is not None else out
 
 
 def _buy_note(tax_type: str, sym: str | None, price: float | None) -> str:
