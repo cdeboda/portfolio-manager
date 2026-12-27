@@ -1895,6 +1895,16 @@ with tab_over:
                 "or add accounts in [⚙️ Settings > Accounts](?go=settings-accounts).")
     else:
         _sum = summary.account_summary(accounts, holdings)
+        # What to act on first: which accounts have drifted (same results and threshold as the Rebalance tab)
+        _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values()], threshold)
+        if _off:
+            _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
+            _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
+            st.warning(f"{_are} out of balance: {', '.join(_off)}. "
+                       f"See the suggested trades on the [Rebalance tab](#tab-rebalance){_pick}.")
+        elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
+            st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
+                       "[Rebalance tab](#tab-rebalance).")
         with st.container(border=True, key="dsec_all"):
             st.subheader("All accounts")
             left, right = st.columns([2, 3], vertical_alignment="top")
@@ -1924,15 +1934,6 @@ with tab_over:
             if len(_pend_o):
                 st.caption(f"{len(_pend_o)} imported holding(s) waiting for an account aren't counted. Sort them in "
                            "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
-        _off = summary.out_of_band_accounts([(v["a"].name, v["cur"], v["tg"]) for v in per_acct.values()], threshold)
-        if _off:
-            _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
-            _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
-            st.warning(f"{_are} out of balance: {', '.join(_off)}. "
-                       f"See the suggested trades on the [Rebalance tab](#tab-rebalance){_pick}.")
-        elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
-            st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
-                       "[Rebalance tab](#tab-rebalance).")
 
     # Savings goals: any account with a goal amount. Values come from the All accounts summary so both boxes agree.
     _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
