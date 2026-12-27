@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.10.0 (Dec 26)
 - **New:** Value over time chart on Overview: the total value of all your accounts, saved once a day while the app is open (each day keeps its latest values), with 1M, 3M, 1Y and All ranges and a picker to show one account.
 
 ## 1.9.1 (Dec 26)
