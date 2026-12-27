@@ -50,130 +50,130 @@ st.set_page_config(page_title="Portfolio Manager" + (f" {_ver}" if _ver not in (
 
 def _sticky_tabs_css() -> None:
     """Keep the tab bar and each tab's heading visible while scrolling."""
-    st.markdown(f"""<style>
+    st.markdown("""<style>
     /* The sticky bars take the page background from the app itself (every element between them and .stApp
        inherits it), so switching between light and dark mode updates them instantly with no hard-coded color. */
-    .stApp *:has([role="tablist"]), .stApp *:has(h2.sticky-tab-heading) {{ background-color: inherit; }}
+    .stApp *:has([role="tablist"]), .stApp *:has(h2.sticky-tab-heading) { background-color: inherit; }
     /* tab bar (Overview, Rebalance, ...) sticks just under Streamlit's top bar */
-    [data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"] {{
+    [data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"] {
         position: sticky; top: 3.75rem; z-index: 990; background-color: inherit;
-    }}
+    }
     /* each tab's main heading sticks just under the tab bar */
     [data-testid="stTabs"] [role="tabpanel"] [data-testid="stElementContainer"]:has(h2.sticky-tab-heading),
-    [data-testid="stTabs"] [role="tabpanel"] .element-container:has(h2.sticky-tab-heading) {{
+    [data-testid="stTabs"] [role="tabpanel"] .element-container:has(h2.sticky-tab-heading) {
         position: sticky; top: calc(3.75rem + 2.5rem); z-index: 980; background-color: inherit;
         padding-bottom: 0.6rem; margin-bottom: 0.5rem;
         border-bottom: 1px solid rgba(128, 128, 128, 0.28);
         box-shadow: 0 10px 12px -10px rgba(0, 0, 0, 0.3);  /* soft edge so scrolled content reads as underneath */
-    }}
-    h2.sticky-tab-heading {{ margin: 0; padding: 0.5rem 0 0.25rem 0; }}
+    }
+    h2.sticky-tab-heading { margin: 0; padding: 0.5rem 0 0.25rem 0; }
     /* A tab header with its account dropdown pinned beside the title */
-    .stApp *:has([class*="st-key-tabhdr_"]) {{ background-color: inherit; }}
+    .stApp *:has([class*="st-key-tabhdr_"]) { background-color: inherit; }
     /* the sticky box is the layout wrapper around the keyed container (the container itself fills it exactly) */
-    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stLayoutWrapper"]:has(> [class*="st-key-tabhdr_"]) {{
+    [data-testid="stTabs"] [role="tabpanel"] [data-testid="stLayoutWrapper"]:has(> [class*="st-key-tabhdr_"]) {
         position: sticky; top: calc(3.75rem + 2.5rem); z-index: 980; background-color: inherit;
         padding: 0.25rem 0 0.6rem 0; margin-bottom: 0.5rem;
         border-bottom: 1px solid rgba(128, 128, 128, 0.28);
         box-shadow: 0 10px 12px -10px rgba(0, 0, 0, 0.3);
-    }}
-    h2.pinned-tab-heading {{ margin: 0; padding: 0.5rem 0 0 0; }}
-    h2.pinned-tab-heading .tab-sub {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; }}
+    }
+    h2.pinned-tab-heading { margin: 0; padding: 0.5rem 0 0 0; }
+    h2.pinned-tab-heading .tab-sub { font-weight: 400; font-size: 0.72em; opacity: 0.65; }
     /* Tighter sidebar: less padding at the top, slimmer dividers, no gap for the hidden folder watcher */
-    [data-testid="stSidebarUserContent"] {{ padding-top: 1.5rem; }}
-    [data-testid="stSidebar"] hr {{ margin: 0.4rem 0; }}
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{ gap: 0.6rem; }}
+    [data-testid="stSidebarUserContent"] { padding-top: 1.5rem; }
+    [data-testid="stSidebar"] hr { margin: 0.4rem 0; }
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.6rem; }
     [data-testid="stSidebar"] [data-testid="stElementContainer"]:has(> :empty),
-    [data-testid="stSidebar"] [data-testid="stElementContainer"]:empty {{ display: none; }}
-    [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 {{ padding-top: 0.25rem; }}
-    h2.sticky-tab-heading .tab-sub {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; }}
+    [data-testid="stSidebar"] [data-testid="stElementContainer"]:empty { display: none; }
+    [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { padding-top: 0.25rem; }
+    h2.sticky-tab-heading .tab-sub { font-weight: 400; font-size: 0.72em; opacity: 0.65; }
     /* Main tabs: folder-style tabs; the selected one is filled with the theme color and joins the page */
-    .st-key-main_tabs > div > [role="tablist"], .st-key-main_tabs [data-baseweb="tab-list"] {{
+    .st-key-main_tabs > div > [role="tablist"], .st-key-main_tabs [data-baseweb="tab-list"] {
         gap: 0.3rem; padding: 0.35rem 0 0 0; border-bottom: 2px solid rgba(128, 128, 128, 0.35);
-    }}
-    .st-key-main_tabs [role="tab"] {{
+    }
+    .st-key-main_tabs [role="tab"] {
         padding: 0.45rem 1.1rem; height: auto; margin-bottom: -2px;
         border: 1px solid rgba(128, 128, 128, 0.3) !important; border-bottom: none !important;
         border-radius: 0.6rem 0.6rem 0 0; box-shadow: none !important;
         background-color: rgba(128, 128, 128, 0.08); transition: background-color 0.15s;
-    }}
-    .st-key-main_tabs [role="tab"] p {{ font-size: 1.05rem; }}
-    .st-key-main_tabs [role="tab"]:hover {{ background-color: rgba(128, 128, 128, 0.16); }}
-    .st-key-main_tabs [role="tab"][aria-selected="true"] {{
+    }
+    .st-key-main_tabs [role="tab"] p { font-size: 1.05rem; }
+    .st-key-main_tabs [role="tab"]:hover { background-color: rgba(128, 128, 128, 0.16); }
+    .st-key-main_tabs [role="tab"][aria-selected="true"] {
         background-color: currentColor; border-color: currentColor !important;  /* the tab's color is the theme color */
-    }}
-    .st-key-main_tabs [role="tab"][aria-selected="true"] p {{ color: #fff; font-weight: 700; }}
+    }
+    .st-key-main_tabs [role="tab"][aria-selected="true"] p { color: #fff; font-weight: 700; }
     .st-key-main_tabs [role="tab"]::after, .st-key-main_tabs [role="tab"]::before,
     .st-key-main_tabs .react-aria-SelectionIndicator,
-    .st-key-main_tabs [data-baseweb="tab-highlight"], .st-key-main_tabs [data-baseweb="tab-border"] {{ display: none; }}
+    .st-key-main_tabs [data-baseweb="tab-highlight"], .st-key-main_tabs [data-baseweb="tab-border"] { display: none; }
     /* Hide Streamlit's own top-right menu (its theme picker would override Settings > Appearance) and Deploy button */
-    [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], .stAppDeployButton {{ display: none !important; }}
+    [data-testid="stMainMenu"], [data-testid="stAppDeployButton"], .stAppDeployButton { display: none !important; }
     /* Cash to add: the Available cash link sits right under its entry box */
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] {{ gap: 0.25rem; }}
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] .cash-acct {{ font-size: 0.875rem; line-height: 1.5rem; }}
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] { gap: 0.25rem; }
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] .cash-acct { font-size: 0.875rem; line-height: 1.5rem; }
     [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stMarkdownContainer"],
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stMarkdownContainer"] p {{
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stMarkdownContainer"] p {
         margin: 0; padding: 0;
-    }}
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stElementContainer"] {{ margin: 0; }}
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"]:last-child [data-testid="stButton"] {{
+    }
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"] [data-testid="stElementContainer"] { margin: 0; }
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] [data-testid="stColumn"]:last-child [data-testid="stButton"] {
         display: flex; justify-content: flex-end;
-    }}
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] {{ min-height: 0; padding: 0; }}
-    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] p {{ font-size: 0.8rem; line-height: 1.5rem; margin: 0; }}
-    [data-testid="stSidebar"] .st-key-refresh_box {{ gap: 0.2rem; }}
+    }
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] { min-height: 0; padding: 0; }
+    [data-testid="stSidebar"] [class*="st-key-cashbox_"] button[kind="tertiary"] p { font-size: 0.8rem; line-height: 1.5rem; margin: 0; }
+    [data-testid="stSidebar"] .st-key-refresh_box { gap: 0.2rem; }
     /* Overview and Rebalance sections: bordered cards with a shaded header band, kept compact */
-    [class*="st-key-dsec_"] {{ padding: .75rem .9rem .5rem !important; gap: .6rem; }}
-    [class*="st-key-dsec_"] [data-testid="stHeading"] h3 {{
+    [class*="st-key-dsec_"] { padding: .75rem .9rem .5rem !important; gap: .6rem; }
+    [class*="st-key-dsec_"] [data-testid="stHeading"] h3 {
         background: rgba(128, 128, 128, .12); border-radius: .5rem;
         padding: .4rem .75rem !important; margin: 0 0 .5rem !important;
-    }}
-    [class*="st-key-dsec_"] [data-testid="stHeading"] {{ margin: 0 !important; }}
-    [class*="st-key-dsec_"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {{ margin-bottom: 0 !important; }}
+    }
+    [class*="st-key-dsec_"] [data-testid="stHeading"] { margin: 0 !important; }
+    [class*="st-key-dsec_"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] { margin-bottom: 0 !important; }
     /* "Target by" sits right above its choices */
-    [class*="st-key-dsec_"] [data-testid="stRadioGroup"] {{ min-height: 0 !important; padding-top: 0 !important; }}
-    [data-testid="stSidebar"] .sb-app-name {{
+    [class*="st-key-dsec_"] [data-testid="stRadioGroup"] { min-height: 0 !important; padding-top: 0 !important; }
+    [data-testid="stSidebar"] .sb-app-name {
         font-size: 1.35rem; font-weight: 700; line-height: 1.3; margin: -3rem 2.5rem 0.6rem 0;  /* up into the empty header row */
-    }}
-    .st-key-settings_links {{ display: none !important; }}
-    .st-key-dsec_hist [data-testid="stElementToolbar"] {{ display: none; }}  /* it would cover the account picker */
-    .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText {{ font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }}  /* account shown, faded like the tab headings */
+    }
+    .st-key-settings_links { display: none !important; }
+    .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
+    .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
-    [data-testid="stMainBlockContainer"] {{ padding-top: 3.75rem; padding-bottom: 1rem; }}  /* and no empty scroll past the last section */
+    [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
     [data-testid="stLayoutWrapper"]:has(> .st-key-settings_links),
-    [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) {{ display: none; }}
+    [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) { display: none; }
     /* Getting started steps above the tabs */
-    .st-key-getting_started {{ border: 1px solid rgba(128, 128, 128, .3); border-radius: .7rem;
-        padding: .6rem .9rem .2rem; margin-bottom: .4rem; }}
-    .st-key-getting_started .gs-title {{ font-weight: 700; font-size: .95rem; margin-bottom: .35rem; }}
-    [class*="st-key-gstep_"] button {{ min-height: 0; padding: .15rem .65rem .15rem .55rem; border-radius: 1rem;
-        background: rgba(128, 128, 128, .12); font-size: .85rem; }}
-    [class*="st-key-gstep_"] button p {{ font-size: .85rem; }}
-    [class*="st-key-gstep_done_"] button {{ opacity: .65; }}
-    [class*="st-key-gstep_"][class*="_on_"] button {{ outline: 2px solid currentColor; outline-offset: -1px; opacity: 1; }}
-    [class*="st-key-gstep_"][class*="_on_"] button p {{ font-weight: 600; }}
-    .st-key-gs_steps {{ flex-wrap: wrap; row-gap: .35rem; }}
-    .st-key-gs_back button {{ min-height: 0; padding: 0; font-size: .85rem; }}
+    .st-key-getting_started { border: 1px solid rgba(128, 128, 128, .3); border-radius: .7rem;
+        padding: .6rem .9rem .2rem; margin-bottom: .4rem; }
+    .st-key-getting_started .gs-title { font-weight: 700; font-size: .95rem; margin-bottom: .35rem; }
+    [class*="st-key-gstep_"] button { min-height: 0; padding: .15rem .65rem .15rem .55rem; border-radius: 1rem;
+        background: rgba(128, 128, 128, .12); font-size: .85rem; }
+    [class*="st-key-gstep_"] button p { font-size: .85rem; }
+    [class*="st-key-gstep_done_"] button { opacity: .65; }
+    [class*="st-key-gstep_"][class*="_on_"] button { outline: 2px solid currentColor; outline-offset: -1px; opacity: 1; }
+    [class*="st-key-gstep_"][class*="_on_"] button p { font-weight: 600; }
+    .st-key-gs_steps { flex-wrap: wrap; row-gap: .35rem; }
+    .st-key-gs_back button { min-height: 0; padding: 0; font-size: .85rem; }
     /* Sidebar footer (disclaimer + version) sits at the bottom of the sidebar, or right after the rest if it scrolls */
-    [data-testid="stSidebarContent"] {{ display: flex; flex-direction: column; }}
-    [data-testid="stSidebarUserContent"] {{ flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }}
-    [data-testid="stSidebarUserContent"] > div {{ flex: 1 0 auto; display: flex; flex-direction: column; }}
-    [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] {{ flex: 1 0 auto; }}
+    [data-testid="stSidebarContent"] { display: flex; flex-direction: column; }
+    [data-testid="stSidebarUserContent"] { flex: 1 0 auto; display: flex; flex-direction: column; padding-bottom: 1rem !important; }
+    [data-testid="stSidebarUserContent"] > div { flex: 1 0 auto; display: flex; flex-direction: column; }
+    [data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] { flex: 1 0 auto; }
     [data-testid="stSidebar"] [data-testid="stLayoutWrapper"]:has(> .st-key-sb_bottom),
-    [data-testid="stSidebar"] .st-key-sb_bottom {{ margin-top: auto; }}
-    .st-key-sb_bottom {{ gap: .4rem; }}
-    .st-key-sb_footer {{ border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; }}
+    [data-testid="stSidebar"] .st-key-sb_bottom { margin-top: auto; }
+    .st-key-sb_bottom { gap: .4rem; }
+    .st-key-sb_footer { border-top: 1px solid rgba(128, 128, 128, .25); padding-top: .6rem; }
     /* Row spacing matches RFP Builder; this beats the sidebar-wide 0.6rem block gap above */
-    [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer {{ gap: .2rem; }}
+    [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer { gap: .2rem; }
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
-    .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
-    .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
-    .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
+    .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
+    .st-key-sidebar_version button p { font-size: 0.75rem; }
+    .st-key-sidebar_version button:hover { opacity: 0.9; text-decoration: underline; }
     /* Settings and Quit sit under the version line, the same small size and faded look */
-    .st-key-open_settings button, .st-key-quit_btn button {{ min-height: 0; padding: 0; opacity: 0.55; }}
+    .st-key-open_settings button, .st-key-quit_btn button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-open_settings button p, .st-key-open_settings button span,
-    .st-key-quit_btn button p, .st-key-quit_btn button span {{ font-size: 0.75rem; }}
-    .st-key-open_settings button:hover, .st-key-quit_btn button:hover {{ opacity: 0.9; }}
+    .st-key-quit_btn button p, .st-key-quit_btn button span { font-size: 0.75rem; }
+    .st-key-open_settings button:hover, .st-key-quit_btn button:hover { opacity: 0.9; }
     </style>""", unsafe_allow_html=True)
 
 

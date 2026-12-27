@@ -280,7 +280,6 @@ def test_migration_moves_old_cash_holding(tmp_path, monkeypatch):
 
 
 def test_cash_v2_migration(tmp_path, monkeypatch):
-    import sqlite3
     path = tmp_path / "v1.db"
     monkeypatch.setenv("PORTFOLIO_DB", str(path))
     db.init_db()
