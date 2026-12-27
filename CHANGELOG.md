@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - Rebalance: each account's status is at the right end of its heading, and "On target" is green.
+- Cash to add: a "Clear" link next to the available cash sets the box back to 0; it shows only when an amount is entered.
 
 ## 1.10.7 (Dec 27)
 - Rebalance: a suggested buy in a group with no preferred ticker now names the ticker you hold most of there, with its price and share count, instead of "None".

@@ -1661,13 +1661,18 @@ with st.sidebar:
         if _picked != "All accounts" and a.name != _picked:
             continue
         with st.container(key=f"cashbox_{a.id}"):  # account name + clickable available cash on one line, box below
-            n_col, c_col = st.columns([1, 1], vertical_alignment="center", gap="small")
+            has_amount = bool(st.session_state.get(f"dep_{a.id}"))
+            n_col, c_col = st.columns([1, 2] if has_amount else [1, 1], vertical_alignment="center", gap="small")
             n_col.markdown(f'<div class="cash-acct">{a.name} ($)</div>', unsafe_allow_html=True)
-            c_col.button(
+            links = c_col.container(horizontal=True, horizontal_alignment="right", gap="small", key=f"cashlinks_{a.id}")
+            links.button(
                 f"{money(float(a.cash or 0))} available", key=f"usecash_{a.id}", type="tertiary",
                 on_click=_set_cash_to_add, args=(a.id, float(a.cash or 0)), disabled=not a.cash,
                 help="Uninvested cash in this account. Click to put it in the box below.",
             )
+            if has_amount:
+                links.button("Clear", key=f"clearcash_{a.id}", type="tertiary", on_click=_set_cash_to_add,
+                             args=(a.id, 0.0), help="Sets the box below back to 0.")
             deposits[a.id] = st.number_input(
                 f"{a.name} ($)", min_value=0.0, step=100.0, key=f"dep_{a.id}", label_visibility="collapsed",
             )
