@@ -1962,12 +1962,15 @@ with tab_dash:
                 n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
                 state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:gray[On target]]"
             st.subheader(f"{a.name} · {tax}{state}", anchor=False)
-            target_by_radio(int(a.id), a.target_by, "dash")
             add = float(deposits.get(a.id, 0.0))
             cash_note = f"Invested {{{{{money(value)}}}}} · Uninvested cash {{{{{money(float(a.cash or 0))}}}}} (not counted)"
             if add:
                 cash_note += f" · Adding {{{{{money(add)}}}}} to this rebalance"
-            st.caption(amount_note(cash_note), unsafe_allow_html=True)
+            # the cash line sits level with the Groups / Individual tickers choices (below them in a narrow window)
+            with st.container(horizontal=True, vertical_alignment="bottom", horizontal_alignment="distribute"):
+                with st.container(width="content"):
+                    target_by_radio(int(a.id), a.target_by, "dash")
+                st.caption(amount_note(cash_note), unsafe_allow_html=True, width="content")
             ign = v["ignored"]
             if len(ign):
                 ign = ign.groupby("symbol")["value"].sum().fillna(0).sort_values(ascending=False)

@@ -7,6 +7,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - Rebalance: out-of-band lines are amber, and each account's heading says how many there are or "On target".
 - Rebalance: the cash needed to rebalance without selling takes one line per option.
 - Rebalance: the Overall table uses the full width, with the invested total above it and a shorter description.
+- Rebalance: each account's invested and uninvested cash are on the same line as the Groups / Individual tickers choice.
 - Rebalance: dollar amounts stand out from the text around them, and the suggestions say "ticker" for accounts that target individual tickers.
 
 ## 1.10.5 (Dec 27)
