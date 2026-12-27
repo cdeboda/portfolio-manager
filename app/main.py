@@ -142,6 +142,7 @@ def _sticky_tabs_css() -> None:
     .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
     /* faded lines with a change in them: fade the text, not the whole line, so the colored change stays clear */
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
+    .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
     /* No empty space above the tabs: the main area starts right under Streamlit's top bar (3.75rem, where the
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
@@ -2008,12 +2009,12 @@ with tab_over:
                 st.metric("Total value", money(_sum["total"]),
                           help="Every account, including savings goals and accounts that aren't rebalanced, "
                                "plus uninvested cash.")
-                _line = f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}"
                 _days = summary.total_series(db.history_df())
                 if len(_days) > 1:  # the change since the last saved day, as in the Value over time hover box
                     _last = summary.hover_lines(_days.tail(2))[0].iloc[-1]
-                    _line = f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}<br>{_line}"
-                st.caption(_line.replace("$", "\\$"), unsafe_allow_html=True)
+                    with st.container(key="total_change"):
+                        st.caption(f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}", unsafe_allow_html=True)
+                st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
             with right:
                 lines = []
                 for r in _sum["rows"]:
