@@ -1949,6 +1949,7 @@ with tab_dash:
 with tab_over:
     import html as _html
     tab_heading("Overview")
+    goal_accts = accounts[accounts["goal_amount"].fillna(0).astype(float) > 0]  # savings goals: any account with a goal amount
     if not len(accounts):
         st.info("No accounts yet. Import a holdings file in [⚙️ Settings > Import](?go=settings-import), "
                 "or add accounts in [⚙️ Settings > Accounts](?go=settings-accounts).")
@@ -1964,9 +1965,13 @@ with tab_over:
         elif any(v["tg"] and float(v["cur"].sum()) > 0 for v in per_acct.values()):
             st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
                        "[Rebalance tab](#tab-rebalance).")
-        with st.container(border=True, key="dsec_all"):
+        # With savings goals, All accounts and Savings goals sit side by side at the same height (total above the
+        # account list, as half the width is too tight for both); without any, All accounts has the full width.
+        _split = len(goal_accts) > 0
+        _all_col, _goal_col = st.columns(2) if _split else (st.container(), None)
+        with _all_col, st.container(border=True, key="dsec_all", height="stretch" if _split else "content"):
             st.subheader("All accounts")
-            left, right = st.columns([2, 3], vertical_alignment="top")
+            left, right = (st.container(), st.container()) if _split else st.columns([2, 3], vertical_alignment="top")
             with left:
                 st.metric("Total value", money(_sum["total"]),
                           help="Every account, including savings goals and accounts that aren't rebalanced, "
@@ -1998,20 +2003,16 @@ with tab_over:
         _order = [(r["id"], r["name"]) for r in summary.account_summary(accounts, holdings)["rows"]]
         value_history_box(_order)
 
-    # Savings goals: any account with a goal amount. Values come from the All accounts summary so both boxes agree.
-    _has_goal = accounts["goal_amount"].fillna(0).astype(float) > 0
-    goal_accts = accounts[_has_goal]
-    _sum_by_id = {r["id"]: r for r in summary.account_summary(accounts, holdings)["rows"]} if len(goal_accts) else {}
-
+    # Savings goals, beside All accounts. Values come from the All accounts summary so both boxes agree.
     if len(goal_accts):
-        with st.container(border=True, key="dsec_goals"):
+        _sum_by_id = {r["id"]: r for r in _sum["rows"]}
+        with _goal_col, st.container(border=True, key="dsec_goals", height="stretch"):
             st.subheader("Savings goals")
-            cols = st.columns(max(len(goal_accts), 1))
-            for col, a in zip(cols, goal_accts.itertuples()):
+            for a in goal_accts.itertuples():
                 row = _sum_by_id.get(int(a.id), {})
                 value = row.get("value", 0.0)
                 gp = goal_progress(value, a.goal_amount, a.goal_date)
-                with col:
+                with st.container():
                     label = a.goal_name if isinstance(a.goal_name, str) and a.goal_name.strip() else a.name
                     num = f" ({a.number})" if isinstance(a.number, str) and a.number else ""
                     st.metric(f"{label}{num}", money(value), help=", ".join(row.get("symbols", [])) or None)
