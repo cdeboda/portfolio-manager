@@ -160,8 +160,9 @@ def _sticky_tabs_css() -> None:
     .st-key-sidebar_version button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-sidebar_version button p {{ font-size: 0.75rem; }}
     .st-key-sidebar_version button:hover {{ opacity: 0.9; text-decoration: underline; }}
-    /* Settings sits under the version line in normal text; Quit below it, small and faded */
+    /* Settings sits under the version line, the same small size; Quit below it, small and faded */
     .st-key-open_settings button {{ min-height: 0; padding: 0; }}
+    .st-key-open_settings button p, .st-key-open_settings button span {{ font-size: 0.75rem; }}
     .st-key-quit_btn button {{ min-height: 0; padding: 0; opacity: 0.55; }}
     .st-key-quit_btn button p, .st-key-quit_btn button span {{ font-size: 0.75rem; }}
     .st-key-quit_btn button:hover {{ opacity: 0.9; }}
