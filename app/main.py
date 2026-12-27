@@ -322,6 +322,10 @@ def by_theme(light: str, dark: str) -> str:
     return dark if (st.context.theme.type if chosen == "system" else chosen) == "dark" else light
 
 
+def faded_color() -> str:
+    return by_theme("#8a8a8a", "#8f8f8f")
+
+
 def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
     t = table.copy()
     t["Status"] = t["Out of band"].map({True: "⚠️ Out of band", False: "OK"})
@@ -345,7 +349,7 @@ def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
         i = cols.index("Target %") + 1
         cols[i:i] = ["Current → after %", "Drift → after (pts)"]
     warn = f"color: {by_theme('#b45309', '#fbbf24')}; font-weight: 600"
-    faded = f"color: {by_theme('#8a8a8a', '#8f8f8f')}"
+    faded = f"color: {faded_color()}"
     drift_col = "Drift → after (pts)" if "Drift → after (pts)" in cols else "Drift (pts)"
 
     def _row_style(row: pd.Series) -> list[str]:
@@ -560,16 +564,19 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
                      column_config={"Value": MONEY, "% of holdings": PCT})
 
 
-def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None, **kwargs):
+def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None,
+                    faded: str | None = None, **kwargs):
     """A data_editor that saves itself after each change (no Save button).
 
     `check(edited)` returns a reason the table can't be saved yet (e.g. a new row with no name), or None.
     `save(edited)` writes it and returns a short message. After saving the editor starts fresh from the database.
     With `confirm_deletes`, removing rows waits for a confirm click (used for accounts, which take holdings with them).
+    `faded` is a read-only column to fade, so it doesn't look like one to fill in.
     """
     ver_key = f"{key_base}__ver"
     key = f"{key_base}__{st.session_state.get(ver_key, 0)}"
-    edited = st.data_editor(data, key=key, **kwargs)
+    shown = data.style.set_properties(subset=[faded], color=faded_color()) if faded else data
+    edited = st.data_editor(shown, key=key, **kwargs)
     state = st.session_state.get(key) or {}
     if not (state.get("edited_rows") or state.get("added_rows") or state.get("deleted_rows")):
         return edited
@@ -2245,7 +2252,7 @@ with tab_targets:
                              "Current %": [float(_cur_pct.get(g, 0.0)) for g in groups["name"]],
                              "Target %": [current_t.get(g, 0.0) for g in groups["name"]]})
         t_edit = autosave_editor(t_df, f"t_edit_{scope}_{copy_from}", _save_targets, _check_targets,
-                                 hide_index=True, disabled=["Group", "Current %"],
+                                 hide_index=True, disabled=["Group", "Current %"], faded="Current %",
                                  column_config={"Current %": cur_col, "Target %": pct_col})
     else:
         current_t = db.get_ticker_targets(scope) if copy_from == "(no)" else db.get_ticker_targets(scopes[copy_from])
@@ -2259,7 +2266,7 @@ with tab_targets:
         st.caption("Add a row to target a ticker you don't own yet; buys go straight into it. "
                    "Leave a ticker at 0 to sell out of it in a full rebalance.")
         t_edit = autosave_editor(t_df, f"tt_edit_{scope}_{copy_from}", _save_targets, _check_targets,
-                                 hide_index=True, num_rows="dynamic", disabled=["Current %"],
+                                 hide_index=True, num_rows="dynamic", disabled=["Current %"], faded="Current %",
                                  column_config={"Ticker": st.column_config.TextColumn(required=True),
                                                 "Current %": cur_col, "Target %": pct_col})
 
