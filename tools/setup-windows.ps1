@@ -1,4 +1,4 @@
-# Sets up the bundled Python for Portfolio Rebalancer after downloading the app from GitHub.
+# Sets up the bundled Python for Portfolio Manager after downloading the app from GitHub.
 # Run it with "Setup.bat" in the main folder (double-click). It needs internet and takes a few minutes.
 # It makes the same python\ folder as the full Windows zip: Python 3.13 from NuGet plus the exact
 # libraries in tools\requirements-windows.txt. Nothing is installed on the PC itself.
@@ -11,7 +11,7 @@ $Root = Split-Path -Parent $PSScriptRoot
 $Py = Join-Path $Root 'python'
 $Tmp = Join-Path $env:TEMP ("pr-setup-" + [guid]::NewGuid().ToString('N'))
 
-if (-not [Environment]::Is64BitOperatingSystem) { throw 'Portfolio Rebalancer needs 64-bit Windows.' }
+if (-not [Environment]::Is64BitOperatingSystem) { throw 'Portfolio Manager needs 64-bit Windows.' }
 if (Test-Path (Join-Path $Py 'python.exe')) {
     Write-Host 'The python folder is already set up. Delete it first to set it up again.'
     exit 0
@@ -65,7 +65,7 @@ try {
 
     New-Item -ItemType Directory -Path (Join-Path $Root 'data') -Force | Out-Null
     Write-Host ''
-    Write-Host 'Done. Start the app with "Portfolio Rebalancer.bat".'
+    Write-Host 'Done. Start the app with "Portfolio Manager.bat".'
 }
 catch {
     Write-Host ''

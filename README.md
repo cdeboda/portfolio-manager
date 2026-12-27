@@ -1,23 +1,23 @@
-# Portfolio Rebalancer
+# Portfolio Manager
 
 A local Streamlit app that **suggests** rebalancing trades for your accounts. It never connects to a broker and never places orders. Everything is stored in one local SQLite file, `data\portfolio.db` in the portable app. Run from source, it's `portfolio.db` in the `app` folder unless `PORTFOLIO_DB` points elsewhere.
 
 ## Portable app (start here)
 
 1. Unzip this folder anywhere (Desktop, Documents, a USB stick). Keep the folder together.
-2. Double-click **Portfolio Rebalancer.bat**.
+2. Double-click **Portfolio Manager.bat**.
 3. Your browser opens at http://localhost:8765 as soon as the app is ready.
 4. To stop the app, click **Quit** at the bottom of the sidebar, which also closes the browser tab. Closing the black command window works too.
 
 Nothing is installed on the PC. Python and every library live in the `python` folder. Your accounts, holdings, targets and settings are saved in `data\portfolio.db`: back up or copy that one file to keep your data.
 
-**Updating:** unzip the app update into this folder and let it replace the files it contains. Keep the `data` folder. The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`.
+**Updating:** unzip the app update into this folder and let it replace the files it contains. Keep the `data` folder. (Before 1.9.0 the app was called Portfolio Rebalancer: after updating, you can delete the old `Portfolio Rebalancer.bat`.) The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`.
 
 If Windows SmartScreen warns about the .bat file, choose "More info" then "Run anyway".
 
 ## Setting it up from GitHub
 
-The repository leaves out the bundled Python (it's large). Either download the ready-to-run full zip from the repository's Releases page, or, after downloading the code, double-click `Setup.bat` in the main folder. It downloads the same Python and libraries the full zip uses into a `python` folder (a few minutes, internet needed; nothing is installed on the PC). Then start the app with `Portfolio Rebalancer.bat`.
+The repository leaves out the bundled Python (it's large). Either download the ready-to-run full zip from the repository's Releases page, or, after downloading the code, double-click `Setup.bat` in the main folder. It downloads the same Python and libraries the full zip uses into a `python` folder (a few minutes, internet needed; nothing is installed on the PC). Then start the app with `Portfolio Manager.bat`.
 
 ## Run it from source (optional)
 

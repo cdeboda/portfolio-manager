@@ -1,6 +1,6 @@
 """Opens the browser once the app's server answers, so the first page never shows "can't connect".
 
-Started in the background by "Portfolio Rebalancer.bat". Gives up quietly after 2 minutes."""
+Started in the background by "Portfolio Manager.bat". Gives up quietly after 2 minutes."""
 import sys
 import time
 import urllib.request

@@ -1,4 +1,4 @@
-"""Portfolio rebalancer: a local Streamlit app that SUGGESTS trades. It never places them.
+"""Portfolio Manager: a local Streamlit app that SUGGESTS trades. It never places them.
 
 Run:  streamlit run main.py
 """
@@ -44,7 +44,7 @@ def app_version() -> tuple[str, str]:
 
 
 _ver = app_version()[0]
-st.set_page_config(page_title="Portfolio Rebalancer" + (f" {_ver}" if _ver not in ("development copy", "unknown") else ""),
+st.set_page_config(page_title="Portfolio Manager" + (f" {_ver}" if _ver not in ("development copy", "unknown") else ""),
                    layout="wide")
 
 
@@ -194,8 +194,8 @@ _sticky_tabs_css()
 db.init_db()
 
 if st.session_state.get("quitting"):  # Quit was clicked: show a stopped page, then stop the app
-    st.subheader("Portfolio Rebalancer has stopped")
-    st.write("You can close this tab. Your data is saved. To start the app again, open Portfolio Rebalancer.bat.")
+    st.subheader("Portfolio Manager has stopped")
+    st.write("You can close this tab. Your data is saved. To start the app again, open Portfolio Manager.bat.")
     st.iframe("""<script>
 const d = window.parent.document;
 const s = d.createElement("style");  // hide Streamlit's "Connection error" box once the server is gone
@@ -205,7 +205,7 @@ const o = d.createElement("div");
 o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;"
   + "flex-direction:column;gap:.5rem;font-family:sans-serif;text-align:center;padding:2rem;"
   + "background:" + getComputedStyle(d.body).backgroundColor + ";color:" + getComputedStyle(d.body).color;
-o.innerHTML = "<h2 style='margin:0'>Portfolio Rebalancer has stopped</h2>"
+o.innerHTML = "<h2 style='margin:0'>Portfolio Manager has stopped</h2>"
   + "<p style='margin:0;opacity:.75'>You can close this tab. Your data is saved.</p>";
 d.body.appendChild(o);
 // Close the tab from the page itself: a script in this frame isn't allowed to. Browsers allow it when the tab
@@ -1430,7 +1430,7 @@ def _settings_data() -> None:
 def _settings_about() -> None:
     ver, released = app_version()
     st.subheader("About")
-    st.markdown(f"**Portfolio Rebalancer {ver}**" + (f" · released {released}" if released else ""))
+    st.markdown(f"**Portfolio Manager {ver}**" + (f" · released {released}" if released else ""))
     st.caption("Suggests rebalancing trades for your accounts. It never connects to a broker and never "
                "places orders: you place any trades yourself.")
     if db.get_setting("setup_hidden", "0") == "1" and not all(x["done"] for x in setup_steps() if not x["optional"]):
@@ -1526,7 +1526,7 @@ with st.sidebar:
         if res["error"]:
             st.warning(res["error"])
 
-    st.markdown('<div class="sb-app-name">Portfolio Rebalancer</div>', unsafe_allow_html=True)
+    st.markdown('<div class="sb-app-name">Portfolio Manager</div>', unsafe_allow_html=True)
     if "mode_label" not in st.session_state:
         _m = db.get_setting("default_mode", MODES[0])
         st.session_state["mode_label"] = _m if _m in MODES else MODES[0]
@@ -1581,7 +1581,7 @@ with st.sidebar:
         with st.container(key="sb_footer"):
             _ver, _rel = app_version()
             with st.container(key="sidebar_version"):
-                st.button(f"Portfolio Rebalancer {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
+                st.button(f"Portfolio Manager {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
                           help="About this version", key="version_about",
                           on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
             st.button("Settings", key="open_settings", type="tertiary", icon=":material/settings:", help="Settings",

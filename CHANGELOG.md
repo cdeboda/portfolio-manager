@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **New:** Overview tab, which the app opens on: the total value of every account (invested and cash), one line per account with its share, which accounts are out of balance, and your savings goals.
+- The app is now called Portfolio Manager, and the launcher is Portfolio Manager.bat. Your data stays as it is, and you can delete the old Portfolio Rebalancer.bat after updating.
 - The Dashboard tab is now called Rebalance and comes after Sectors (tabs: Overview, Sectors, Rebalance, Holdings, Targets). It shows just the overall view and each account's trades. The Not rebalanced box is gone; those accounts are marked in the Overview list.
 
 ## 1.8.6 (Dec 26)

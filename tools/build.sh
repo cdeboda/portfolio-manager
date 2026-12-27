@@ -14,7 +14,7 @@ PY_VERSION="3.13.17"   # Windows Python from NuGet (package "python"); keep the 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/.build-cache"
 DIST="$ROOT/dist"
-APP="$DIST/Portfolio Rebalancer"
+APP="$DIST/Portfolio Manager"
 WITH_README=0; WITH_BAT=0
 for a in "$@"; do
   case "$a" in
@@ -27,7 +27,7 @@ PYTHON="${PYTHON:-python3}"
 "$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 13), "Python 3.13 is needed to precompile the bundle"'
 
 VERSION="$(sed -n 1p "$ROOT/app/VERSION.txt")"
-echo "Building Portfolio Rebalancer $VERSION"
+echo "Building Portfolio Manager $VERSION"
 
 # 1. Bundled Python (rebuilt only when missing; delete .build-cache/python to force a fresh one)
 PYDIR="$CACHE/python"
@@ -66,7 +66,7 @@ fi
 # 2. Assemble the app folder
 rm -rf "$DIST"; mkdir -p "$APP/data"
 cp -R "$PYDIR" "$APP/python"
-cp "$ROOT/Portfolio Rebalancer.bat" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$APP/"
+cp "$ROOT/Portfolio Manager.bat" "$ROOT/README.md" "$ROOT/CHANGELOG.md" "$APP/"
 cp -R "$ROOT/app" "$APP/app"
 find "$APP/app" \( -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} +
 printf '%s\n%s\n' "$VERSION" "$(date +%Y-%m-%d)" > "$APP/app/VERSION.txt"
@@ -76,13 +76,13 @@ touch "$APP/data/.keep"
 cd "$APP"
 EXTRA=()
 [ "$WITH_README" = 1 ] && EXTRA+=("README.md")
-[ "$WITH_BAT" = 1 ] && EXTRA+=("Portfolio Rebalancer.bat")
-zip -qr -9 "$DIST/Portfolio-Rebalancer-App-Update-$VERSION.zip" app CHANGELOG.md "${EXTRA[@]}"
+[ "$WITH_BAT" = 1 ] && EXTRA+=("Portfolio Manager.bat")
+zip -qr -9 "$DIST/Portfolio-Manager-App-Update-$VERSION.zip" app CHANGELOG.md "${EXTRA[@]}"
 cd "$DIST"
-zip -qr -9 "$DIST/Portfolio-Rebalancer-Windows-$VERSION.zip" "Portfolio Rebalancer"
+zip -qr -9 "$DIST/Portfolio-Manager-Windows-$VERSION.zip" "Portfolio Manager"
 
 # Safety check: the data folder must hold only the placeholder
-if unzip -Z1 "$DIST/Portfolio-Rebalancer-Windows-$VERSION.zip" | grep '^Portfolio Rebalancer/data/.' | grep -qv '/data/\.keep$'; then
+if unzip -Z1 "$DIST/Portfolio-Manager-Windows-$VERSION.zip" | grep '^Portfolio Manager/data/.' | grep -qv '/data/\.keep$'; then
   echo "ERROR: something besides data/.keep is in the full zip" >&2; exit 1
 fi
 ls -lh "$DIST"/*.zip
