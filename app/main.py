@@ -371,7 +371,7 @@ PIE_OTHER = "#8c8c8c"
 def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     """Bars: one hue, % label at each bar end. Pie: the 7 biggest sectors plus Other. Hover tooltips on both.
 
-    Text colors are left to Streamlit's chart theme so they follow light/dark switches without a rerun.
+    Text colors come from Streamlit's chart theme (the % labels: from the page) so they follow light/dark switches without a rerun.
     """
     import altair as alt
 
@@ -407,7 +407,8 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
         tooltip=tip,
     )
     bars = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=16)
-    labels = base.mark_text(align="left", dx=4, opacity=0.75).encode(text="Label:N")
+    # text marks aren't covered by Streamlit's chart theme (they'd be black): currentColor takes the page's text color
+    labels = base.mark_text(align="left", dx=4, color="currentColor", opacity=0.75).encode(text="Label:N")
     st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
 
 
