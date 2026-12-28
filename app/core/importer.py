@@ -129,6 +129,8 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
     if not rows:
         raise ValueError("The CSV is empty.")
     h = _find_header(rows)
+    if {"date", "type", "amount"} <= {str(c).strip().lower() for c in rows[h]} and "shares" not in _match_columns(rows[h]):
+        raise ValueError("This is an activity file, not holdings.")
     header = [str(c).strip() for c in rows[h]]
     width = len(header)
     body = [(r + [""] * width)[:width] for r in rows[h + 1:]]

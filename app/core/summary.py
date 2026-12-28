@@ -91,10 +91,14 @@ def new_target_problem(tickers: pd.Series, targets: pd.Series, known: list[str])
     return f"give {empty.iloc[0]} a target." if len(empty) else None
 
 
-def change_text(now: float, before: float) -> str:
-    """The change from `before` to `now`, e.g. "+$120.50 (+0.1%)". No percentage when `before` is 0."""
+def change_text(now: float, before: float, ret: float | None = None) -> str:
+    """The change from `before` to `now`, e.g. "+$120.50 (+0.1%)". No percentage when `before` is 0.
+
+    `ret` is the return to show as the percentage, when it isn't simply the change (0.05 is 5%)."""
     ch = round(float(now) - float(before), 2)
     sign = "+" if ch > 0 else "−" if ch < 0 else ""
+    if ret is not None:
+        return f"{sign}${abs(ch):,.2f} ({'+' if ret > 0 else '−' if ret < 0 else ''}{_percent(abs(ret) * 100)})"
     p = abs(ch / before) * 100 if before else 0
     if 0 < p < 0.01:
         pct = " (<0.01%)"
@@ -103,24 +107,39 @@ def change_text(now: float, before: float) -> str:
     return f"{sign}${abs(ch):,.2f}{pct}"
 
 
+def _percent(p: float) -> str:
+    return "<0.01%" if 0 < p < 0.01 else f"{p:.{2 if 0 < p < 0.1 else 1}f}%"  # a small change shows as 0.02%, not 0.0%
+
+
+def chained(rets) -> float:
+    """Several days' returns as one."""
+    out = 1.0
+    for r in rets:
+        out *= 1 + r
+    return out - 1
+
+
 def hover_lines(s: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     """total_series data with each day's changes added, and the chart expression for its hover box.
 
     Every day but the first shows its change from the last saved day and since the first one. The last saved day
     is named when it isn't the day before (the app only saves on days it's open). It takes an expression because
-    a plain tooltip list has the same lines for every day, so some would be empty.
+    a plain tooltip list has the same lines for every day, so some would be empty. With a `ret` column (the view
+    without deposits and withdrawals) the percentages are those returns.
     """
     def name(d: pd.Timestamp, year: int) -> str:
         return f"{d:%b} {d.day}" + (f", {d.year}" if d.year != year else "")
 
     days, totals = list(s["day"]), list(s["total"].astype(float))
     pairs = list(zip(days, days[1:]))
+    rets = list(s["ret"]) if "ret" in s else None
     s = s.assign(
         label=[""] + ["From previous day" if (b - a).days == 1 else f"From {name(a, b.year)}" for a, b in pairs],
-        prev=[""] + [change_text(b, a) for a, b in zip(totals, totals[1:])],
-        since=[""] + [change_text(v, totals[0]) for v in totals[1:]])
+        prev=[""] + [change_text(b, a, rets and rets[i]) for i, (a, b) in enumerate(zip(totals, totals[1:]), 1)],
+        since=[""] + [change_text(v, totals[0], rets and chained(rets[:i + 1])) for i, v in enumerate(totals[1:], 1)])
     d = "(datum.datum || datum)"  # the hover areas around the points wrap the point's own data
-    value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), 'Total value': format({d}.total, '$,.2f')"
+    what = "Without deposits/withdrawals" if rets else "Total value"
+    value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), '{what}': format({d}.total, '$,.2f')"
     since = f"'Since {name(days[0], days[-1].year)}': {d}.since"
     expr = f"{{{value}}}"
     for lab in dict.fromkeys(s["label"][1:]):
@@ -155,16 +174,19 @@ def _has_return(holdings: pd.DataFrame) -> pd.Series:
     return holdings["shares"].notna() & (holdings["price"] > 0) & holdings["avg_cost"].notna()
 
 
-def total_return(holdings: pd.DataFrame) -> list[str]:
-    """Each holding's gain on what was paid, like "+$1,234.50 (+12.3%)". Empty without a price or an average cost."""
-    return [_return_text(n * (price - cost), n * cost) if ok else "" for n, price, cost, ok in
-            zip(holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings))]
+def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> list[str]:
+    """Each holding's gain on what was paid plus its recorded `dividends`, like "+$1,234.50 (+12.3%)". Empty without a
+    price or an average cost. A reinvested dividend is already in the average cost, so adding it here counts it once."""
+    div = dividends or {}
+    return [_return_text(n * (price - cost) + div.get(sym, 0.0), n * cost) if ok else "" for sym, n, price, cost, ok in
+            zip(holdings["symbol"], holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings))]
 
 
-def account_return(holdings: pd.DataFrame) -> tuple[str, list[str]]:
-    """The gain of all holdings together, and the tickers left out of it (no price or average cost)."""
+def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> tuple[str, list[str], float]:
+    """The gain of all holdings together, the tickers left out of it (no price or average cost), and the dividends in it."""
     ok = _has_return(holdings)
     h = holdings[ok]
     paid = float((h["shares"] * h["avg_cost"]).sum())
-    text = _return_text(float((h["shares"] * h["price"]).sum()) - paid, paid) if len(h) else ""
-    return text, list(holdings.loc[~ok, "symbol"])
+    div = sum((dividends or {}).get(x, 0.0) for x in h["symbol"])
+    text = _return_text(float((h["shares"] * h["price"]).sum()) - paid + div, paid) if len(h) else ""
+    return text, list(holdings.loc[~ok, "symbol"]), div

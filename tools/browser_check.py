@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_FOLDER = Path.home() / "Claude" / "portfolio-manager-build"  # the same one as release.py; used if it's there
-TABS = ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"]
+TABS = ["Overview", "Sectors", "Rebalance", "Holdings", "Activity", "Targets"]
 SETTINGS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Profiles", "Appearance", "Backup", "About"]
 
 
@@ -42,7 +42,7 @@ def copy_db(src: Path, dst: Path) -> None:
         sys.exit(f"No database at {src}")
     a, b = sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True), sqlite3.connect(dst)
     a.backup(b)
-    for key, value in (("use_internet", "0"), ("auto_import", "0"), ("theme", ""),  # "" follows the browser
+    for key, value in (("use_internet", "0"), ("auto_import", "0"), ("activity_import", "0"), ("theme", ""),  # "" follows the browser
                        ("backup_folder", "")):  # never the real backups folder
         b.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
                   "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))

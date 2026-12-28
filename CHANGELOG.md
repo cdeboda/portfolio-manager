@@ -2,6 +2,13 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Activity tab: record deposits, withdrawals, transfers, dividends and interest for each account, with this year's totals. Adding one can also change the account's uninvested cash.
+- **New:** Overview: Value over time has a switch, "Include deposits and withdrawals". Turn it off to see only what your investments did, in dollars and percent.
+- **New:** Activity import: save a CSV with "activity" in its name and only the entries you don't have yet are added. Settings > Import can undo the last one.
+- **Changed:** Holdings: Total return includes the dividends you've recorded, with a Dividends column showing them.
+- **Changed:** Settings > Import: automatic import has one folder for both files, the new `data\imports`, with a row for each file. Files saved right in the data folder are still read.
+
 ## 1.12.0 (Dec 28)
 - **New:** Profiles: keep another set of accounts, such as a parent's, apart from yours, each with its own data, settings and backups. Add one in Settings > Profiles, then switch from the menu at the top of the sidebar.
 - **New:** Holdings: a Total return column shows each ticker's gain or loss on what you paid, in dollars and percent. The account's value and total return are above the table.

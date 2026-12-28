@@ -8,22 +8,39 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import db, profiles
+from . import activity, db, profiles
 from .importer import normalize_last4, parse_holdings_csv, resolve_accounts, source_label  # noqa: F401
 from .prices import mark_prices_updated
 
 DEFAULT_PATTERN = "holdings"
+ACTIVITY_PATTERN = "activity"
 
 
 def data_folder() -> str:
     return str(Path(db.db_path()).resolve().parent)
 
 
+def imports_folder() -> str:
+    """Where CSVs go unless another folder is chosen. Files right in the data folder (the old place) are read too."""
+    return str(Path(data_folder()) / "imports")
+
+
 def settings() -> dict:
+    """`folder` is the one to show and save files in; `folders` are all the ones watched."""
+    return _settings(db.get_setting, data_folder())
+
+
+def _settings(get, data: str) -> dict:
+    custom = (get("watch_folder", "") or "").strip()
+    imports = str(Path(data) / "imports")
     return {
-        "enabled": db.get_setting("auto_import", "1") == "1",
-        "folder": db.get_setting("watch_folder", "") or data_folder(),
-        "pattern": db.get_setting("watch_pattern", DEFAULT_PATTERN) or DEFAULT_PATTERN,
+        "enabled": get("auto_import", "1") == "1",
+        "pattern": get("watch_pattern", DEFAULT_PATTERN) or DEFAULT_PATTERN,
+        "activity_enabled": get("activity_import", "1") == "1",
+        "activity_pattern": get("activity_pattern", ACTIVITY_PATTERN) or ACTIVITY_PATTERN,
+        "custom": bool(custom),
+        "folder": custom or imports,
+        "folders": [custom] if custom else [imports, data],
     }
 
 
@@ -169,14 +186,29 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
     return total
 
 
-def newest_file(folder: str, pattern: str = DEFAULT_PATTERN) -> Path | None:
-    """Newest .csv in `folder` whose name contains `pattern` (any capitalization)."""
-    try:
-        files = [p for p in Path(folder).iterdir()
-                 if p.is_file() and p.suffix.lower() == ".csv" and pattern.lower() in p.name.lower()]
-    except OSError:
-        return None
-    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+def matching_files(folders: list[str], pattern: str) -> list[Path]:
+    """Every .csv in `folders` whose name contains `pattern` (any capitalization), newest first."""
+    found = []
+    for folder in folders:
+        try:
+            found += [(p.stat().st_mtime, p) for p in Path(folder).iterdir()
+                      if p.is_file() and p.suffix.lower() == ".csv" and pattern.lower() in p.name.lower()]
+        except OSError:
+            continue
+    return [p for _, p in sorted(found, key=lambda x: x[0], reverse=True)]
+
+
+def newest_holdings(cfg: dict) -> Path | None:
+    """The newest holdings file. An activity file with "holdings" in its name isn't one."""
+    for p in matching_files(cfg["folders"], cfg["pattern"]):
+        if cfg["activity_pattern"].lower() in p.name.lower():
+            try:
+                if activity.is_activity(p.read_bytes()):
+                    continue
+            except OSError:
+                continue
+        return p
+    return None
 
 
 def last_import() -> dict:
@@ -188,49 +220,115 @@ def last_import() -> dict:
     }
 
 
-def file_key(f: Path, folder: str) -> str:
-    """How the last imported file is remembered: just its name when it's in the app's own data folder,
-    so moving or renaming the app's folder doesn't import the same file again."""
+def file_key(f: Path) -> str:
+    """How an imported file is remembered: just its name when it's in the app's own folders, so moving or renaming
+    the app's folder (or moving the file from data to imports) doesn't import the same file again."""
     try:
-        if Path(folder).resolve() == Path(data_folder()).resolve():
+        if f.resolve().parent in (Path(data_folder()).resolve(), Path(imports_folder()).resolve()):
             return f.name
     except OSError:
         pass
     return str(f)
 
 
-def same_file(prev: dict, f: Path, mtime: float, folder: str) -> bool:
+def same_file(prev: dict, f: Path, mtime: float) -> bool:
     """Was this file (with this modified time) the last one imported? Also true for an older full-path
     record of the same file name in the data folder. 2 s of slack: copying to another drive can round times."""
     if abs(prev["mtime"] - mtime) > 2.0:
         return False
-    key = file_key(f, folder)
+    key = file_key(f)
     if prev["file"] in (key, str(f)):
         return True
     return key == f.name and Path(prev["file"]).name == f.name
 
 
-def also_watched_by(f: Path, cfg: dict) -> str | None:
+def also_watched_by(f: Path, kind: str = "holdings") -> str | None:
     """The name of another profile whose automatic import would take this file too, or None. A profile's own data
     folder is always its own, so there it's the other profile that has to choose another folder."""
+    on, pattern = ("enabled", "pattern") if kind == "holdings" else ("activity_enabled", "activity_pattern")
     try:
-        here = Path(cfg["folder"]).resolve()
-        if here == Path(data_folder()).resolve():
+        here = f.resolve().parent
+        if here in (Path(data_folder()).resolve(), Path(imports_folder()).resolve()):
             return None
         for pid, name in profiles.every().items():
             if pid == profiles.current():
                 continue
             path = profiles.database(pid)
             with db.connect(path) as c:
-                s = {r["key"]: r["value"] for r in c.execute(
-                    "SELECT key, value FROM settings WHERE key IN ('auto_import', 'watch_folder', 'watch_pattern')")}
-            folder = Path(s.get("watch_folder") or Path(path).parent).resolve()
-            pattern = s.get("watch_pattern") or DEFAULT_PATTERN
-            if s.get("auto_import", "1") == "1" and folder == here and pattern.lower() in f.name.lower():
+                saved = {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM settings")}
+            cfg = _settings(saved.get, str(Path(path).resolve().parent))
+            if cfg[on] and here in [Path(x).resolve() for x in cfg["folders"]] and cfg[pattern].lower() in f.name.lower():
                 return name
     except OSError:
         pass
     return None
+
+
+def _shared(f: Path, kind: str, force: bool) -> dict | None:
+    """Refuse a file another profile watches too: {} to stay quiet (said before), a report, or None when it's fine."""
+    other = also_watched_by(f, kind)
+    if not other:
+        return None
+    key = "auto_import_shared" if kind == "holdings" else "activity_import_shared"
+    if not force and db.get_setting(key, "") == str(f):
+        return {}
+    db.set_setting(key, str(f))
+    return {"file": str(f), "ok": False, "warnings": [],
+            "message": f"{f.name} wasn't imported, because the profile {other} watches the same folder for the same files. "
+                       "Give each profile its own folder in [Settings > Import](?go=settings-import)."}
+
+
+def _make_folder(cfg: dict) -> None:
+    if not cfg["custom"]:
+        try:
+            Path(cfg["folder"]).mkdir(exist_ok=True)
+        except OSError:
+            pass  # the data folder is watched too
+
+
+def check_all() -> dict | None:
+    """Both automatic imports, holdings first (they can create the accounts), as one report."""
+    found = [r for r in (check(), check_activity()) if r]
+    if len(found) < 2:
+        return found[0] if found else None
+    return {"file": found[0]["file"], "ok": all(r["ok"] for r in found), "message": "  \n".join(r["message"] for r in found),
+            "warnings": [w for r in found for w in r["warnings"]]}
+
+
+def check_activity(force: bool = False) -> dict | None:
+    """Import every activity CSV that is new or changed, oldest first. Unlike holdings, each one only adds entries.
+
+    Returns None when there was nothing to say. With `force` the newest file is read again even if it hasn't changed."""
+    cfg = settings()
+    if not cfg["activity_enabled"] and not force:
+        return None
+    _make_folder(cfg)
+    files = matching_files(cfg["folders"], cfg["activity_pattern"])
+    if not files:
+        return {"file": "", "ok": False, "warnings": [],
+                "message": f"No CSV with \"{cfg['activity_pattern']}\" in its name in {cfg['folder']}."} if force else None
+    done = []
+    for f in reversed(files):
+        try:
+            mtime, key = f.stat().st_mtime, file_key(f)
+            if activity.already_read(key, mtime) and not (force and f == files[0]):
+                continue
+            data = f.read_bytes()
+        except OSError:
+            continue  # moved or still being written: tried again in a minute
+        if cfg["pattern"].lower() in f.name.lower() and not activity.is_activity(data):
+            continue  # a holdings file with "activity" in its name
+        no = _shared(f, "activity", force)
+        if no is not None:
+            done += [no] if no else []
+            continue
+        r = activity.import_data(data, f.name, key, mtime)
+        if force or r["added"] or not r["ok"]:
+            done.append(r)
+    if not done:
+        return None
+    return {"file": done[-1]["file"], "ok": all(r["ok"] for r in done), "message": "  \n".join(r["message"] for r in done),
+            "warnings": [w for r in done for w in r["warnings"]]}
 
 
 def check(force: bool = False) -> dict | None:
@@ -244,27 +342,23 @@ def check(force: bool = False) -> dict | None:
     cfg = settings()
     if not cfg["enabled"] and not force:
         return None
-    if not os.path.isdir(cfg["folder"]):
+    _make_folder(cfg)
+    if not any(os.path.isdir(x) for x in cfg["folders"]):
         return {"file": "", "ok": False, "message": f"The watched folder doesn't exist: {cfg['folder']}",
                 "warnings": []} if force else None
-    f = newest_file(cfg["folder"], cfg["pattern"])
+    f = newest_holdings(cfg)
     if f is None:
         return {"file": "", "ok": False, "warnings": [],
                 "message": f"No CSV with \"{cfg['pattern']}\" in its name in {cfg['folder']}."} if force else None
-    other = also_watched_by(f, cfg)
-    if other:  # it could be the other person's file: import nothing, and say so once per file
-        if not force and db.get_setting("auto_import_shared", "") == str(f):
-            return None
-        db.set_setting("auto_import_shared", str(f))
-        return {"file": str(f), "ok": False, "warnings": [],
-                "message": f"{f.name} wasn't imported, because the profile {other} watches the same folder for the same files. "
-                           "Give each profile its own folder in [Settings > Import](?go=settings-import)."}
+    no = _shared(f, "holdings", force)
+    if no is not None:  # it could be the other person's file
+        return no or None
     mtime = f.stat().st_mtime
     prev = last_import()
-    if not force and same_file(prev, f, mtime, cfg["folder"]):
+    if not force and same_file(prev, f, mtime):
         return None
     # Record the attempt first so a file that can't be read isn't retried every minute.
-    db.set_setting("auto_import_file", file_key(f, cfg["folder"]))
+    db.set_setting("auto_import_file", file_key(f))
     db.set_setting("auto_import_mtime", repr(mtime))
     db.set_setting("auto_import_at", datetime.now().isoformat(timespec="minutes"))
     saved = datetime.fromtimestamp(mtime)

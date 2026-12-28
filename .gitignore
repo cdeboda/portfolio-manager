@@ -1,6 +1,7 @@
 # Personal data: never commit
 data/*
 !data/.keep
+app/imports/
 app/profiles/
 app/profiles.json
 app/profiles-removed/
@@ -9,6 +10,7 @@ app/profiles-removed/
 *.sqlite
 *.sqlite3
 holdings*.csv
+activity*.csv
 !app/defaults/sample_holdings.csv
 *backup*
 

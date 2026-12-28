@@ -79,6 +79,49 @@ CREATE TABLE IF NOT EXISTS value_history (   -- each account's value once a day,
     cash       REAL NOT NULL,
     PRIMARY KEY (day, account_id)
 );
+CREATE TABLE IF NOT EXISTS activity (   -- deposits, withdrawals, transfers, dividends and interest (core/activity.py)
+    id         INTEGER PRIMARY KEY,
+    day        TEXT NOT NULL,              -- YYYY-MM-DD, when it happened
+    account_id INTEGER NOT NULL,           -- no foreign key, like value_history
+    type       TEXT NOT NULL,
+    amount     REAL NOT NULL,              -- the type says which way the money went
+    symbol     TEXT,
+    note       TEXT,
+    counts_day TEXT,                       -- the day it counts from in the graph, if chosen by hand
+    seen       TEXT,                       -- it can't count before this day (it was missing from an earlier import)
+    ref        TEXT,                       -- the broker's own id
+    batch      TEXT,                       -- the import that added it
+    file_key   TEXT,                       -- how the file had it, so editing it doesn't bring it back
+    hidden     INTEGER NOT NULL DEFAULT 0  -- an imported entry that was deleted
+);
+CREATE TABLE IF NOT EXISTS activity_imports (
+    batch    TEXT PRIMARY KEY,             -- date and time
+    day      TEXT NOT NULL,
+    file     TEXT NOT NULL,
+    mtime    REAL NOT NULL,
+    summary  TEXT,
+    unknown  INTEGER NOT NULL DEFAULT 0,   -- rows left out because their account doesn't exist
+    accounts TEXT,
+    read     INTEGER NOT NULL DEFAULT 1    -- 0 when the file couldn't be read or the import was undone
+);
+CREATE TABLE IF NOT EXISTS account_updates (   -- the days an account's holdings or cash were imported or edited
+    account_id INTEGER NOT NULL,
+    day        TEXT NOT NULL,
+    PRIMARY KEY (account_id, day)
+);
+-- (WHERE NOT EXISTS: the conflict rule of the statement that fires a trigger would override INSERT OR IGNORE)
+CREATE TRIGGER IF NOT EXISTS updated_cash AFTER UPDATE OF cash ON accounts WHEN OLD.cash IS NOT NEW.cash
+    BEGIN INSERT INTO account_updates SELECT NEW.id, date('now', 'localtime') WHERE NOT EXISTS
+        (SELECT 1 FROM account_updates WHERE account_id = NEW.id AND day = date('now', 'localtime')); END;
+CREATE TRIGGER IF NOT EXISTS updated_holding AFTER UPDATE OF shares ON holdings
+    BEGIN INSERT INTO account_updates SELECT NEW.account_id, date('now', 'localtime') WHERE NOT EXISTS
+        (SELECT 1 FROM account_updates WHERE account_id = NEW.account_id AND day = date('now', 'localtime')); END;
+CREATE TRIGGER IF NOT EXISTS added_holding AFTER INSERT ON holdings
+    BEGIN INSERT INTO account_updates SELECT NEW.account_id, date('now', 'localtime') WHERE NOT EXISTS
+        (SELECT 1 FROM account_updates WHERE account_id = NEW.account_id AND day = date('now', 'localtime')); END;
+CREATE TRIGGER IF NOT EXISTS deleted_holding AFTER DELETE ON holdings
+    BEGIN INSERT INTO account_updates SELECT OLD.account_id, date('now', 'localtime') WHERE NOT EXISTS
+        (SELECT 1 FROM account_updates WHERE account_id = OLD.account_id AND day = date('now', 'localtime')); END;
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -132,6 +175,7 @@ def init_db(path: str | None = None) -> None:
     with connect(path) as c:
         c.executescript(SCHEMA)
         _migrate(c)
+        _start_activity(c)
         _note_account_ids(c)
         _drop_orphan_targets(c)
         for k, v in DEFAULT_SETTINGS.items():
@@ -179,6 +223,18 @@ def _migrate(c) -> None:
         else:
             c.execute("UPDATE groups SET name = ? WHERE name = ?", (CASH_EQUIV, CASH_GROUP))
         c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('cash_v2', '1')")
+
+
+def _start_activity(c) -> None:
+    """Once, when activity is new to this database: the past days an account was updated, as far as its cash shows."""
+    if c.execute("SELECT 1 FROM settings WHERE key = 'activity_since'").fetchone():
+        return
+    c.execute("INSERT INTO settings(key, value) VALUES ('activity_since', date('now', 'localtime'))")
+    last: dict[int, float] = {}
+    for r in c.execute("SELECT day, account_id, cash FROM value_history ORDER BY day").fetchall():
+        if r["account_id"] in last and abs(last[r["account_id"]] - r["cash"]) >= 0.005:
+            c.execute("INSERT OR IGNORE INTO account_updates VALUES (?, ?)", (r["account_id"], r["day"]))
+        last[r["account_id"]] = r["cash"]
 
 
 def _note_account_ids(c) -> int:

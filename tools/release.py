@@ -109,8 +109,10 @@ def data_copy(install: Path):
             c.execute("DELETE FROM settings WHERE key = 'backup_folder'")  # its automatic backups stay in this folder
             c.commit()
             c.close()
-            for f in path.parent.glob("*.csv"):
-                shutil.copy2(f, to.parent)
+            for f in [*path.parent.glob("*.csv"), *path.parent.glob("imports/*.csv")]:
+                copy = to.parent / f.relative_to(path.parent)
+                copy.parent.mkdir(exist_ok=True)
+                shutil.copy2(f, copy)
         if (install / "data" / "profiles.json").exists():
             shutil.copy2(install / "data" / "profiles.json", folder)
         yield folder

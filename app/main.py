@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import autoimport, db, profiles, sectors, snapshots, summary
+from core import activity, autoimport, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
 from core.classify import is_coin, suggest_groups
@@ -524,7 +524,16 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             pick = st.selectbox("Account", [ALL, *names.values()], key="hist_acct", label_visibility="collapsed",
                                 help="Show the total of every account, or just one. Only this chart changes.")
         acct_id = next((i for i, nm in names.items() if nm == pick), None)
-        s = summary.total_series(hist, rng, account_id=acct_id)
+        acts = activity.entries()
+        _cfg_widget_value("chart_flows", _flag("chart_flows", "1"))
+        with_flows = st.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
+                               on_change=lambda: db.set_setting("chart_flows", "1" if st.session_state["cfg_chart_flows"] else "0"),
+                               help="Off shows only what your investments did: money you added or took out (the deposits, withdrawals and "
+                                    "transfers on the Activity tab) is left out, starting from the first day shown. Dividends and interest "
+                                    "stay in, as they're earnings. An account you add later counts as money added. The percent is worked "
+                                    "out day by day, so a large deposit doesn't distort it.")
+        s = (summary.total_series(hist, rng, account_id=acct_id) if with_flows
+             else activity.series_without_flows(hist, acts, rng, account_id=acct_id))
         if len(s) < 2:
             who = "" if acct_id is None else f" for {pick}"
             st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
@@ -548,9 +557,14 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
         rule = base.mark_rule(color="gray", opacity=0.35, tooltip=tip).transform_filter(hover)
         st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
-        ch = summary.change_text(last["total"], first["total"])
-        st.caption(("" if acct_id is None else f"{html.escape(pick)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. Cash you add or take out counts as "
-                   "change, so this is your total value, not your investment return.", unsafe_allow_html=True)
+        ch = summary.change_text(last["total"], first["total"], None if with_flows else summary.chained(s["ret"]))
+        st.caption(("" if acct_id is None else f"{html.escape(pick)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. "
+                   + ("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
+                      "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."),
+                   unsafe_allow_html=True)
+        waiting = acts[acts["counts"].isna()] if acct_id is None else acts[acts["counts"].isna() & (acts["account_id"] == acct_id)]
+        if len(waiting) and not with_flows:
+            st.caption(f"{len(waiting)} entr{'y is' if len(waiting) == 1 else 'ies are'} waiting for the account's next import or edit before counting here.")
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
@@ -815,7 +829,7 @@ def _open_settings_link(slug: str) -> None:
 if st.query_params.get("go") in SETTINGS_LINKS:
     _open_settings_link(st.query_params["go"])
     del st.query_params["go"]
-TAB_LINKS = {"tab-rebalance": "Rebalance", "tab-targets": "Targets"}
+TAB_LINKS = {"tab-rebalance": "Rebalance", "tab-activity": "Activity", "tab-targets": "Targets"}
 if st.query_params.get("go") in TAB_LINKS:  # the same fallback for links to a main tab
     st.session_state["_start_tab"] = TAB_LINKS[st.query_params["go"]]
     del st.query_params["go"]
@@ -1378,6 +1392,36 @@ def _settings_groups() -> None:
     st.caption("Changes save automatically. A ticker you still hold stays in the table if you remove its row, with no group.")
 
 
+def _import_activity_file(up) -> None:
+    """The file chosen in Import a file is an activity file: show what's new in it, then add that."""
+    try:
+        parsed, warns = activity.parse(up.getvalue())
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Could not read that CSV: {e}")
+        return
+    new, unknown, more = activity.match(parsed)
+    for w in warns + more:
+        st.warning(w)
+    if len(unknown):
+        st.warning(f"{len(unknown)} row(s) name an account you don't have, so they're left out. Add the account first, or import its holdings.")
+    here = len(parsed) - len(new) - len(unknown)
+    st.info(f"This is an activity file: **{len(new)} new** entr{'y' if len(new) == 1 else 'ies'}" + (f", {here} already here." if here else "."))
+    if new.empty:
+        return
+    names = dict(zip(accounts["id"], accounts["name"]))
+    st.dataframe(new.assign(account=new["account_id"].map(lambda i: names.get(int(i))), type=new["type"].map(activity.TYPES),
+                            amount=new["amount"].astype(float))[["day", "account", "type", "amount", "symbol", "note"]],
+                 hide_index=True, width="stretch", placeholder="", column_config={"day": "Date", "account": "Account", "type": "Type", "symbol": "Ticker",
+                                                                  "note": "Note", "amount": st.column_config.NumberColumn("Amount", format="dollar")})
+    if st.button(f"Add {len(new)} to Activity", type="primary"):
+        r = activity.import_data(up.getvalue(), up.name, f"upload: {up.name}", pd.Timestamp.now().timestamp())
+        _hl_clear("import")
+        st.session_state["import_msg"] = r["message"]
+        st.session_state["upload_n"] = st.session_state.get("upload_n", 0) + 1  # clears the file box
+        st.session_state["settings_changed"] = True
+        st.rerun()
+
+
 def _settings_import_file() -> None:
     st.subheader("Import a file")
     names = dict(zip(accounts["name"], accounts["id"]))
@@ -1393,11 +1437,18 @@ def _settings_import_file() -> None:
         "of the account number (e.g. 1234). Either one is enough; last_4 wins if both are given. "
         "Rows with symbol CASH become the account's cash."
     )
-    st.download_button("Download CSV template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
+    st.caption("An activity file (deposits, withdrawals, transfers, dividends and interest) goes here too. Its columns: date, "
+               "type, amount, and account or last_4; symbol, note and id are optional. Only entries you don't have yet are added.")
+    with st.container(horizontal=True):
+        st.download_button("Holdings template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
+        st.download_button("Activity template", activity.TEMPLATE, file_name="activity_template.csv", mime="text/csv")
     if "import_msg" in st.session_state:
         st.success(st.session_state.pop("import_msg"))
     up = _hl("import").file_uploader("CSV file", type=["csv"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
     how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
+    if up is not None and activity.is_activity(up.getvalue()):
+        _import_activity_file(up)
+        up = None
     if up is not None:
         try:
             parsed, warns = parse_holdings_csv(up.getvalue())
@@ -1479,36 +1530,46 @@ def _settings_import() -> None:
 def _settings_autoimport() -> None:
     st.subheader("Automatic import")
     cfg = autoimport.settings()
-    st.toggle("Import holdings automatically", key=_cfg_widget_value("auto_import", cfg["enabled"]),
-              on_change=_save_cfg, args=("auto_import", "bool"),
-              help="Checks the folder below when the app opens and about once a minute. When the newest CSV "
-                   "with the name text in its file name is newer than the last import, it is imported: each "
-                   "account in the file has its holdings replaced, and other accounts are left alone.")
-    c1, c2 = st.columns([3, 1])
-    c1.text_input("Folder to watch", key=_cfg_widget_value("watch_folder", db.get_setting("watch_folder", "")),
-                  placeholder=autoimport.data_folder(), on_change=_save_cfg, args=("watch_folder",),
-                  help="Leave blank for the app's data folder.")
-    c2.text_input("File name contains", key=_cfg_widget_value("watch_pattern", cfg["pattern"]),
-                  on_change=_save_cfg, args=("watch_pattern",))
-    cfg = autoimport.settings()
-    if not os.path.isdir(cfg["folder"]):
+    st.caption("Save your CSVs in this folder. It's checked when the app opens and about once a minute.")
+    st.text_input("Folder to watch", key=_cfg_widget_value("watch_folder", db.get_setting("watch_folder", "")),
+                  placeholder=autoimport.imports_folder(), on_change=_save_cfg, args=("watch_folder",),
+                  help="Leave blank for the imports folder inside the app's data folder. Files saved right in the data folder are read too.")
+    if cfg["custom"] and not os.path.isdir(cfg["folder"]):
         st.warning(f"That folder doesn't exist: {cfg['folder']}")
-    nf = autoimport.newest_file(cfg["folder"], cfg["pattern"])
-    _other = nf and cfg["enabled"] and autoimport.also_watched_by(nf, cfg)
-    if _other:
-        st.warning(f"The profile {md_text(_other)} watches this folder for the same files, so nothing is imported automatically here. "
-                   "Choose another folder, or a file name only this profile's files have.")
-    st.caption(f"Watching **{cfg['folder']}**. "
-               + (f"Newest matching file: {nf.name}." if nf else f"No CSV with \"{cfg['pattern']}\" in its name there yet."))
-    last = autoimport.last_import()
-    if last["summary"]:
-        st.caption("Last auto-import: " + last["summary"])
-    if st.button("Import now", help="Imports the newest matching file even if it hasn't changed."):
-        r = autoimport.check(force=True)
-        (st.success if r and r["ok"] else st.warning)(r["message"] if r else "Nothing to import.")
-        for w in (r or {}).get("warnings", []):
-            st.warning(w)
-
+    last_act = activity.last_import()
+    for kind, label, on_key, name_key, about in (
+            ("holdings", "Holdings", "auto_import", "watch_pattern",
+             "When the newest matching CSV is newer than the last import, each account in the file has its holdings replaced. "
+             "Other accounts are left alone."),
+            ("activity", "Activity", "activity_import", "activity_pattern",
+             "Every new or changed matching CSV adds the deposits, withdrawals, transfers, dividends and interest you don't have yet. "
+             "Nothing is replaced, so files can overlap.")):
+        on, pattern = (cfg["enabled"], cfg["pattern"]) if kind == "holdings" else (cfg["activity_enabled"], cfg["activity_pattern"])
+        with st.container(border=True, key=f"autoimp_{kind}"):
+            c1, c2, c3 = st.columns([3, 3, 1.6], vertical_alignment="bottom")
+            c1.toggle(label, key=_cfg_widget_value(on_key, on), on_change=_save_cfg, args=(on_key, "bool"), help=about)
+            c2.text_input("File name contains", key=_cfg_widget_value(name_key, pattern), on_change=_save_cfg, args=(name_key,))
+            now = c3.button("Import now", key=f"import_now_{kind}", help="Reads the newest matching file even if it hasn't changed.")
+            newest = (autoimport.newest_holdings(cfg) if kind == "holdings"
+                      else next(iter(autoimport.matching_files(cfg["folders"], pattern)), None))
+            other = newest and on and autoimport.also_watched_by(newest, kind)
+            if other:
+                st.warning(f"The profile {md_text(other)} watches this folder for the same files, so nothing is imported automatically here. "
+                           "Choose another folder, or a file name only this profile's files have.")
+            last = autoimport.last_import()["summary"] if kind == "holdings" else (last_act or {}).get("summary")
+            st.caption((f"Newest file: {newest.name}." if newest else f"No CSV with \"{pattern}\" in its name there yet.")
+                       + (f" Last import: {last}" if last else ""))
+            if now:
+                r = autoimport.check(force=True) if kind == "holdings" else autoimport.check_activity(force=True)
+                (st.success if r and r["ok"] else st.warning)(r["message"] if r else "Nothing to import.")
+                for w in (r or {}).get("warnings", []):
+                    st.warning(w)
+            if kind == "activity":
+                last_act = activity.last_import()  # it may have just changed
+                if last_act and last_act["added"]:
+                    st.button(f"Undo the last import ({last_act['added']} entr{'y' if last_act['added'] == 1 else 'ies'})", key="undo_activity",
+                              help="Takes out what that import added. The file is read again only when it changes, or with Import now.",
+                              on_click=lambda: (activity.undo_import(last_act["added_batch"]), st.session_state.update(settings_changed=True)))
 
 
 def _settings_rebalancing() -> None:
@@ -1836,7 +1897,7 @@ def _report_import(r: dict) -> None:
     st.session_state["flash_warnings"] = r.get("warnings", [])
 
 
-_r = autoimport.check()
+_r = autoimport.check_all()
 if _r:
     _report_import(_r)
     accounts = db.accounts_df()
@@ -1846,7 +1907,7 @@ if _r:
 
 @st.fragment(run_every=60)
 def _watch_folder() -> None:
-    r = autoimport.check()
+    r = autoimport.check_all()
     if r:
         _report_import(r)
         st.rerun(scope="app")
@@ -2039,8 +2100,8 @@ if (!page.__pageScript) {
   page.head.appendChild(s);
 }
 </script>""", height=1)
-tab_over, tab_sect, tab_dash, tab_hold, tab_targets = st.tabs(
-    ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"], key="main_tabs",
+tab_over, tab_sect, tab_dash, tab_hold, tab_act, tab_targets = st.tabs(
+    ["Overview", "Sectors", "Rebalance", "Holdings", "Activity", "Targets"], key="main_tabs",
     default=st.session_state.get("_start_tab"))
 
 ALL = "All accounts"
@@ -2057,7 +2118,7 @@ _target_labels = {a.name: f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxa
 
 
 def _sync_acct(src: str, dst: str | None = None) -> None:
-    """Rebalance, Sectors, Holdings and Targets share one account choice. Called when any of them changes.
+    """Rebalance, Sectors, Holdings, Activity and Targets share one account choice. Called when any of them changes.
 
     "All accounts" goes with the Combined targets; an account that isn't rebalanced only exists on Holdings,
     so the other tabs show All accounts for it. Tabs that can't show the choice keep what they had.
@@ -2074,6 +2135,8 @@ def _sync_acct(src: str, dst: str | None = None) -> None:
             st.session_state[key] = name if name in _active_names else ALL
     if src != "hold_acct" and name in _all_names:
         st.session_state["hold_acct"] = name
+    if src != "act_acct" and (name == ALL or name in _all_names):
+        st.session_state["act_acct"] = name
     if src != "targets_for":
         if name == ALL:
             st.session_state["targets_for"] = COMBINED_LABEL
@@ -2421,18 +2484,22 @@ with tab_hold:
                    "instead of becoming a holding.")
         h = db.holdings_df(acct_id)
         h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")  # biggest first
-        h["return"] = summary.total_return(h)
+        _divs = activity.dividends(acct_id)
+        h["dividends"] = [_divs.get(x, 0.0) for x in h["symbol"]]
+        h["return"] = summary.total_return(h, _divs)
         h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
         if len(h):
-            _ret, _left_out = summary.account_return(h)
+            _ret, _left_out, _div = summary.account_return(h, _divs)
             _note = f"Value {{{{{money(float(h['value'].sum()))}}}}}"
             _line = amount_note(_note)
             if _ret:
                 _line += "<span class='dim'> · Total return </span><b>" + colored_change(_ret).replace("$", r"\$") + "</b>"
+                if _div:
+                    _line += amount_note(f", {{{{{money(_div)}}}}} of it dividends")
                 if _left_out:
                     _line += amount_note(f" (without {', '.join(_left_out[:5])}{' and more' if len(_left_out) > 5 else ''}: no price or average cost)")
             st.markdown(_line, unsafe_allow_html=True)
-        h = h[["symbol", "shares", "price", "avg_cost", "value", "return"]].reset_index(drop=True)
+        h = h[["symbol", "shares", "price", "avg_cost", "value", *(["dividends"] if any(h["dividends"]) else []), "return"]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
             e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -2457,15 +2524,125 @@ with tab_hold:
                                                           help="Optional. Used to estimate taxable gains."),
                 "value": st.column_config.NumberColumn("Value", format="dollar",
                                                        help="Shares × price. Updates after each change."),
+                "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
+                                                           "this ticker in this account. They're included in Total return."),
                 "return": st.column_config.TextColumn(
                     "Total return", alignment="right",
-                    help="Value now minus what you paid (shares × average cost), and that as a percent of what you paid. Blank without "
-                         "a price or an average cost. Dividends paid out and shares already sold aren't counted."),
+                    help="Value now minus what you paid (shares × average cost), plus the dividends on the Activity tab, and that as a "
+                         "percent of what you paid. Blank without a price or an average cost. Shares already sold aren't counted."),
             },
             colored=("return", lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
-            disabled=["value", "return"],
+            disabled=["value", "dividends", "return"],
         )
         st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
+
+# ---------------- activity ----------------
+def _activity_tab() -> None:
+    options = [ALL, *_all_names]
+    if st.session_state.get("act_acct") not in options:
+        st.session_state["act_acct"] = ALL
+    picked = tab_heading("Activity", st.session_state["act_acct"], lambda: st.selectbox(
+        "Account", options, key="act_acct", label_visibility="collapsed", on_change=_sync_acct, args=("act_acct",),
+        help="The same account choice as the Rebalance, Sectors, Holdings and Targets tabs."))
+    ids = dict(zip(accounts["name"], accounts["id"].astype(int)))
+    names = {v: k for k, v in ids.items()}
+    acct_id = ids.get(picked)
+    acts = activity.entries(acct_id)
+    acts = acts[acts["account_id"].isin(names)].reset_index(drop=True)  # a deleted account's entries only count in the graph
+    st.caption("Money you add, take out or earn. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
+               "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them.")
+
+    year = pd.Timestamp.now().year
+    t = activity.totals(acts, year)
+    line = [f"{year}: Deposits {{{{{money(t['deposit'])}}}}}", f"Withdrawals {{{{{money(t['withdrawal'])}}}}}"]
+    if acct_id is not None and (t["transfer_in"] or t["transfer_out"]):  # they cancel out in All accounts
+        line += [f"Transfers in {{{{{money(t['transfer_in'])}}}}}", f"Transfers out {{{{{money(t['transfer_out'])}}}}}"]
+    line += [f"Dividends {{{{{money(t['dividend'])}}}}}", f"Interest {{{{{money(t['interest'])}}}}}"]
+    st.markdown(amount_note(" · ".join(line)), unsafe_allow_html=True)
+
+    n = st.session_state.get("act_add_n", 0)  # a new number after adding one empties the form
+    with st.expander("Add an entry", key="act_add_box", expanded=acts.empty), st.form(f"act_add_{n}", border=False):
+        c = st.columns(4)
+        day = c[0].date_input("Date", value="today", max_value="today", key=f"act_day_{n}")
+        acct = c[1].selectbox("Account", _all_names, index=_all_names.index(picked) if acct_id is not None else None,
+                              placeholder="Choose", key=f"act_acct_{n}_{acct_id}")
+        kind = c[2].selectbox("Type", list(activity.TYPES), index=None, placeholder="Choose", format_func=activity.TYPES.get, key=f"act_type_{n}")
+        amount = c[3].number_input("Amount ($)", min_value=0.0, step=100.0, value=None, key=f"act_amount_{n}")
+        c = st.columns([1, 3])
+        sym = c[0].text_input("Ticker", key=f"act_sym_{n}", help="For dividends, so Holdings can add them to the ticker's Total return.")
+        note = c[1].text_input("Note", key=f"act_note_{n}")
+        move = st.checkbox("Also change the account's uninvested cash", key=f"act_cash_{n}",
+                           help="Adds the amount to the account's cash, or takes it out for a withdrawal or a transfer out. Leave it off if "
+                                "the cash is already right, or your next import will bring it.")
+        if st.form_submit_button("Add", type="primary"):
+            row = pd.DataFrame([dict(day=day, account_id=ids.get(acct), type=kind, amount=amount)])
+            why = activity.problem(row)
+            try:
+                if why:
+                    raise ValueError(why[0].upper() + why[1:])
+                activity.add(day, ids[acct], kind, amount, sym, note, move_cash=move)
+            except ValueError as e:
+                st.warning(str(e).replace("$", r"\$"))
+            else:
+                st.session_state["act_add_n"] = n + 1
+                st.session_state["saved_toast"] = f"Added the {activity.TYPES[kind].lower()}."
+                st.rerun()
+
+    if acts.empty:
+        st.info("Nothing recorded yet" + (f" for {md_text(picked)}." if acct_id is not None else "."))
+        return
+    flows = acts["type"].isin(list(activity.FLOWS))
+    shown = pd.DataFrame({
+        "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),
+        "amount": acts["amount"].astype(float), "symbol": acts["symbol"], "note": acts["note"],
+        "counts": pd.to_datetime(acts["counts"].where(flows)),
+        "status": [("Waiting" if c is None or pd.isna(c) else "") if f else "" for f, c in zip(flows, acts["counts"])]})
+    kinds = {v: k for k, v in activity.TYPES.items()}
+
+    def _entries(e: pd.DataFrame) -> pd.DataFrame:
+        """The edited table as activity.save wants it. "Counts from" is only kept when it was changed by hand."""
+        e = e[~(e["day"].isna() & e["type"].isna() & e["amount"].isna())]  # empty rows are ignored
+        auto = dict(zip(shown["id"], shown["counts"]))
+        chosen = dict(zip(acts["id"], acts["counts_day"]))
+        counts = []
+        for r in e.to_dict("records"):
+            was = auto.get(r["id"]) if pd.notna(r["id"]) else None
+            same = (pd.isna(r["counts"]) and pd.isna(was)) or (pd.notna(r["counts"]) and pd.notna(was) and pd.Timestamp(r["counts"]) == was)
+            counts.append(chosen.get(r["id"]) if same else r["counts"])
+        return pd.DataFrame({"id": e["id"], "day": e["day"], "account_id": e["account"].map(ids) if acct_id is None else acct_id,
+                             "type": e["type"].map(kinds), "amount": e["amount"], "symbol": e["symbol"], "note": e["note"],
+                             "counts_day": pd.Series(counts, index=e.index, dtype=object)})
+
+    autosave_editor(
+        shown, f"act_edit_{acct_id or 'all'}",
+        save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
+        check=lambda e: activity.problem(_entries(e)),
+        num_rows="dynamic", hide_index=True, width="stretch",
+        column_order=["day", *(["account"] if acct_id is None else []), "type", "amount", "symbol", "note", "counts", "status"],
+        column_config={
+            "day": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
+            "account": st.column_config.SelectboxColumn("Account", options=_all_names),
+            "type": st.column_config.SelectboxColumn("Type", options=list(activity.TYPES.values())),
+            "amount": st.column_config.NumberColumn("Amount", format="dollar"),
+            "symbol": st.column_config.TextColumn("Ticker"),
+            "note": st.column_config.TextColumn("Note"),
+            "counts": st.column_config.DateColumn(
+                "Counts from", format="MMM D, YYYY",
+                help="The day a deposit, withdrawal or transfer counts from in the graph without them: the first day the account was imported "
+                     "or edited on or after its date, as the app only sees the money then. Change it if it's wrong; clear it to work it out again."),
+            "status": st.column_config.TextColumn("Status", help="Waiting: not counted yet, until the account's next import or edit."),
+        },
+        disabled=["status"], placeholder="",
+    )
+    st.caption("Changes save automatically.")
+
+
+with tab_act:
+    if accounts.empty:
+        tab_heading("Activity")
+        st.info("Add an account in [⚙️ Settings > Accounts](?go=settings-accounts) first.")
+    else:
+        _activity_tab()
 
 # ---------------- targets & groups ----------------
 with tab_targets:

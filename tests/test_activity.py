@@ -1,0 +1,269 @@
+"""Activity (deposits, withdrawals, transfers, dividends, interest) and the graph without money moved in or out."""
+import os
+from datetime import date, timedelta
+
+import pandas as pd
+import pytest
+
+from core import activity, autoimport, db, summary
+
+TODAY = f"{date.today():%Y-%m-%d}"
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    """A database with the example accounts (1 Brokerage, 2 Roth IRA, 3 Savings 9012), set up on 2026-01-01."""
+    (tmp_path / "data").mkdir()
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "data" / "portfolio.db"))
+    db.init_db()
+    db.set_setting("activity_since", "2026-01-01")
+    return tmp_path / "data"
+
+
+def history(rows):
+    """[(day, account, value)] as value_history rows"""
+    return pd.DataFrame([dict(day=d, account_id=a, name="", invested=v, cash=0.0) for d, a, v in rows])
+
+
+def updates(*rows):
+    with db.connect() as c:
+        c.executemany("INSERT INTO account_updates VALUES (?, ?)", rows)
+
+
+def line(rows, account_id=None, rng="All", today=None):
+    s = activity.series_without_flows(history(rows), activity.entries(), rng, today=today, account_id=account_id)
+    return [round(x, 2) for x in s["total"]], round(summary.chained(s["ret"]) * 100, 2)
+
+
+def test_a_deposit_and_a_withdrawal_are_left_out(app):
+    updates((1, "2026-01-02"), (1, "2026-01-04"))
+    activity.add("2026-01-02", 1, "deposit", 1000)
+    activity.add("2026-01-04", 1, "withdrawal", 500)
+    activity.add("2026-01-03", 1, "dividend", 20, "VTI")   # earnings stay in
+    rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 2100), ("2026-01-03", 1, 2310), ("2026-01-04", 1, 1810)]
+    # +100 on 2,000 (5%), +210 on 2,100 (10%), 0 -> 1.05 * 1.10 = 15.5%
+    assert line(rows) == ([1000, 1100, 1310, 1310], 15.5)
+    # a range that starts after the deposit starts at that day's real value
+    assert line(rows, rng="1W", today=pd.Timestamp("2026-01-10")) == ([2310, 2310], 0)
+
+
+def test_with_no_activity_both_views_are_the_same(app):
+    rows = [("2026-01-01", 1, 1000), ("2026-01-01", 2, 50), ("2026-01-05", 1, 990), ("2026-01-05", 2, 60), ("2026-01-06", 1, 1200), ("2026-01-06", 2, 70)]
+    h = history(rows)
+    a, b = summary.total_series(h), activity.series_without_flows(h, activity.entries())
+    assert list(a["total"]) == list(b["total"]) and list(a["day"]) == list(b["day"])
+    ta, tb = summary.hover_lines(a)[0], summary.hover_lines(b)[0]
+    assert list(ta["prev"]) == list(tb["prev"]) and list(ta["since"]) == list(tb["since"])
+
+
+def test_a_transfer_cancels_out_in_all_accounts(app):
+    updates((1, "2026-01-02"), (2, "2026-01-02"))
+    activity.add("2026-01-02", 1, "transfer_out", 300)
+    activity.add("2026-01-02", 2, "transfer_in", 300)
+    rows = [("2026-01-01", 1, 1000), ("2026-01-01", 2, 1000), ("2026-01-02", 1, 710), ("2026-01-02", 2, 1300)]
+    assert line(rows)[0] == [2000, 2010]
+    assert line(rows, 1)[0] == [1000, 1010] and line(rows, 2)[0] == [1000, 1000]
+
+
+def test_a_new_or_deleted_account_is_money_moved_not_a_gain(app):
+    activity.add("2026-01-02", 2, "deposit", 500)  # already in the account's first value
+    updates((2, "2026-01-02"))
+    rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1000), ("2026-01-02", 2, 500), ("2026-01-03", 1, 1000), ("2026-01-03", 2, 550), ("2026-01-04", 1, 1000)]
+    assert line(rows)[0] == [1000, 1000, 1050, 1050]
+
+
+def test_a_late_deposit_counts_from_the_update_that_shows_it(app):
+    activity.add("2026-01-02", 1, "deposit", 1000)
+    assert activity.entries().loc[0, "counts"] is None  # waiting
+    rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1000), ("2026-01-05", 1, 2000)]
+    assert line(rows)[0] == [1000, 1000, 2000]
+    updates((1, "2026-01-04"))  # the app wasn't open that day: it shows on the next saved one
+    assert activity.entries().loc[0, "counts"] == "2026-01-04" and line(rows)[0] == [1000, 1000, 1000]
+    before = activity.entries()[activity.COLUMNS]
+    activity.save(before, before.assign(counts_day="2026-01-02"))  # chosen by hand
+    assert activity.entries().loc[0, "counts"] == "2026-01-02" and line(rows)[0] == [1000, 0, 1000]
+
+
+def test_entries_from_before_updates_were_recorded_dont_wait():
+    e = dict(type="deposit", day="2026-01-05", counts_day=None, seen=None)
+    assert activity.counts_from(e, [], "2026-02-01") == "2026-01-05"
+    assert activity.counts_from(e, ["2026-02-03"], "2026-02-01") == "2026-01-05"
+    assert activity.counts_from(e, ["2026-01-07", "2026-02-03"], "2026-02-01") == "2026-01-07"
+    assert activity.counts_from({**e, "day": "2026-02-02"}, ["2026-01-07"], "2026-02-01") is None
+    assert activity.counts_from({**e, "day": "2026-02-02", "seen": "2026-02-04"}, ["2026-02-02", "2026-02-04"], "2026-02-01") == "2026-02-04"
+
+
+def test_updates_are_noted_by_imports_and_edits_but_not_by_prices(app):
+    def days():
+        with db.connect() as c:
+            out = [tuple(r) for r in c.execute("SELECT account_id, day FROM account_updates ORDER BY account_id")]
+            c.execute("DELETE FROM account_updates")
+        return out
+    h = pd.DataFrame([dict(symbol="VTI", shares=1, price=100, avg_cost=90)])
+    db.replace_holdings(1, h)
+    db.replace_holdings(1, h)
+    db.upsert_holdings(2, h)
+    assert days() == [(1, TODAY), (2, TODAY)]
+    db.upsert_holdings(2, h)
+    assert days() == [(2, TODAY)]
+    db.update_prices({"VTI": 105})
+    db.save_accounts(db.accounts_df())
+    assert days() == []
+    activity.add(TODAY, 1, "deposit", 50, move_cash=True)
+    assert days() == [(1, TODAY)] and float(db.accounts_df().set_index("id").loc[1, "cash"]) == 50
+    with pytest.raises(ValueError):
+        activity.add(TODAY, 1, "withdrawal", 60, move_cash=True)
+    assert len(activity.entries()) == 1
+
+
+def test_reading_an_activity_file():
+    df, warns = activity.parse(
+        "Date,Account,Last 4,Type,Symbol,Amount,Note\n"
+        "2026-01-05,Brokerage,,Deposit,,\"$1,500.00\",\n"
+        "1/6/2026,Brokerage,1234,withdrawal,,(100),rent\n"
+        "2026-01-07,,1234,Transfer Out,,-25,\n"
+        "2026-01-08,Roth IRA,,dividend,vti,12.4,\n"
+        "2026-01-09,Roth IRA,,interest,,-1.10,margin\n"
+        "2026-01-10,Roth IRA,,deposit,,-5,\n"
+        "2026-01-10,Roth IRA,,buy,VTI,5,\n"
+        "2026-13-45,Roth IRA,,deposit,,5,\n"
+        "2999-01-01,Roth IRA,,deposit,,5,\n"
+        "2026-01-10,,,deposit,,5,\n"
+        "2026-01-10,Roth IRA,,deposit,,abc,\n")
+    assert list(zip(df["day"], df["type"], df["amount"])) == [
+        ("2026-01-05", "deposit", 1500.0), ("2026-01-06", "withdrawal", 100.0), ("2026-01-07", "transfer_out", 25.0),
+        ("2026-01-08", "dividend", 12.4), ("2026-01-09", "interest", -1.1)]
+    assert df.loc[3, "symbol"] == "VTI" and df.loc[2, "last_4"] == "1234" and len(warns) == 6
+    assert len(activity.parse(activity.TEMPLATE)[0]) == 5 and not activity.parse(activity.TEMPLATE)[1]
+    for text in ("", "date,type\n", "date,type,amount\n"):
+        with pytest.raises(ValueError):
+            activity.parse(text)
+
+
+HEAD = "date,account,last_4,type,symbol,amount,note,id\n"
+
+
+def write(path, text, later=0):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(HEAD + text)
+    t = path.stat().st_mtime + later
+    os.utime(path, (t, t))
+
+
+def amounts():
+    return sorted(activity.entries()["amount"])
+
+
+def test_overlapping_files_add_only_what_is_new(app):
+    f = app / "imports" / "activity.csv"
+    write(f, "2026-01-05,Brokerage,,deposit,,100,first,\n2026-01-06,Brokerage,,dividend,VTI,5,,\n2026-01-06,Brokerage,,dividend,VTI,5,,\n")
+    r = autoimport.check_activity()
+    assert r["ok"] and "3 new" in r["message"] and amounts() == [5, 5, 100]  # two equal rows in one file are two entries
+    assert autoimport.check_activity() is None
+    write(f, "2026-01-05,Brokerage,,deposit,,100,worded differently,\n2026-01-06,Brokerage,,dividend,VTI,5,,\n"
+             "2026-01-06,Brokerage,,dividend,VTI,5,,\n2026-01-07,Brokerage,,interest,,1,,\n", later=10)
+    assert "1 new activity entry, 3 already here" in autoimport.check_activity()["message"] and amounts() == [1, 5, 5, 100]
+    # deleting or editing an imported entry sticks when the file is read again
+    df = activity.entries()[activity.COLUMNS]
+    after = df[df["amount"] != 1].copy()
+    after.loc[after["amount"] == 100, "amount"] = 120
+    assert activity.save(df, after) == "Activity: 1 changed, 1 deleted."
+    assert "no new activity" in autoimport.check_activity(force=True)["message"] and amounts() == [5, 5, 120]
+    # one typed in by hand isn't added again by a file
+    activity.add("2026-01-08", 1, "deposit", 42)
+    write(app / "imports" / "more activity.csv", "2026-01-08,Brokerage,,deposit,,42,,\n2026-01-09,Brokerage,,deposit,,7,,\n", later=20)
+    autoimport.check_activity()
+    assert amounts() == [5, 5, 7, 42, 120]
+    last = activity.last_import()
+    assert last["added"] == 1 and activity.undo_import(last["added_batch"]) == 1 and amounts() == [5, 5, 42, 120]
+    assert autoimport.check_activity() is None  # not read again by itself
+    assert autoimport.check_activity(force=True)["ok"] and 7 in amounts()
+
+
+def test_the_brokers_id_decides_when_there_is_one(app):
+    f = app / "activity.csv"  # right in the data folder works too
+    write(f, "2026-01-05,Brokerage,,deposit,,100,,a1\n2026-01-05,Brokerage,,deposit,,100,,a2\n2026-01-05,Brokerage,,deposit,,100,,a2\n")
+    autoimport.check_activity()
+    assert amounts() == [100, 100]
+    write(f, "2026-01-06,Brokerage,,deposit,,100,,a1\n2026-01-05,Brokerage,,deposit,,100,,a3\n", later=10)  # a1's date was corrected
+    autoimport.check_activity()
+    assert amounts() == [100, 100, 100]
+
+
+def test_an_entry_missing_from_an_earlier_import_counts_from_the_later_one(app):
+    yesterday = f"{date.today() - timedelta(days=1):%Y-%m-%d}"
+    updates((1, yesterday), (1, TODAY))
+    with db.connect() as c:
+        c.execute("INSERT INTO activity_imports(batch, day, file, mtime) VALUES ('old', ?, 'x', 0)", (yesterday,))
+    write(app / "imports" / "activity.csv", f"{yesterday},Brokerage,,deposit,,100,,\n")
+    autoimport.check_activity()
+    assert activity.entries().loc[0, "counts"] == TODAY
+
+
+def test_a_file_with_an_unknown_account_is_read_again_once_it_exists(app):
+    write(app / "imports" / "activity.csv", "2026-01-05,Joint,4444,deposit,,100,,\n2026-01-05,Brokerage,,deposit,,50,,\n")
+    r = autoimport.check_activity()
+    assert not r["ok"] and "Joint 4444" in r["message"] and amounts() == [50]
+    assert autoimport.check_activity() is None
+    db.add_account("Joint", "4444")
+    assert autoimport.check_activity()["ok"] and amounts() == [50, 100]
+
+
+def test_both_files_import_together_and_never_as_each_other(app):
+    (app / "imports").mkdir()
+    (app / "imports" / "holdings.csv").write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
+    write(app / "imports" / "holdings activity.csv", "2026-01-05,Brokerage,,dividend,VTI,9,,\n", later=30)  # newer, and matches both names
+    r = autoimport.check_all()
+    assert r["ok"] and "holding(s)" in r["message"] and "1 new activity" in r["message"]
+    assert list(db.holdings_df()["symbol"]) == ["VTI"] and activity.dividends(1) == {"VTI": 9.0}
+    from core.importer import parse_holdings_csv
+    with pytest.raises(ValueError, match="activity file"):
+        parse_holdings_csv(activity.TEMPLATE)
+    (app / "imports" / "activity bad.csv").write_text("nothing,useful\n1,2\n")
+    r = autoimport.check_activity()
+    assert not r["ok"] and "Couldn't read" in r["message"] and autoimport.check_activity() is None
+
+
+def test_moving_holdings_to_the_imports_folder_doesnt_import_again(app):
+    f = app / "holdings.csv"
+    f.write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
+    assert autoimport.check()["ok"]
+    f.rename(app / "imports" / "holdings.csv")
+    assert autoimport.check() is None
+
+
+def test_an_older_backup_restores(app, tmp_path):
+    with db.connect() as c:  # as made by a version without activity
+        for t in ("updated_cash", "updated_holding", "added_holding", "deleted_holding"):
+            c.execute(f"DROP TRIGGER {t}")
+        for t in ("activity", "activity_imports", "account_updates"):
+            c.execute(f"DROP TABLE {t}")
+        c.execute("DELETE FROM settings WHERE key = 'activity_since'")
+        for d, cash in (("2026-01-01", 0), ("2026-01-02", 0), ("2026-01-03", 500)):
+            c.execute("INSERT INTO value_history VALUES (?, 1, 'Brokerage', 100, ?)", (d, cash))
+    old = db.backup_bytes()
+    db.init_db()
+    activity.add("2026-01-02", 1, "deposit", 500)
+    assert activity.entries().loc[0, "counts"] == "2026-01-03"  # the past change in cash was noted
+    db.restore_from_bytes(old)
+    assert activity.entries().empty and db.get_setting("activity_since") == TODAY
+
+
+def test_the_tabs_show_activity(app):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    db.set_setting("use_internet", "0")
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=10, price=110, avg_cost=100)]))
+    activity.add(TODAY, 1, "dividend", 25, "VTI")
+    activity.add(TODAY, 1, "deposit", 300)
+    with db.connect() as c:
+        c.execute("INSERT INTO value_history VALUES (?, 1, 'Brokerage', 700, 0)", (f"{date.today() - timedelta(days=1):%Y-%m-%d}",))
+    main = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+    at = AppTest.from_file(main, default_timeout=60).run()
+    assert not at.exception
+    text = " ".join(m.value for m in at.markdown)
+    assert "Deposits" in text and "$300.00" in text and "\\$125.00 (+12.5%)" in text
+    assert any("$400.00 (+57.1%)" in c.value for c in at.caption)
+    at.toggle(key="cfg_chart_flows").set_value(False).run()
+    assert not at.exception and db.get_setting("chart_flows") == "0"
+    assert any("+$100.00 (+10.0%)" in c.value for c in at.caption)  # 700 -> 1,100, of which 300 was added

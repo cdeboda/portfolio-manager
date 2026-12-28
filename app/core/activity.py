@@ -1,0 +1,389 @@
+"""Activity: deposits, withdrawals, transfers, dividends and interest, typed in or imported from a CSV.
+
+Only money moved in or out (FLOWS) is left out of the graph's "without deposits and withdrawals" view; dividends and
+interest are earnings. The app sees new money when an account is updated (an import or an edit), which can be days
+after the money moved, so each flow counts from the first update that could include it: see counts_from()."""
+from __future__ import annotations
+
+import csv
+import io
+import re
+from datetime import date, datetime
+
+import pandas as pd
+
+from . import db
+from .importer import normalize_last4, resolve_accounts, split_account
+from .summary import RANGES
+
+TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
+         "dividend": "Dividend", "interest": "Interest"}
+FLOWS = {"deposit": 1, "withdrawal": -1, "transfer_in": 1, "transfer_out": -1}
+COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day"]
+TEMPLATE = ("date,account,last_4,type,symbol,amount,note,id\n"
+            "2026-01-05,Brokerage,1234,deposit,,500.00,,\n"
+            "2026-01-12,Brokerage,1234,dividend,VTI,12.40,,\n"
+            "2026-01-20,Brokerage,1234,transfer_out,,100.00,To Roth IRA,\n"
+            "2026-01-20,Roth IRA,5678,transfer_in,,100.00,From Brokerage,\n"
+            "2026-01-31,Roth IRA,5678,interest,,0.85,,\n")
+
+
+# ---------- reading and saving ----------
+def entries(account_id: int | None = None) -> pd.DataFrame:
+    """Saved activity, newest first, with the day each one counts from (`counts`, None while it waits)."""
+    with db.connect() as c:
+        df = pd.read_sql_query("SELECT * FROM activity WHERE hidden = 0" + (" AND account_id = ?" if account_id is not None else "")
+                               + " ORDER BY day DESC, id DESC", c, params=() if account_id is None else (account_id,))
+        updates = c.execute("SELECT account_id, day FROM account_updates ORDER BY day").fetchall()
+    by_acct: dict[int, list[str]] = {}
+    for r in updates:
+        by_acct.setdefault(int(r["account_id"]), []).append(r["day"])
+    since = db.get_setting("activity_since", "") or ""
+    df["counts"] = pd.Series([counts_from(r, by_acct.get(int(r["account_id"]), []), since) for r in df.to_dict("records")],
+                             index=df.index, dtype=object)
+    return df
+
+
+def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
+    """The day a deposit, withdrawal or transfer shows up in the account's value, or None while it waits for an update.
+
+    That's the first update on or after its date. An entry that was missing from an earlier import covering its date
+    arrived later, so it can't count before the import that had it (`seen`). Updates weren't recorded before
+    `since`, so an entry from before then doesn't wait past its own date."""
+    if entry["type"] not in FLOWS:
+        return entry["day"]
+    if _text(entry.get("counts_day")):
+        return entry["counts_day"]
+    start = max(entry["day"], _text(entry.get("seen")) or "")
+    first = next((d for d in updates if d >= start), None)
+    if start < since and (first is None or first >= since):
+        return start
+    return first
+
+
+def _text(v) -> str | None:
+    return str(v).strip() or None if v is not None and pd.notna(v) else None
+
+
+def _day(v) -> str:
+    return pd.Timestamp(v).strftime("%Y-%m-%d")
+
+
+def _key(day: str, account_id: int, kind: str, symbol, amount: float) -> str:
+    return f"{day}|{int(account_id)}|{kind}|{(_text(symbol) or '').upper()}|{round(float(amount) * 100)}"
+
+
+def problem(e: pd.DataFrame, today: date | None = None) -> str | None:
+    """Why edited rows can't be saved yet, or None."""
+    today = f"{today or date.today():%Y-%m-%d}"
+    for r in e.to_dict("records"):
+        if pd.isna(r.get("day")):
+            return "give the entry a date."
+        if _day(r["day"]) > today:
+            return "the date can't be in the future."
+        if pd.isna(r.get("account_id")):
+            return "choose an account."
+        if _text(r.get("type")) not in TYPES:
+            return "choose a type."
+        amt = r.get("amount")
+        if amt is None or pd.isna(amt) or float(amt) == 0:
+            return "enter an amount."
+        if float(amt) < 0 and r["type"] in FLOWS:
+            return "enter the amount without a minus sign: the type says which way the money went."
+        if pd.notna(r.get("counts_day")) and _day(r["counts_day"]) < _day(r["day"]):
+            return "an entry can't count from before its own date."
+    return None
+
+
+def save(before: pd.DataFrame, after: pd.DataFrame) -> str:
+    """Write the changes between the table as shown (`before`) and as edited (`after`), both with COLUMNS."""
+    old = {int(r["id"]): r for r in before.to_dict("records")}
+    kept, added, changed = set(), 0, 0
+    with db.connect() as c:
+        for r in after.to_dict("records"):
+            vals = (_day(r["day"]), int(r["account_id"]), r["type"], round(float(r["amount"]), 2),
+                    (_text(r.get("symbol")) or "").upper() or None, _text(r.get("note")))
+            counts = _day(r["counts_day"]) if pd.notna(r.get("counts_day")) else None
+            if pd.isna(r.get("id")):
+                c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, counts_day) VALUES (?,?,?,?,?,?,?)",
+                          (*vals, counts))
+                added += 1
+                continue
+            i = int(r["id"])
+            kept.add(i)
+            o = old[i]
+            was = (_day(o["day"]), int(o["account_id"]), o["type"], round(float(o["amount"]), 2), _text(o["symbol"]), _text(o["note"]))
+            was_counts = _day(o["counts_day"]) if pd.notna(o["counts_day"]) else None
+            if vals != was:
+                c.execute("UPDATE activity SET day=?, account_id=?, type=?, amount=?, symbol=?, note=? WHERE id=?", (*vals, i))
+            if counts != was_counts:  # chosen by hand; cleared goes back to working it out
+                c.execute("UPDATE activity SET counts_day=?, seen=CASE WHEN ? IS NULL THEN NULL ELSE seen END WHERE id=?", (counts, counts, i))
+            changed += vals != was or counts != was_counts
+        gone = [i for i in old if i not in kept]
+        for i in gone:  # an imported entry is only hidden, or the next import of the same file would bring it back
+            c.execute("UPDATE activity SET hidden = 1 WHERE id = ? AND file_key IS NOT NULL", (i,))
+            c.execute("DELETE FROM activity WHERE id = ? AND file_key IS NULL", (i,))
+    parts = [f"{n} {word}" for n, word in ((added, "added"), (changed, "changed"), (len(gone), "deleted")) if n]
+    return "Activity: " + (", ".join(parts) or "nothing changed") + "."
+
+
+def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, move_cash: bool = False) -> None:
+    """Add one entry. With `move_cash` the account's uninvested cash goes up or down by it, so it counts from today."""
+    today = f"{date.today():%Y-%m-%d}"
+    amount = round(float(amount), 2)
+    with db.connect() as c:
+        if move_cash:
+            change = amount * FLOWS.get(kind, 1)
+            have = float(c.execute("SELECT cash FROM accounts WHERE id = ?", (account_id,)).fetchone()["cash"] or 0)
+            if round(have + change, 2) < 0:
+                raise ValueError(f"The account has only ${have:,.2f} of uninvested cash.")
+            c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (round(have + change, 2), account_id))
+        c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, seen) VALUES (?,?,?,?,?,?,?)",
+                  (_day(day), account_id, kind, amount, (_text(symbol) or "").upper() or None, _text(note), today if move_cash else None))
+
+
+def totals(df: pd.DataFrame, year: int) -> dict[str, float]:
+    """{type: total} for one year."""
+    y = df[df["day"].str.startswith(f"{year}-")] if len(df) else df
+    return {k: float(y.loc[y["type"] == k, "amount"].sum()) for k in TYPES}
+
+
+def dividends(account_id: int) -> dict[str, float]:
+    """{ticker: dividends recorded in this account}"""
+    with db.connect() as c:
+        rows = c.execute("SELECT symbol, SUM(amount) AS total FROM activity WHERE hidden = 0 AND type = 'dividend' "
+                         "AND symbol IS NOT NULL AND account_id = ? GROUP BY symbol", (account_id,)).fetchall()
+    return {r["symbol"]: float(r["total"]) for r in rows}
+
+
+# ---------- the graph without deposits and withdrawals ----------
+def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
+                         account_id: int | None = None) -> pd.DataFrame:
+    """Like summary.total_series, but the line only moves with investments: it starts at the range's first real value.
+
+    Columns day, total and ret (each day's return; the percentages chain it, so a big deposit doesn't distort them).
+    An account's first value counts as money added, and its last as money taken out, unless they're at the ends."""
+    if history is not None and account_id is not None:
+        history = history[history["account_id"] == account_id]
+    if history is None or not len(history):
+        return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
+    v = (history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
+         .pivot_table(index="day", columns="account_id", values="v", aggfunc="sum").sort_index().fillna(0.0))
+    days = list(v.index)
+    off = RANGES.get(rng)
+    if off is not None:
+        first = f"{(today or pd.Timestamp.today().normalize()) - off:%Y-%m-%d}"
+        days = [d for d in days if d >= first]
+    if not days:
+        return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
+    moves = acts[acts["type"].isin(list(FLOWS)) & acts["counts"].notna()] if len(acts) else acts
+    moves = [(int(r["account_id"]), r["counts"], FLOWS[r["type"]] * float(r["amount"])) for r in moves.to_dict("records")]
+    total, rets = [float(v.loc[days[0]].sum())], [0.0]
+    for a, b in zip(days, days[1:]):
+        flow = 0.0
+        for acct in v.columns:
+            was, now = float(v.at[a, acct]), float(v.at[b, acct])
+            if was == 0 or now == 0:
+                flow += now - was
+            else:
+                flow += sum(x for i, d, x in moves if i == acct and a < d <= b)
+        was, now = float(v.loc[a].sum()), float(v.loc[b].sum())
+        gain = now - was - flow
+        base = was + max(flow, 0.0)
+        total.append(total[-1] + gain)
+        rets.append(gain / base if base > 0 else 0.0)
+    return pd.DataFrame({"day": pd.to_datetime(days), "total": total, "ret": rets})
+
+
+# ---------- importing ----------
+_NAMES = {"date": ("date", "activitydate", "transactiondate"), "account": ("account", "accountname"),
+          "last_4": ("last4", "accountnumber"), "type": ("type", "activitytype", "transactiontype"),
+          "amount": ("amount",), "symbol": ("symbol", "ticker", "instrument"), "note": ("note", "notes", "description", "memo"),
+          "ref": ("id", "transactionid", "ref", "reference")}
+_KINDS = {"deposit": "deposit", "withdrawal": "withdrawal", "withdraw": "withdrawal", "transferin": "transfer_in",
+          "transferout": "transfer_out", "dividend": "dividend", "dividends": "dividend", "interest": "interest"}
+
+
+def _flat(x) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(x).lower())
+
+
+def _header(row) -> dict[str, int]:
+    flat = [_flat(x) for x in row]
+    return {k: next(i for i, x in enumerate(flat) if x in names) for k, names in _NAMES.items() if any(x in names for x in flat)}
+
+
+def _rows(data: bytes | str) -> list[list[str]]:
+    if isinstance(data, bytes):
+        try:
+            data = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            data = data.decode("cp1252", errors="replace")
+    return [r for r in csv.reader(io.StringIO(data.lstrip("\ufeff"))) if any(str(x).strip() for x in r)]
+
+
+def is_activity(data: bytes | str) -> bool:
+    """Whether a CSV is an activity file: it has date, type and amount columns, and no shares."""
+    rows = _rows(data)
+    if not rows or not {"date", "type", "amount"} <= set(_header(rows[0])):
+        return False
+    return not {"shares", "quantity", "qty"} & {_flat(x) for x in rows[0]}
+
+
+def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, list[str]]:
+    """(rows with day, account, last_4, type, amount, symbol, note, ref; warnings). Rows that can't be read are left out."""
+    rows = _rows(data)
+    if not rows:
+        raise ValueError("The CSV is empty.")
+    cols = _header(rows[0])
+    missing = [k for k in ("date", "type", "amount") if k not in cols]
+    if missing:
+        raise ValueError(f"The CSV needs a {' and a '.join(missing)} column.")
+    if "account" not in cols and "last_4" not in cols:
+        raise ValueError("The CSV needs an account or a last_4 column.")
+    today = f"{today or date.today():%Y-%m-%d}"
+    out, bad = [], {}
+    for n, raw in enumerate(rows[1:], 2):
+        r = {k: (raw[i].strip() if i < len(raw) else "") for k, i in cols.items()}
+        why = None
+        kind = _KINDS.get(_flat(r["type"]))
+        if not kind:
+            why = f"unknown type \"{r['type']}\""
+        day = _parse_day(r["date"])
+        if not why and (not day or day > today):
+            why = f"date \"{r['date']}\""
+        amount = _parse_amount(r["amount"])
+        if not why and not amount:
+            why = f"amount \"{r['amount']}\""
+        if not why and amount < 0 and kind in FLOWS:
+            if FLOWS[kind] > 0:
+                why = f"a negative {TYPES[kind].lower()}"
+            amount = abs(amount)  # -100 is a common way to write a withdrawal
+        name, l4 = split_account(r.get("account")) if r.get("account") else (None, None)
+        l4 = normalize_last4(r["last_4"]) if r.get("last_4") else l4
+        if not why and not name and not l4:
+            why = "no account"
+        if why:
+            bad.setdefault(why, []).append(n)
+            continue
+        out.append(dict(day=day, account=name, last_4=l4, type=kind, amount=round(amount, 2),
+                        symbol=(r.get("symbol") or "").upper() or None, note=r.get("note") or None, ref=r.get("ref") or None))
+    warns = [f"Skipped line {', '.join(map(str, ns[:8]))}{' and more' if len(ns) > 8 else ''}: {why}." for why, ns in bad.items()]
+    return pd.DataFrame(out, columns=["day", "account", "last_4", "type", "amount", "symbol", "note", "ref"], dtype=object), warns
+
+
+def _parse_day(text: str) -> str | None:
+    for f in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
+        try:
+            return datetime.strptime(text.strip()[:10], f).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_amount(text: str) -> float | None:
+    s = re.sub(r"[$,\s]", "", text).replace("\u2212", "-")
+    if s.startswith("(") and s.endswith(")"):
+        s = "-" + s[1:-1]
+    return float(s) if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)", s) else None
+
+
+def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Split parsed rows into (new ones, with account_id; ones naming an account you don't have; warnings).
+
+    A row is already here when its id is, or when as many identical entries are: same day, account, type, ticker and
+    amount. The note doesn't count, as it can be worded differently each time. Two equal rows in one file both count."""
+    if parsed.empty:
+        return parsed.assign(account_id=[]), parsed, []
+    ids, warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
+    warns = [w for w in warns if "kept with no account" not in w]  # that's for holdings; here they're left out
+    p = parsed.assign(account_id=pd.Series(list(ids), index=parsed.index, dtype=object))
+    unknown = p[p["account_id"].isna()]
+    with db.connect() as c:
+        have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref FROM activity")]
+    refs = {(int(r["account_id"]), r["ref"]) for r in have if r["ref"]}
+    left: dict[str, list[bool]] = {}  # key -> has an id, for each saved entry not matched yet
+    for r in have:
+        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), []).append(bool(r["ref"]))
+    new = []
+    for i, r in p[p["account_id"].notna()].iterrows():
+        same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
+        if r["ref"] and (int(r["account_id"]), r["ref"]) in refs:
+            if True in same:
+                same.remove(True)
+            continue
+        if r["ref"]:  # an entry saved with another id is another transaction
+            if False in same:
+                same.remove(False)
+                continue
+        elif same:
+            same.pop()
+            continue
+        new.append(i)
+        if r["ref"]:
+            refs.add((int(r["account_id"]), r["ref"]))
+    return p.loc[new], unknown, warns
+
+
+def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True) -> str:
+    """Save rows from match() as one import (which can be undone), and return the import's id."""
+    now = datetime.now()
+    batch, today = now.isoformat(timespec="microseconds"), f"{now:%Y-%m-%d}"
+    with db.connect() as c:
+        last = c.execute("SELECT MAX(day) AS d FROM activity_imports WHERE read = 1").fetchone()["d"] or ""
+        for r in new.to_dict("records"):
+            c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (r["day"], int(r["account_id"]), r["type"], float(r["amount"]), _text(r["symbol"]), _text(r["note"]), _text(r["ref"]),
+                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), today if r["day"] <= last else None))
+        c.execute("INSERT INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
+                  (batch, today, file, mtime, summary, unknown, _accounts_now(c), int(read)))
+    return batch
+
+
+def _accounts_now(c) -> str:
+    """Changes when an account or a remembered account name does: a file with unknown accounts is then read again."""
+    a = [f"{r['id']}:{r['name']}:{r['number']}" for r in c.execute("SELECT id, name, number FROM accounts ORDER BY id")]
+    return "|".join(a + [f"{r['label']}:{r['account_id']}" for r in c.execute("SELECT label, account_id FROM account_links ORDER BY label")])
+
+
+def already_read(file: str, mtime: float) -> bool:
+    with db.connect() as c:
+        r = c.execute("SELECT unknown, accounts, mtime FROM activity_imports WHERE file = ? ORDER BY batch DESC LIMIT 1", (file,)).fetchone()
+        return bool(r) and abs(r["mtime"] - mtime) <= 2.0 and (not r["unknown"] or r["accounts"] == _accounts_now(c))
+
+
+def last_import() -> dict | None:
+    """The latest import, with how many of its entries are still here (`entries`)."""
+    with db.connect() as c:
+        r = c.execute("SELECT * FROM activity_imports ORDER BY batch DESC LIMIT 1").fetchone()
+        if r is None:
+            return None
+        added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
+    return {**dict(r), "added_batch": added["batch"] if added else None, "added": added["n"] if added else 0}
+
+
+def undo_import(batch: str) -> int:
+    """Take out everything one import added. The file isn't read again until it changes."""
+    with db.connect() as c:
+        c.execute("UPDATE activity_imports SET read = 0 WHERE batch = ?", (batch,))
+        return c.execute("DELETE FROM activity WHERE batch = ?", (batch,)).rowcount
+
+
+def import_data(data: bytes, name: str, file: str, mtime: float) -> dict:
+    """Read one activity file and save what's new. Returns {'file', 'ok', 'message', 'warnings', 'added'}."""
+    try:
+        parsed, warns = parse(data)
+    except Exception as e:  # noqa: BLE001
+        msg = f"Couldn't read {name}: {e} Nothing was changed."
+        save_import(pd.DataFrame(), file, mtime, msg, read=False)
+        return {"file": file, "ok": False, "message": msg, "warnings": [], "added": 0}
+    new, unknown, more = match(parsed)
+    known = len(parsed) - len(new) - len(unknown)
+    msg = f"Imported {name}: " + (f"{len(new)} new activity entr{'y' if len(new) == 1 else 'ies'}" if len(new) else "no new activity")
+    msg += f", {known} already here." if known else "."
+    if len(unknown):
+        who = sorted({" ".join(str(x) for x in (a, n) if x) for a, n in zip(unknown["account"], unknown["last_4"])})
+        msg += (f" {len(unknown)} left out, for accounts you don't have: {', '.join(who[:5])}. Add them in "
+                "[Settings > Accounts](?go=settings-accounts) and the file is read again.")
+    save_import(new, file, mtime, msg, len(unknown))
+    return {"file": file, "ok": not warns and not len(unknown), "message": msg, "warnings": warns + more, "added": len(new)}
