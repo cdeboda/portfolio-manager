@@ -114,6 +114,24 @@ def split_account(text) -> tuple[str | None, str | None]:
     return (name or None), normalize_last4(m.group(2))
 
 
+# A broker's transaction history also has tickers and share counts, but they're trades, not what's owned.
+_DAY_COLUMNS = {_norm(x) for x in ("date", "activity date", "trade date", "transaction date", "run date", "process date", "settle date",
+                                   "settlement date", "timestamp")}
+_ACTION_COLUMNS = {_norm(x) for x in ("action", "trans code", "transaction type", "transaction", "activity type", "activity")}
+_ACTIONS = re.compile(r"\b(buy|sell|bought|sold|reinvest\w*|dividends?|deposit|withdrawal|interest)\b", re.I)
+
+
+def is_transactions(header, rows=()) -> bool:
+    """Whether a table is a transaction history: a date column, and one saying what was done in each row."""
+    keys = [_header_keys(c) for c in header]
+    if not any(_DAY_COLUMNS & set(k) for k in keys):
+        return False
+    if any(_ACTION_COLUMNS & set(k) for k in keys):
+        return True
+    kinds = [i for i, k in enumerate(keys) if {"type", "side"} & set(k)]  # "type" can also be Stock or Cash
+    return any(_ACTIONS.search(str(r[i])) for r in rows for i in kinds if i < len(r))
+
+
 def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
     """Return (rows with account/last_4/symbol/shares/price/avg_cost/group, warnings)."""
     if isinstance(data, bytes):
@@ -131,6 +149,9 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
     h = _find_header(rows)
     if {"date", "type", "amount"} <= {str(c).strip().lower() for c in rows[h]} and "shares" not in _match_columns(rows[h]):
         raise ValueError("This is an activity file, not holdings.")
+    if is_transactions(rows[h], rows[h + 1:]):
+        raise ValueError("This looks like a list of transactions, not holdings: it has a date and an action for each row. "
+                         "Nothing was imported. Export your positions (or holdings) from the broker instead.")
     header = [str(c).strip() for c in rows[h]]
     width = len(header)
     body = [(r + [""] * width)[:width] for r in rows[h + 1:]]

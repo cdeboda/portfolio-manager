@@ -13,7 +13,7 @@ from datetime import date, datetime
 import pandas as pd
 
 from . import db
-from .importer import normalize_last4, resolve_accounts, split_account
+from .importer import is_transactions, normalize_last4, resolve_accounts, split_account
 from .summary import RANGES
 
 TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
@@ -237,6 +237,9 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
         raise ValueError("The CSV is empty.")
     cols = _header(rows[0])
     missing = [k for k in ("date", "type", "amount") if k not in cols]
+    if any(is_transactions(r, rows[i + 1:]) for i, r in enumerate(rows[:25])) and missing:
+        raise ValueError("This looks like a broker's own transaction file, which the app can't read yet. Use the columns in the "
+                         "activity template (Settings > Import).")
     if missing:
         raise ValueError(f"The CSV needs a {' and a '.join(missing)} column.")
     if "account" not in cols and "last_4" not in cols:

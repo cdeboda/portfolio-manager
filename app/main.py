@@ -942,6 +942,11 @@ def setup_steps() -> list[dict]:
                   + " on the [Targets tab](?go=tab-targets).",
              done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](?go=tab-targets).",
              later_text="Set target percentages that add up to 100% for each account on the [Targets tab](?go=tab-targets)."),
+        dict(key="activity", label="Add activity (optional)", done=not activity.entries().empty, optional=True, next="",
+             done_text="Your deposits, withdrawals, dividends and interest are on the [Activity tab](?go=tab-activity).",
+             later_text="Record deposits, withdrawals, dividends and interest on the [Activity tab](?go=tab-activity), or import them in "
+                        "[⚙️ Settings > Import](?go=settings-import). Then the Value over time graph can show what your investments did "
+                        "without the money you added, and Total return includes dividends. Everything else works without it."),
     ]
     return steps
 
@@ -2031,9 +2036,9 @@ def _getting_started() -> None:
                 state = "done" if x["done"] else ("current" if x is nxt else "later")
                 with st.container(key=f"gstep_{state}_{'on' if x is view else 'off'}_{x['key']}", width="content"):
                     st.button(f"{'✓' if x['done'] else i}\u2002{x['label']}", key=f"gs_step_{x['key']}", type="tertiary",
-                              help={"done": "Done", "current": "Next step", "later": "Later step"}[state]
+                              help={"done": "Done", "current": "Next step", "later": "Optional step" if x["optional"] else "Later step"}[state]
                               + ". Show what this step is about.", on_click=pick, args=(x["key"],))
-        word = "Next" if view is nxt else ("Done" if view["done"] else "Later")
+        word = "Next" if view is nxt else ("Done" if view["done"] else "Optional" if view["optional"] else "Later")
         text = view["next"] if view is nxt else (view["done_text"] if view["done"] else view["later_text"])
         c1.markdown(f"**{word}:** {text}")
         if view is not nxt:

@@ -9,3 +9,7 @@ Ideas saved for later. Nothing here is started until it's asked for.
   - Record only: they never change share counts, which come from `holdings.csv`, and they don't affect the Value over time graph.
   - Several identical partial fills on one day are separate trades, so shares must be part of the duplicate check.
   - Fees: a `fee` type, such as Robinhood Gold, to show what was paid this year. Fees stay in the graph as a cost, not as money taken out.
+
+- **Read broker activity files directly** (saved Dec 28, 2026): import the transaction history exported by Robinhood, Fidelity, Schwab and others, without converting it to `activity.csv` first.
+  - Each broker names its columns and types differently, so it needs a real sample from each one, with personal details removed. Samples used as tests must be made up.
+  - Some files, such as Robinhood's, don't seem to say which account they're for, so the import has to ask.

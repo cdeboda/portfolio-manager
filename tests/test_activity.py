@@ -267,3 +267,32 @@ def test_the_tabs_show_activity(app):
     at.toggle(key="cfg_chart_flows").set_value(False).run()
     assert not at.exception and db.get_setting("chart_flows") == "0"
     assert any("+$100.00 (+10.0%)" in c.value for c in at.caption)  # 700 -> 1,100, of which 300 was added
+
+
+@pytest.mark.parametrize("text", [
+    'Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n12/22/2026,12/22/2026,12/23/2026,VTI,Fund,Buy,2,$300,($600.00)\n',
+    'Transactions for account ...4321\nDate,Action,Symbol,Description,Quantity,Price,Fees & Comm,Amount\n12/22/2026,Buy,VTI,Fund,2,$300,,-$600.00\n',
+    'Run Date,Account,Account Number,Action,Symbol,Description,Type,Quantity,Price ($),Amount ($),Settlement Date\n12/22/2026,Individual,X00004321,YOU BOUGHT,VTI,Fund,Cash,2,300,-600,12/23/2026\n',
+    'date,type,symbol,quantity,price,amount\n2026-12-22,sell,VTI,2,300,600\n',
+])
+def test_a_brokers_transactions_are_not_holdings(app, text):
+    from core.importer import parse_holdings_csv
+    with pytest.raises(ValueError, match="list of transactions"):
+        parse_holdings_csv(text)
+    (app / "holdings.csv").write_text(text)
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="BND", shares=5, price=70, avg_cost=70)]))
+    assert not autoimport.check()["ok"] and list(db.holdings_df()["symbol"]) == ["BND"]
+
+
+def test_a_brokers_transactions_are_not_read_as_activity():
+    with pytest.raises(ValueError, match="broker's own transaction file"):
+        activity.parse("Activity Date,Instrument,Trans Code,Quantity,Price,Amount\n12/22/2026,VTI,Buy,2,$300,($600.00)\n")
+
+
+def test_holdings_with_a_date_or_a_type_still_import():
+    from core.importer import parse_holdings_csv
+    for text in ("Account Number,Symbol,Quantity,Last Price,Type\nX00004321,VTI,2,300,Cash\n",
+                 "Date,Type,Symbol,Quantity,Price\n2026-12-22,ETF,VTI,2,300\n",
+                 "Symbol,Quantity,Price,Purchase Date\nVTI,2,300,2020-01-05\n"):
+        df, _ = parse_holdings_csv(text)
+        assert list(df["symbol"]) == ["VTI"] and list(df["shares"]) == [2]

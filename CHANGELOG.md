@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Getting started has an optional last step, Add activity, that says what deposits and dividends are used for.
+- **Fixed:** Importing a broker's transaction history as holdings is refused with a message, instead of reading its trades as what you own.
+
 ## 1.13.0 (Dec 28)
 - **New:** Activity tab: record deposits, withdrawals, transfers, dividends and interest for each account, with this year's totals. Adding one can also change the account's uninvested cash.
 - **New:** Overview: Value over time has a switch, "Include deposits and withdrawals". Turn it off to see only what your investments did, in dollars and percent.
