@@ -161,6 +161,7 @@ def _sticky_tabs_css() -> None:
     .st-key-profile_menu { margin-top: -0.6rem; }
     .st-key-profile_menu button { min-height: 0; padding: 0.3rem 0.6rem; }
     a.profile-link { display: block; padding: 0.35rem 0.5rem; border-radius: 0.4rem; color: inherit !important; text-decoration: none !important; }
+    .st-key-profile_rows a.profile-link { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid rgba(128, 128, 128, 0.35); }
     a.profile-link:hover { background: rgba(128, 128, 128, 0.16); }
     .st-key-settings_links { display: none !important; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
@@ -1606,7 +1607,9 @@ def _settings_profiles() -> None:
     st.caption("Keep another set of accounts apart from yours, such as a parent's. Each profile has its own accounts, holdings, "
                "targets, history, settings and backups, and nothing is combined. Only the look (Appearance) is shared.")
     if "profile_msg" in st.session_state:
-        _ok, _msg = st.session_state.pop("profile_msg")
+        _ok, _msg = st.session_state["profile_msg"]
+        if not st.session_state.get("settings_changed"):  # else the page is about to be drawn again: show it there too
+            del st.session_state["profile_msg"]
         (st.success if _ok else st.warning)(_msg)
 
     def _done(message: str, ok: bool = True) -> None:
@@ -1633,28 +1636,30 @@ def _settings_profiles() -> None:
             to = profiles.remove(pid)
         except (OSError, ValueError) as e:
             return _done(f"Couldn't remove it: {getattr(e, 'strerror', None) or e}. Close any tab that shows it and try again.", ok=False)
-        _done(f"Removed {md_text(all_profiles[pid])}. Its data was moved to {to}. Delete that folder if you don't want to keep it.")
+        _done(f"Removed {md_text(all_profiles[pid])}. Its data was moved to {md_text(to)}. Delete that folder if you don't want to keep it.")
 
-    for pid, name in profiles.every().items():
-        c1, c2, c3 = st.columns([4, 1.6, 1.4], vertical_alignment="center")
-        c1.text_input(f"Name of {name}", value=name, key=f"profile_name_{pid}", max_chars=profiles.MAX_NAME,
-                      label_visibility="collapsed", on_change=_rename, args=(pid,))
-        if pid == profile_id:
-            c2.caption("Open now")
-        else:
-            c2.html(profile_link(pid, "Open"))
-        if pid not in (profile_id, profiles.MAIN):
-            c3.button("Remove", key=f"profile_remove_{pid}", on_click=lambda p=pid: st.session_state.update(profile_removing=p))
-        if st.session_state.get("profile_removing") == pid:
-            st.warning(f"Remove **{md_text(name)}** from the app? Its data is moved to a folder named profiles-removed, not deleted.")
-            b1, b2, _ = st.columns([1.3, 1, 4])
-            b1.button("Yes, remove", key=f"profile_yes_{pid}", type="primary", on_click=_remove, args=(pid,))
-            b2.button("Cancel", key=f"profile_no_{pid}", on_click=lambda: st.session_state.pop("profile_removing", None))
+    with st.container(key="profile_rows"):
+        for pid, name in profiles.every().items():
+            c1, c2, c3 = st.columns([4, 1.6, 1.4], vertical_alignment="center")
+            c1.text_input(f"Name of {name}", value=name, key=f"profile_name_{pid}", max_chars=profiles.MAX_NAME,
+                          label_visibility="collapsed", on_change=_rename, args=(pid,))
+            if pid == profile_id:
+                c2.caption("Open now")
+            else:
+                c2.html(profile_link(pid, "Open"))
+            if pid not in (profile_id, profiles.MAIN):
+                c3.button("Remove", key=f"profile_remove_{pid}", on_click=lambda p=pid: st.session_state.update(profile_removing=p))
+            if st.session_state.get("profile_removing") == pid:
+                st.warning(f"Remove **{md_text(name)}** from the app? Its data is moved to a folder named profiles-removed, not deleted.")
+                b1, b2, _ = st.columns([1.3, 1, 4])
+                b1.button("Yes, remove", key=f"profile_yes_{pid}", type="primary", on_click=_remove, args=(pid,))
+                b2.button("Cancel", key=f"profile_no_{pid}", on_click=lambda: st.session_state.pop("profile_removing", None))
 
-    with st.form("profile_add", clear_on_submit=False, border=True):
+    _n = len(all_profiles)  # a new number after adding one empties the form
+    with st.form("profile_add", border=True):
         st.markdown("**Add a profile**")
-        new = st.text_input("Name", key="profile_new", max_chars=profiles.MAX_NAME, placeholder="Mom")
-        copy = st.checkbox(f"Copy the groups, combined targets and rebalancing settings from {md_text(profile_name)}", key="profile_copy",
+        new = st.text_input("Name", key=f"profile_new_{_n}", max_chars=profiles.MAX_NAME, placeholder="Mom")
+        copy = st.checkbox(f"Copy the groups, combined targets and rebalancing settings from {md_text(profile_name)}", key=f"profile_copy_{_n}",
                            help="Accounts, holdings, history and each account's own targets are never copied.")
         if st.form_submit_button("Add profile", type="primary"):
             try:
@@ -1664,8 +1669,6 @@ def _settings_profiles() -> None:
             except OSError as e:
                 st.warning(f"Couldn't make the profile: {e.strerror or e}.")
             else:
-                for k in ("profile_new", "profile_copy"):
-                    st.session_state.pop(k, None)
                 _done(f"Added {md_text(new.strip())}. Click Open to start on it, or switch any time in the menu at the top of the sidebar.")
                 st.rerun(scope="app")
     st.caption("Profiles have no password: anyone who can open the app can see all of them. The wash-sale warning only compares "
@@ -1857,8 +1860,7 @@ with st.sidebar:
     st.markdown('<div class="sb-app-name">Portfolio Manager</div>', unsafe_allow_html=True)
     if many_profiles:
         with st.container(key="profile_menu"):
-            with st.popover(md_text(profile_name), icon=":material/person:", width="stretch",
-                            help="The profile you're looking at. Click to switch."):
+            with st.popover(md_text(profile_name), icon=":material/person:", width="stretch"):
                 st.html("".join(profile_link(p, n) for p, n in all_profiles.items() if p != profile_id))
                 st.markdown("[Manage profiles](?go=settings-profiles)")
     if "mode_label" not in st.session_state:

@@ -1363,7 +1363,7 @@ def test_total_return():
     h = pd.DataFrame([dict(shares=10, price=110, avg_cost=100), dict(shares=10, price=90, avg_cost=100),
                       dict(shares=1, price=5, avg_cost=5), dict(shares=2, price=50, avg_cost=0),
                       dict(shares=1, price=0, avg_cost=5), dict(shares=1, price=5, avg_cost=None)])
-    assert total_return(h) == ["+$100.00 (+10.0%)", "-$100.00 (-10.0%)", "$0.00 (0.0%)", "+$100.00", None, None]
+    assert total_return(h) == ["+$100.00 (+10.0%)", "-$100.00 (-10.0%)", "$0.00 (0.0%)", "+$100.00", "", ""]
 
 
 def test_profiles_are_separate(tmp_path, monkeypatch):
