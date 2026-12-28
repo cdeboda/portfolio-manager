@@ -8,3 +8,4 @@ Ideas saved for later. Nothing here is started until it's asked for.
   - Needs optional columns in `activity.csv` for shares, price and realized gain. Files in the 1.13.0 format must still import.
   - Record only: they never change share counts, which come from `holdings.csv`, and they don't affect the Value over time graph.
   - Several identical partial fills on one day are separate trades, so shares must be part of the duplicate check.
+  - Fees: a `fee` type, such as Robinhood Gold, to show what was paid this year. Fees stay in the graph as a cost, not as money taken out.
