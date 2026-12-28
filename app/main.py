@@ -2129,8 +2129,8 @@ if (!page.__pageScript) {
   page.head.appendChild(s);
 }
 </script>""", height=1)
-tab_over, tab_sect, tab_dash, tab_hold, tab_act, tab_targets = st.tabs(
-    ["Overview", "Sectors", "Rebalance", "Holdings", "Activity", "Targets"], key="main_tabs",
+tab_over, tab_sect, tab_hold, tab_act, tab_targets, tab_dash = st.tabs(
+    ["Overview", "Sectors", "Holdings", "Activity", "Targets", "Rebalance"], key="main_tabs",
     default=st.session_state.get("_start_tab"))
 
 ALL = "All accounts"

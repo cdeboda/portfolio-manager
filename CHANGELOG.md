@@ -5,6 +5,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **Changed:** In an account that otherwise holds only crypto, a ticker that's both a coin and a stock, such as NMR, gets the coin's price and group even when the two prices are close.
 - **Changed:** Activity import: a deposit, withdrawal or transfer that looks like one you have, with the date moved by up to 5 days, isn't added until you say whether it's the same money. This happens when a pending deposit settles.
+- **Changed:** Tabs: Targets and Rebalance are next to each other, at the end.
 - **Changed:** Activity: choose a type and a year to show.
 - **Changed:** Automatic import tells you when an account that was in the holdings file last time isn't in the new one, as it keeps its old holdings.
 - **Fixed:** Overview: older deposits, withdrawals and transfers added by a later file count from their own date, instead of showing as a loss or gain on the day they were imported.
