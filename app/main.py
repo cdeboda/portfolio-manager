@@ -2451,7 +2451,7 @@ with tab_hold:
             width="stretch",
             column_config={
                 "symbol": st.column_config.TextColumn("Symbol", required=True),
-                "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="plain"),
+                "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g"),
                 "price": st.column_config.NumberColumn("Price", min_value=0.0, format="dollar"),
                 "avg_cost": st.column_config.NumberColumn("Avg cost / share", min_value=0.0, format="dollar",
                                                           help="Optional. Used to estimate taxable gains."),
