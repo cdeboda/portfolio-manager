@@ -387,3 +387,47 @@ def test_the_activity_filters_dont_touch_hidden_entries(app):
     ask, = activity.repeats()
     at.button(key=f"rep_same_{ask['id']}").click().run()
     assert not at.exception and not activity.repeats() and amounts() == [7, 111, 2000]
+
+
+def values(*rows):
+    with db.connect() as c:
+        c.executemany("INSERT INTO value_history VALUES (?, 1, 'Brokerage', ?, 0)", rows)
+
+
+def test_a_deposit_from_before_updates_were_recorded_counts_when_the_value_shows_it(app):
+    db.set_setting("activity_since", "2026-01-10")
+    updates((1, "2026-01-10"))
+    values(("2026-01-05", 10000), ("2026-01-06", 10020), ("2026-01-07", 10010), ("2026-01-10", 12030), ("2026-01-12", 12000))
+    activity.add("2026-01-06", 1, "deposit", 1500)
+    activity.add("2026-01-06", 1, "deposit", 500)   # both came together
+    assert set(activity.entries()["counts"]) == {"2026-01-10"}
+    rows = [("2026-01-05", 1, 10000), ("2026-01-06", 1, 10020), ("2026-01-07", 1, 10010), ("2026-01-10", 1, 12030), ("2026-01-12", 1, 12000)]
+    assert line(rows)[0] == [10000, 10020, 10010, 10030, 10000]
+
+
+def test_a_deposit_the_values_dont_show_keeps_its_own_date(app):
+    db.set_setting("activity_since", "2026-01-10")
+    values(("2026-01-05", 10000), ("2026-01-07", 10900), ("2026-01-08", 10910), ("2026-01-09", 10890), ("2026-01-12", 11300))
+    for day, amount, counts in (("2026-01-06", 900, "2026-01-07"),   # the next day in the graph
+                                ("2026-01-08", 5000, "2026-01-08"),  # nothing like it
+                                ("2026-01-08", 410, "2026-01-08"),   # Jan 12 fits, but no update was recorded that day
+                                ("2026-01-06", 20, "2026-01-06"),    # too small to tell from the market
+                                ("2025-12-01", 900, "2025-12-01")):  # before the graph starts
+        activity.add(day, 1, "deposit", amount)
+        assert activity.entries()["counts"].tolist() == [counts], (day, amount)
+        with db.connect() as c:
+            c.execute("DELETE FROM activity")
+
+
+def test_the_launcher_checks_the_port(monkeypatch):
+    import socket
+    from core import port
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        n = s.getsockname()[1]
+        assert port.check(n, wait=0.2, running_after=0.1, pause=0.05) == port.BUSY
+        monkeypatch.setattr(port, "answers", lambda p: True)
+        assert port.check(n, wait=1, running_after=0.1, pause=0.05) == port.OPEN
+        monkeypatch.setattr(port.time, "sleep", lambda t: s.close())  # taken only for a moment, or just quit
+        assert port.check(n) == port.FREE

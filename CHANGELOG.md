@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Starting the app while it's already open brings it up in your browser. If another program is using its port, the app waits up to 10 seconds, then says so in plain words.
+- **Fixed:** Overview: a deposit, withdrawal or transfer dated before the 1.13.0 update that reached the account days later counts from the day the account's value shows it, instead of its own date.
+
 ## 1.13.2 (Dec 28)
 - **Changed:** In an account that otherwise holds only crypto, a ticker that's both a coin and a stock, such as NMR, gets the coin's price and group even when the two prices are close.
 - **Changed:** Activity import: a deposit, withdrawal or transfer that looks like one you have, with the date moved by up to 5 days, isn't added until you say whether it's the same money. This happens when a pending deposit settles.

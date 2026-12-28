@@ -9,6 +9,13 @@ set "PYTHONDONTWRITEBYTECODE=1"
 set "PORTFOLIO_DB=%HERE%data\portfolio.db"
 cd /d "%HERE%app"
 echo Starting Portfolio Manager...
+rem 10: the app is already open. 11: another program is using its port.
+"%HERE%python\python.exe" "%HERE%app\core\port.py" 8765
+if %errorlevel%==10 exit /b 0
+if %errorlevel%==11 (
+  pause
+  exit /b 1
+)
 echo Your browser opens at http://localhost:8765 as soon as the app is ready.
 echo Close this window to stop the app.
 rem Wait for the server to answer before opening the browser (no more refreshing a blank page).

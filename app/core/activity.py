@@ -41,9 +41,39 @@ def entries(account_id: int | None = None) -> pd.DataFrame:
     for r in updates:
         by_acct.setdefault(int(r["account_id"]), []).append(r["day"])
     since = db.get_setting("activity_since", "") or ""
-    df["counts"] = pd.Series([counts_from(r, by_acct.get(int(r["account_id"]), []), since) for r in df.to_dict("records")],
-                             index=df.index, dtype=object)
+    rows = df.to_dict("records")
+    counts = [counts_from(r, by_acct.get(int(r["account_id"]), []), since) for r in rows]
+    unsure: dict[tuple[int, str], list[int]] = {}
+    for i, r in enumerate(rows):
+        if r["type"] in FLOWS and not _text(r["counts_day"]) and counts[i] and counts[i] < since \
+                and counts[i] not in by_acct.get(int(r["account_id"]), []):
+            unsure.setdefault((int(r["account_id"]), counts[i]), []).append(i)
+    if unsure:
+        values: dict[int, list[tuple[str, float]]] = {}
+        with db.connect() as c:
+            for v in c.execute("SELECT account_id, day, invested + cash AS v FROM value_history ORDER BY day"):
+                values.setdefault(int(v["account_id"]), []).append((v["day"], float(v["v"])))
+        for (acct, day), at in unsure.items():
+            net = sum(FLOWS[rows[i]["type"]] * float(rows[i]["amount"]) for i in at)
+            first = next((d for d in by_acct.get(acct, []) if d >= day), None)
+            for i in at:
+                counts[i] = _day_it_shows(values.get(acct, []), day, net, first, since)
+    df["counts"] = pd.Series(counts, index=df.index, dtype=object)
     return df
+
+
+def _day_it_shows(values: list[tuple[str, float]], day: str, net: float, first: str | None, since: str) -> str:
+    """For money moved before updates were recorded: the first day the account's value changed by about that much, up to
+    its first recorded update (`first`). Its own date when no day fits, or the graph starts later."""
+    if not values or values[0][0] >= day:
+        return day
+    for (_, was), (d, now) in zip(values, values[1:]):
+        if d < day or (d >= since and d != first):
+            continue
+        near = max(abs(net) * 0.1, was * 0.01)  # room for the market's own move that day
+        if near <= abs(net) / 2 and abs(now - was - net) <= near:
+            return d
+    return day
 
 
 def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
@@ -52,7 +82,7 @@ def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
     That's the first update on or after its date. An entry that was missing from an earlier import covering its date
     arrived later, so it can't count before the import that had it (`seen`). That's for money still on its way: an
     imported entry older than that is only history being filled in, and counts from its own date. Updates weren't recorded before
-    `since`, so an entry from before then doesn't wait past its own date."""
+    `since`, so an entry from before then doesn't wait past its own date; entries() then looks for it in the values."""
     if entry["type"] not in FLOWS:
         return entry["day"]
     if _text(entry.get("counts_day")):
