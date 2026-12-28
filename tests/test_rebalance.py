@@ -1359,11 +1359,13 @@ def test_a_split_sale_stays_at_or_above_the_minimum():
 
 
 def test_total_return():
-    from core.summary import total_return
+    from core.summary import account_return, total_return
     h = pd.DataFrame([dict(shares=10, price=110, avg_cost=100), dict(shares=10, price=90, avg_cost=100),
                       dict(shares=1, price=5, avg_cost=5), dict(shares=2, price=50, avg_cost=0),
                       dict(shares=1, price=0, avg_cost=5), dict(shares=1, price=5, avg_cost=None)])
-    assert total_return(h) == ["+$100.00 (+10.0%)", "-$100.00 (-10.0%)", "$0.00 (0.0%)", "+$100.00", "", ""]
+    h["symbol"] = list("ABCDEF")
+    assert account_return(h) == ("+$100.00 (+5.0%)", ["E", "F"]) and account_return(h.iloc[4:]) == ("", ["E", "F"])
+    assert total_return(h) == ["+$100.00 (+10.0%)", "−$100.00 (−10.0%)", "$0.00 (0.0%)", "+$100.00", "", ""]
 
 
 def test_profiles_are_separate(tmp_path, monkeypatch):

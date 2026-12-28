@@ -145,18 +145,26 @@ def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | 
     return s.sort_values("day").reset_index(drop=True)
 
 
+def _return_text(gain: float, paid: float) -> str:
+    gain = round(gain, 2)
+    sign = "+" if gain > 0 else "−" if gain < 0 else ""
+    return f"{sign}${abs(gain):,.2f}" + (f" ({sign}{abs(gain) / paid:.1%})" if paid > 0 else "")
+
+
+def _has_return(holdings: pd.DataFrame) -> pd.Series:
+    return holdings["shares"].notna() & (holdings["price"] > 0) & holdings["avg_cost"].notna()
+
+
 def total_return(holdings: pd.DataFrame) -> list[str]:
     """Each holding's gain on what was paid, like "+$1,234.50 (+12.3%)". Empty without a price or an average cost."""
-    out = []
-    for shares, price, cost in zip(holdings["shares"], holdings["price"], holdings["avg_cost"]):
-        if pd.isna(shares) or pd.isna(price) or pd.isna(cost) or price <= 0:
-            out.append("")
-            continue
-        paid = shares * cost
-        gain = round(shares * price - paid, 2)
-        sign = "+" if gain > 0 else "-" if gain < 0 else ""
-        text = f"{sign}${abs(gain):,.2f}"
-        if paid > 0:
-            text += f" ({sign}{abs(gain) / paid:.1%})"
-        out.append(text)
-    return out
+    return [_return_text(n * (price - cost), n * cost) if ok else "" for n, price, cost, ok in
+            zip(holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings))]
+
+
+def account_return(holdings: pd.DataFrame) -> tuple[str, list[str]]:
+    """The gain of all holdings together, and the tickers left out of it (no price or average cost)."""
+    ok = _has_return(holdings)
+    h = holdings[ok]
+    paid = float((h["shares"] * h["avg_cost"]).sum())
+    text = _return_text(float((h["shares"] * h["price"]).sum()) - paid, paid) if len(h) else ""
+    return text, list(holdings.loc[~ok, "symbol"])

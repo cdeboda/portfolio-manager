@@ -4,7 +4,11 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **New:** Profiles: keep another set of accounts, such as a parent's, apart from yours, each with its own data, settings and backups. Add one in Settings > Profiles, then switch from the menu at the top of the sidebar.
-- **New:** Holdings: a Total return column shows each ticker's gain or loss on what you paid, in dollars and percent.
+- **New:** Holdings: a Total return column shows each ticker's gain or loss on what you paid, in dollars and percent. The account's value and total return are above the table.
+- **Changed:** Holdings: share counts no longer show extra zeros, and the notes under the table are one line.
+- **Changed:** Overview: Value over time uses straight lines between saved days, with a dot for each day on ranges up to about three months.
+- **Changed:** Settings > Accounts: "Excluded" is now "Not rebalanced", as on Overview.
+- **Changed:** Settings > Rebalancing: "Ignore trades smaller than" is now "Minimum trade", as smaller trades are combined with bigger ones.
 
 ## 1.11.1 (Dec 27)
 - **Fixed:** Rebalance: when a group's sale is split across several tickers, none of the sales is under your minimum trade, unless that's all there is to sell.

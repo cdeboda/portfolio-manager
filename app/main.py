@@ -539,9 +539,12 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
             y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True),
                     axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
-        line = base.mark_line(color="#2f86e8", strokeWidth=2, interpolate="monotone")
-        dots = base.mark_point(color="#2f86e8", filled=True, size=70, opacity=0, tooltip=tip).encode(
-            opacity=alt.condition(hover, alt.value(1), alt.value(0))).add_params(hover)
+        line = base.mark_line(color="#2f86e8", strokeWidth=2)
+        # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
+        size, faint = (30, 1) if len(s) <= 95 else (70, 0)
+        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1, tooltip=tip).encode(
+            size=alt.condition(hover, alt.value(80), alt.value(size)),
+            opacity=alt.condition(hover, alt.value(1), alt.value(faint))).add_params(hover)
         rule = base.mark_rule(color="gray", opacity=0.35, tooltip=tip).transform_filter(hover)
         st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
@@ -960,7 +963,7 @@ def _settings_nav_css() -> None:
 def _settings_accounts() -> None:
     st.subheader("Accounts")
     st.caption(
-        "Tax type labels every trade as Taxable or Roth. Tick **Excluded** to keep an account out of rebalancing "
+        "Tax type labels every trade as Taxable or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
         "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
         "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
     )
@@ -993,7 +996,7 @@ def _settings_accounts() -> None:
                 "number": st.column_config.TextColumn("Last 4", help="Last 4 digits of the account number. Optional: "
                                                        "it helps imports match rows to this account."),
                 "tax_type": st.column_config.SelectboxColumn("Tax type", options=["taxable", "roth"], required=True, default="taxable"),
-                "excluded": st.column_config.CheckboxColumn("Excluded", default=False,
+                "excluded": st.column_config.CheckboxColumn("Not rebalanced", default=False,
                                                          help="Never rebalanced: no targets, trades or Cash to add."),
                 "cash": st.column_config.NumberColumn("Cash", min_value=0.0, format="dollar", default=0.0),
             },
@@ -1515,7 +1518,7 @@ def _settings_rebalancing() -> None:
         _hl("drift").number_input("Drift threshold (percentage points)", min_value=0.0, max_value=50.0, step=0.5,
                     key=_cfg_widget_value("drift_threshold", threshold), on_change=_save_cfg, args=("drift_threshold",),
                     help="A group is out of band when its share of the account is this many points away from target.")
-    c2.number_input("Ignore trades smaller than ($)", min_value=0.0, step=5.0,
+    c2.number_input("Minimum trade ($)", min_value=0.0, step=5.0,
                     key=_cfg_widget_value("min_trade", min_trade), on_change=_save_cfg, args=("min_trade",))
     c1.selectbox("Default mode", MODES, key=_cfg_widget_value("default_mode", db.get_setting("default_mode", MODES[0])),
                  on_change=_save_cfg, args=("default_mode",))
@@ -2056,7 +2059,7 @@ _target_labels = {a.name: f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxa
 def _sync_acct(src: str, dst: str | None = None) -> None:
     """Rebalance, Sectors, Holdings and Targets share one account choice. Called when any of them changes.
 
-    "All accounts" goes with the Combined targets; an excluded account only exists on Holdings,
+    "All accounts" goes with the Combined targets; an account that isn't rebalanced only exists on Holdings,
     so the other tabs show All accounts for it. Tabs that can't show the choice keep what they had.
     """
     val = st.session_state[src]
@@ -2419,6 +2422,16 @@ with tab_hold:
         h = db.holdings_df(acct_id)
         h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")  # biggest first
         h["return"] = summary.total_return(h)
+        h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
+        if len(h):
+            _ret, _left_out = summary.account_return(h)
+            _note = f"Value {{{{{money(float(h['value'].sum()))}}}}}"
+            _line = amount_note(_note)
+            if _ret:
+                _line += "<span class='dim'> · Total return </span><b>" + colored_change(_ret).replace("$", r"\$") + "</b>"
+                if _left_out:
+                    _line += amount_note(f" (without {', '.join(_left_out[:5])}{' and more' if len(_left_out) > 5 else ''}: no price or average cost)")
+            st.markdown(_line, unsafe_allow_html=True)
         h = h[["symbol", "shares", "price", "avg_cost", "value", "return"]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
@@ -2438,7 +2451,7 @@ with tab_hold:
             width="stretch",
             column_config={
                 "symbol": st.column_config.TextColumn("Symbol", required=True),
-                "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.6f"),
+                "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="plain"),
                 "price": st.column_config.NumberColumn("Price", min_value=0.0, format="dollar"),
                 "avg_cost": st.column_config.NumberColumn("Avg cost / share", min_value=0.0, format="dollar",
                                                           help="Optional. Used to estimate taxable gains."),
@@ -2449,12 +2462,10 @@ with tab_hold:
                     help="Value now minus what you paid (shares × average cost), and that as a percent of what you paid. Blank without "
                          "a price or an average cost. Dividends paid out and shares already sold aren't counted."),
             },
-            colored=("return", lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("-") else ""),
+            colored=("return", lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
             disabled=["value", "return"],
         )
-        st.caption("Changes save automatically.")
-
-        st.caption("To update prices, use **Refresh prices** at the bottom of the sidebar.")
+        st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
 
 # ---------------- targets & groups ----------------
 with tab_targets:
