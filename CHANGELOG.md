@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.13.1 (Dec 28)
 - **Changed:** Getting started has an optional last step, Add activity, that says what deposits and dividends are used for.
 - **Changed:** Four more crypto coins are built in: ALEO, FORTH, GRT and USDS. Suggest groups puts them in Crypto, and prices come from the right coin.
 - **Changed:** Settings > Groups: tickers with no group are at the top of the ticker table.

@@ -71,14 +71,26 @@ def version_of(files: dict[str, bytes]) -> str:
     return files["app/VERSION.txt"].decode().split()[0]
 
 
-def last_tag(commit: str, version: str) -> str:
-    """The newest version tag before `version` that the commit contains."""
+def last_full(commit: str, version: str) -> tuple[str, str]:
+    """(tag, sha256) of the newest release before `version`, in the commit's history, that has a full zip. Patch releases
+    only have the app-only zip."""
     def key(t: str) -> tuple:
         return tuple(int(x) for x in t[1:].split("."))
     tags = [t for t in git("tag", "--merged", commit).decode().split() if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
-    older = [t for t in tags if key(t) < key("v" + version)]
-    need(older, f"No release tag older than {version} found (run git fetch --tags)")
-    return max(older, key=key)
+    for t in sorted((t for t in tags if key(t) < key("v" + version)), key=key, reverse=True):
+        digest = full_digest(t)
+        if digest:
+            return t, digest
+    raise Failed(f"No release older than {version} with a full zip found (run git fetch --tags)")
+
+
+def full_digest(tag: str) -> str | None:
+    """The sha256 of a release's full zip on GitHub, or None if it has none."""
+    r = subprocess.run(["gh", "release", "view", tag, "--json", "assets"], cwd=REPO, capture_output=True, text=True, encoding="utf-8")
+    if r.returncode:
+        need("not found" in r.stderr.lower(), f"Couldn't read release {tag} on GitHub: {r.stderr.strip()}")
+        return None
+    return {a["name"]: a["digest"] for a in json.loads(r.stdout)["assets"]}.get(full_name(tag[1:]))
 
 
 def full_name(version: str) -> str:
@@ -215,12 +227,9 @@ def write_files(files: dict[str, bytes], folder: Path) -> None:
 
 
 # ---- zips ----
-def released_zip(tag: str) -> Path:
+def released_zip(tag: str, digest: str) -> Path:
     """The full zip of a release: the one in the test folder, or downloaded. Its sha256 must match GitHub's."""
     name = full_name(tag[1:])
-    out = subprocess.run(["gh", "release", "view", tag, "--json", "assets"], cwd=REPO, capture_output=True, check=True).stdout
-    digest = {a["name"]: a["digest"] for a in json.loads(out)["assets"]}.get(name)
-    need(digest, f"Release {tag} has no {name}")
     path = ZIPS / name
     if not path.exists():
         print(f"Downloading {name}...")
@@ -258,12 +267,12 @@ def personal_data(files: dict[str, bytes], install: Path) -> list[str]:
 def cmd_zips(a) -> None:
     files = commit_files(a.commit)
     version = version_of(files)
-    tag = last_tag(a.commit, version)
+    tag, digest = last_full(a.commit, version)
     changed = git("diff", "--name-only", tag, a.commit).decode().splitlines()
     rebuild = {"tools/build.sh", "tools/requirements-windows.txt"} & set(changed)
     need(not rebuild, f"{', '.join(sorted(rebuild))} changed since {tag}: build the full zip with tools/build.sh")
     ZIPS.mkdir(parents=True, exist_ok=True)
-    base = released_zip(tag)
+    base = released_zip(tag, digest)
     stamp = time.gmtime(int(git("show", "-s", "--format=%ct", a.commit)))[:6]  # the same commit gives the same zip
 
     def add(z: zipfile.ZipFile, name: str, content: bytes) -> None:
@@ -402,9 +411,10 @@ def cmd_install(a) -> None:
         for p in newest[KEEP_BACKUPS:]:
             p.unlink()
             print(f"Deleted the old backup {p.name}")
-    if (ZIPS / full_name(version)).exists():  # keep only the latest full zip, for the next release
+    if (ZIPS / full_name(version)).exists():  # keep only the latest published full zip, for the next release
+        keep = full_name(version if full_digest("v" + version) else last_full(a.commit, version)[0][1:])
         for p in ZIPS.glob("*.zip"):
-            if p.name != full_name(version):
+            if p.name != keep:
                 p.unlink()
     print(f"{version} is installed")
 
