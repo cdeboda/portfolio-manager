@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.13.2 (Dec 28)
 - **Changed:** In an account that otherwise holds only crypto, a ticker that's both a coin and a stock, such as NMR, gets the coin's price and group even when the two prices are close.
 - **Changed:** Activity import: a deposit, withdrawal or transfer that looks like one you have, with the date moved by up to 5 days, isn't added until you say whether it's the same money. This happens when a pending deposit settles.
 - **Changed:** Tabs: Targets and Rebalance are next to each other, at the end.
