@@ -1,6 +1,7 @@
 """Import holdings from a CSV: shared by the Holdings tab and the watched-folder auto-import."""
 from __future__ import annotations
 
+import json
 import os
 import re
 from datetime import datetime
@@ -386,7 +387,24 @@ def check(force: bool = False) -> dict | None:
         msg += (f" Created {len(created)} account(s) from the file: {', '.join(created)}. Check each one's type "
                 "(Roth or Taxable) in [Settings > Accounts](?go=settings-accounts).")
     db.set_setting("auto_import_summary", msg)
-    return {"file": str(f), "ok": bool(len(matched)), "message": msg, "warnings": warns + acct_warns}
+    gone = _left_out(f, {int(i) for i in matched["account_id"].unique()}, names)
+    return {"file": str(f), "ok": bool(len(matched)), "message": msg, "warnings": gone + warns + acct_warns}
+
+
+def _left_out(f: Path, now: set[int], names: dict) -> list[str]:
+    """A warning when accounts that were in this file last time aren't any more: they keep their old holdings."""
+    try:
+        before = dict(json.loads(db.get_setting("import_accounts", "") or "{}"))
+    except (ValueError, TypeError):
+        before = {}
+    gone = [names[i] for i in before.get(f.name, []) if i not in now and i in names]
+    if now:
+        before[f.name] = sorted(now)
+        db.set_setting("import_accounts", json.dumps(before))
+    if not gone:
+        return []
+    it = "it keeps the holdings and cash it" if len(gone) == 1 else "they keep the holdings and cash they"
+    return [f"{', '.join(gone)} {'was' if len(gone) == 1 else 'were'} in {f.name} last time but not in this one, so {it} had."]
 
 
 def pending_key(row) -> str:

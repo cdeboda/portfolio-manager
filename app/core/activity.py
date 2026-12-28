@@ -19,6 +19,8 @@ from .summary import RANGES
 TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
          "dividend": "Dividend", "interest": "Interest"}
 FLOWS = {"deposit": 1, "withdrawal": -1, "transfer_in": 1, "transfer_out": -1}
+ON_ITS_WAY = 10   # days: how late an import can still bring money that was pending
+REPEAT_DAYS = 5   # days: how far a deposit's date can move between two files
 COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day"]
 TEMPLATE = ("date,account,last_4,type,symbol,amount,note,id\n"
             "2026-01-05,Brokerage,1234,deposit,,500.00,,\n"
@@ -48,17 +50,25 @@ def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
     """The day a deposit, withdrawal or transfer shows up in the account's value, or None while it waits for an update.
 
     That's the first update on or after its date. An entry that was missing from an earlier import covering its date
-    arrived later, so it can't count before the import that had it (`seen`). Updates weren't recorded before
+    arrived later, so it can't count before the import that had it (`seen`). That's for money still on its way: an
+    imported entry older than that is only history being filled in, and counts from its own date. Updates weren't recorded before
     `since`, so an entry from before then doesn't wait past its own date."""
     if entry["type"] not in FLOWS:
         return entry["day"]
     if _text(entry.get("counts_day")):
         return entry["counts_day"]
-    start = max(entry["day"], _text(entry.get("seen")) or "")
+    seen = _text(entry.get("seen"))
+    if seen and _text(entry.get("batch")) and _days_apart(entry["day"], seen) > ON_ITS_WAY:
+        seen = None
+    start = max(entry["day"], seen or "")
     first = next((d for d in updates if d >= start), None)
     if start < since and (first is None or first >= since):
         return start
     return first
+
+
+def _days_apart(a: str, b: str) -> int:
+    return abs((date.fromisoformat(b) - date.fromisoformat(a)).days)
 
 
 def _text(v) -> str | None:
@@ -291,33 +301,56 @@ def _parse_amount(text: str) -> float | None:
     return float(s) if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)", s) else None
 
 
+def _repeats(p: pd.DataFrame, new: list, left: list[dict]) -> pd.Series:
+    """For each new row, the id of a saved entry it may repeat, or None: a deposit, withdrawal or transfer with the same
+    account, type and amount a few days apart, as when a pending deposit settles. `left` are saved entries this file
+    doesn't list, so two deposits that are both in the file aren't mistaken for one."""
+    out = pd.Series([None] * len(new), index=new, dtype=object)
+    left = [r for r in left if r["type"] in FLOWS and not r["hidden"]]
+    for i in new:
+        r = p.loc[i]
+        if r["type"] not in FLOWS:
+            continue
+        twins = [x for x in left if (int(x["account_id"]), x["type"], round(x["amount"] * 100)) ==
+                 (int(r["account_id"]), r["type"], round(float(r["amount"]) * 100))
+                 and _days_apart(x["day"], r["day"]) <= REPEAT_DAYS and not (x["ref"] and r["ref"])]
+        if twins:
+            twin = min(twins, key=lambda x: _days_apart(x["day"], r["day"]))
+            left.remove(twin)
+            out[i] = int(twin["id"])
+    return out
+
+
 def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """Split parsed rows into (new ones, with account_id; ones naming an account you don't have; warnings).
 
     A row is already here when its id is, or when as many identical entries are: same day, account, type, ticker and
-    amount. The note doesn't count, as it can be worded differently each time. Two equal rows in one file both count."""
+    amount. The note doesn't count, as it can be worded differently each time. Two equal rows in one file both count.
+    The new ones have a `repeats` column: the id of the saved entry they may repeat (see _repeats), or None."""
     if parsed.empty:
-        return parsed.assign(account_id=[]), parsed, []
+        return parsed.assign(account_id=[], repeats=[]), parsed, []
     ids, warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
     warns = [w for w in warns if "kept with no account" not in w]  # that's for holdings; here they're left out
     p = parsed.assign(account_id=pd.Series(list(ids), index=parsed.index, dtype=object))
     unknown = p[p["account_id"].isna()]
     with db.connect() as c:
-        have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref FROM activity")]
+        have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref, hidden FROM activity")]
     refs = {(int(r["account_id"]), r["ref"]) for r in have if r["ref"]}
-    left: dict[str, list[bool]] = {}  # key -> has an id, for each saved entry not matched yet
+    left: dict[str, list[dict]] = {}  # key -> the saved entries not matched yet
     for r in have:
-        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), []).append(bool(r["ref"]))
+        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), []).append(r)
     new = []
     for i, r in p[p["account_id"].notna()].iterrows():
         same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
         if r["ref"] and (int(r["account_id"]), r["ref"]) in refs:
-            if True in same:
-                same.remove(True)
+            mine = next((x for x in same if x["ref"]), None)
+            if mine:
+                same.remove(mine)
             continue
         if r["ref"]:  # an entry saved with another id is another transaction
-            if False in same:
-                same.remove(False)
+            mine = next((x for x in same if not x["ref"]), None)
+            if mine:
+                same.remove(mine)
                 continue
         elif same:
             same.pop()
@@ -325,7 +358,25 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
         new.append(i)
         if r["ref"]:
             refs.add((int(r["account_id"]), r["ref"]))
-    return p.loc[new], unknown, warns
+    return p.loc[new].assign(repeats=_repeats(p, new, [x for xs in left.values() for x in xs])), unknown, warns
+
+
+def repeats() -> list[dict]:
+    """Imported entries waiting for an answer: each with `like`, the saved entry it may repeat (None if that's gone)."""
+    with db.connect() as c:
+        rows = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 2 ORDER BY day, id")]
+        shown = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 0")]
+    for r in rows:
+        like = [x for x in shown if (x["account_id"], x["type"], round(x["amount"] * 100)) == (r["account_id"], r["type"], round(r["amount"] * 100))
+                and _days_apart(x["day"], r["day"]) <= REPEAT_DAYS]
+        r["like"] = min(like, key=lambda x: _days_apart(x["day"], r["day"])) if like else None
+    return rows
+
+
+def answer_repeat(entry_id: int, same: bool) -> None:
+    """The same money: keep the entry hidden, so the file doesn't bring it back. Otherwise it counts like any other."""
+    with db.connect() as c:
+        c.execute("UPDATE activity SET hidden = ? WHERE id = ? AND hidden = 2", (1 if same else 0, entry_id))
 
 
 def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True) -> str:
@@ -335,9 +386,10 @@ def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", u
     with db.connect() as c:
         last = c.execute("SELECT MAX(day) AS d FROM activity_imports WHERE read = 1").fetchone()["d"] or ""
         for r in new.to_dict("records"):
-            c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen, hidden) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                       (r["day"], int(r["account_id"]), r["type"], float(r["amount"]), _text(r["symbol"]), _text(r["note"]), _text(r["ref"]),
-                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), today if r["day"] <= last else None))
+                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), today if r["day"] <= last else None,
+                       2 if pd.notna(r.get("repeats")) else 0))
         c.execute("INSERT INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
                   (batch, today, file, mtime, summary, unknown, _accounts_now(c), int(read)))
     return batch
@@ -361,7 +413,7 @@ def last_import() -> dict | None:
         r = c.execute("SELECT * FROM activity_imports ORDER BY batch DESC LIMIT 1").fetchone()
         if r is None:
             return None
-        added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
+        added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL AND hidden != 1 GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
     return {**dict(r), "added_batch": added["batch"] if added else None, "added": added["n"] if added else 0}
 
 
@@ -388,5 +440,9 @@ def import_data(data: bytes, name: str, file: str, mtime: float) -> dict:
         who = sorted({" ".join(str(x) for x in (a, n) if x) for a, n in zip(unknown["account"], unknown["last_4"])})
         msg += (f" {len(unknown)} left out, for accounts you don't have: {', '.join(who[:5])}. Add them in "
                 "[Settings > Accounts](?go=settings-accounts) and the file is read again.")
+    ask = int(new["repeats"].notna().sum())
+    if ask:
+        msg += (f" {ask} may repeat one you have, so {'it doesn' if ask == 1 else 'they don'}'t count until you answer on the "
+                "[Activity tab](?go=tab-activity).")
     save_import(new, file, mtime, msg, len(unknown))
-    return {"file": file, "ok": not warns and not len(unknown), "message": msg, "warnings": warns + more, "added": len(new)}
+    return {"file": file, "ok": not warns and not len(unknown) and not ask, "message": msg, "warnings": warns + more, "added": len(new)}

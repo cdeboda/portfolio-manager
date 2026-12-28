@@ -565,6 +565,8 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
         waiting = acts[acts["counts"].isna()] if acct_id is None else acts[acts["counts"].isna() & (acts["account_id"] == acct_id)]
         if len(waiting) and not with_flows:
             st.caption(f"{len(waiting)} entr{'y is' if len(waiting) == 1 else 'ies are'} waiting for the account's next import or edit before counting here.")
+        if not with_flows and activity.repeats():
+            st.caption("An imported entry may repeat one you have. Answer on the [Activity tab](?go=tab-activity) so the graph is right.")
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
@@ -1415,6 +1417,10 @@ def _import_activity_file(up) -> None:
         st.warning(f"{len(unknown)} row(s) name an account you don't have, so they're left out. Add the account first, or import its holdings.")
     here = len(parsed) - len(new) - len(unknown)
     st.info(f"This is an activity file: **{len(new)} new** entr{'y' if len(new) == 1 else 'ies'}" + (f", {here} already here." if here else "."))
+    ask = int(new["repeats"].notna().sum())
+    if ask:
+        st.warning(f"{ask} may repeat an entry you have: the same amount a few days apart. You'll be asked about {'it' if ask == 1 else 'them'} "
+                   "on the Activity tab.")
     if new.empty:
         return
     names = dict(zip(accounts["id"], accounts["name"]))
@@ -2560,6 +2566,25 @@ with tab_hold:
         st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
 
 # ---------------- activity ----------------
+def _ask_repeats(names: dict[int, str]) -> None:
+    """Imported entries that may repeat one that's here: the same amount, a few days apart."""
+    for r in activity.repeats():
+        if int(r["account_id"]) not in names:
+            continue
+        what, d = activity.TYPES[r["type"]].lower(), pd.Timestamp(r["day"])
+        text = f"The file has a {what} of **{md_text(money(r['amount']))}** in {md_text(names[int(r['account_id'])])} on {d:%b} {d.day}, {d.year}."
+        if r["like"]:
+            e = pd.Timestamp(r["like"]["day"])
+            text += f" You already have one on {e:%b} {e.day}, {e.year}. Is it the same money?"
+        else:
+            text += " It looked like one you had, which isn't here any more. Should it be added?"
+        with st.container(border=True, key=f"act_repeat_{r['id']}"):
+            st.markdown(text)
+            with st.container(horizontal=True):
+                st.button("Same one, leave it out" if r["like"] else "Leave it out", key=f"rep_same_{r['id']}", on_click=activity.answer_repeat, args=(int(r["id"]), True))
+                st.button("Add it too" if r["like"] else "Add it", key=f"rep_add_{r['id']}", on_click=activity.answer_repeat, args=(int(r["id"]), False))
+
+
 def _activity_tab() -> None:
     options = [ALL, *_all_names]
     if st.session_state.get("act_acct") not in options:
@@ -2575,7 +2600,19 @@ def _activity_tab() -> None:
     st.caption("Money you add, take out or earn. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
                "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them.")
 
-    year = pd.Timestamp.now().year
+    _ask_repeats(names)
+    this_year = pd.Timestamp.now().year
+    years = sorted({int(d[:4]) for d in acts["day"]} | {this_year}, reverse=True)
+    kind_pick, year_pick = "All types", "All years"
+    if len(acts):
+        for key, all_, options in (("act_type_pick", kind_pick, ["All types", *activity.TYPES]), ("act_year_pick", year_pick, ["All years", *years])):
+            if st.session_state.get(key, all_) not in options:
+                st.session_state[key] = all_  # that year's last entry is gone, or another account was picked
+        c1, c2, _ = st.columns([1.3, 1, 2])
+        kind_pick = c1.selectbox("Show type", ["All types", *activity.TYPES], key="act_type_pick", label_visibility="collapsed",
+                                 format_func=lambda k: activity.TYPES.get(k, k))
+        year_pick = c2.selectbox("Show year", ["All years", *years], key="act_year_pick", label_visibility="collapsed")
+    year = this_year if year_pick == "All years" else year_pick
     t = activity.totals(acts, year)
     line = [f"{year}: Deposits {{{{{money(t['deposit'])}}}}}", f"Withdrawals {{{{{money(t['withdrawal'])}}}}}"]
     if acct_id is not None and (t["transfer_in"] or t["transfer_out"]):  # they cancel out in All accounts
@@ -2614,6 +2651,11 @@ def _activity_tab() -> None:
     if acts.empty:
         st.info("Nothing recorded yet" + (f" for {md_text(picked)}." if acct_id is not None else "."))
         return
+    if kind_pick != "All types":
+        acts = acts[acts["type"] == kind_pick]
+    if year_pick != "All years":
+        acts = acts[acts["day"].str.startswith(f"{year_pick}-")]
+    acts = acts.reset_index(drop=True)  # only what's shown is saved, so entries that are filtered out can't be lost
     flows = acts["type"].isin(list(activity.FLOWS))
     shown = pd.DataFrame({
         "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),
@@ -2637,7 +2679,7 @@ def _activity_tab() -> None:
                              "counts_day": pd.Series(counts, index=e.index, dtype=object)})
 
     autosave_editor(
-        shown, f"act_edit_{acct_id or 'all'}",
+        shown, f"act_edit_{acct_id or 'all'}_{kind_pick}_{year_pick}",
         save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
         check=lambda e: activity.problem(_entries(e)),
         num_rows="dynamic", hide_index=True, width="stretch",

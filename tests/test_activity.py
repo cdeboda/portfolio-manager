@@ -296,3 +296,94 @@ def test_holdings_with_a_date_or_a_type_still_import():
                  "Symbol,Quantity,Price,Purchase Date\nVTI,2,300,2020-01-05\n"):
         df, _ = parse_holdings_csv(text)
         assert list(df["symbol"]) == ["VTI"] and list(df["shares"]) == [2]
+
+
+def count_day(day):
+    return activity.entries().set_index("day").loc[day, "counts"]
+
+
+def test_older_history_in_a_later_file_counts_from_its_own_date(app):
+    db.set_setting("activity_since", TODAY)
+    updates((1, TODAY))
+    ago = lambda n: f"{date.today() - timedelta(days=n):%Y-%m-%d}"  # noqa: E731
+    f = app / "imports" / "activity.csv"
+    write(f, f"{ago(1)},Brokerage,,dividend,VTI,3,,\n")
+    autoimport.check_activity()
+    write(f, f"2025-03-01,Brokerage,,deposit,,9000,,\n{ago(4)},Brokerage,,deposit,,50,,\n", later=10)
+    autoimport.check_activity()
+    assert count_day("2025-03-01") == "2025-03-01"
+    assert count_day(ago(4)) == TODAY  # recent: it was still on its way when the first file was made
+    s = activity.series_without_flows(history([(ago(2), 1, 50000), (ago(1), 1, 50100), (TODAY, 1, 50250)]), activity.entries())
+    assert [round(x) for x in s["total"]] == [50000, 50100, 50200]
+    activity.add("2026-01-05", 1, "deposit", 70, move_cash=True)  # an old date, but the cash was added today
+    assert count_day("2026-01-05") == TODAY
+
+
+def test_a_deposit_whose_date_moved_is_asked_about(app):
+    f = app / "imports" / "activity.csv"
+    activity.add("2026-01-05", 1, "deposit", 2000)
+    write(f, "2026-01-08,Brokerage,,deposit,,2000,,\n2026-01-08,Brokerage,,dividend,VTI,5,,\n")
+    r = autoimport.check_activity()
+    assert not r["ok"] and "1 may repeat" in r["message"] and amounts() == [5, 2000]
+    ask, = activity.repeats()
+    assert ask["day"] == "2026-01-08" and ask["like"]["day"] == "2026-01-05"
+    autoimport.check_activity(force=True)
+    assert len(activity.repeats()) == 1  # reading it again doesn't ask twice
+    activity.answer_repeat(ask["id"], same=True)
+    assert not activity.repeats() and "no new activity" in autoimport.check_activity(force=True)["message"] and amounts() == [5, 2000]
+    # another one, that is new money
+    write(f, "2026-01-09,Brokerage,,deposit,,2000,,\n", later=10)
+    autoimport.check_activity()
+    activity.answer_repeat(activity.repeats()[0]["id"], same=False)
+    assert amounts() == [5, 2000, 2000]
+    assert activity.undo_import(activity.last_import()["added_batch"]) == 1 and amounts() == [5, 2000]
+
+
+@pytest.mark.parametrize("saved, file", [
+    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-05,Brokerage,,deposit,,100,,\n2026-01-07,Brokerage,,deposit,,100,,\n"),  # both are listed
+    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-11,Brokerage,,deposit,,100,,\n"),      # 6 days
+    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Brokerage,,withdrawal,,100,,\n"),
+    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Roth IRA,,deposit,,100,,\n"),
+    ("2026-01-05,Brokerage,,deposit,,100,,a1\n", "2026-01-06,Brokerage,,deposit,,100,,a2\n"),  # the broker says they're two
+    ("2026-01-05,Brokerage,,dividend,VTI,5,,\n", "2026-01-06,Brokerage,,dividend,VTI,5,,\n"),
+])
+def test_what_is_not_asked_about(app, saved, file):
+    f = app / "imports" / "activity.csv"
+    write(f, saved)
+    autoimport.check_activity()
+    write(f, file, later=10)
+    assert autoimport.check_activity()["ok"] and not activity.repeats() and len(activity.entries()) == 2
+
+
+def test_an_account_missing_from_the_holdings_file_is_mentioned(app):
+    f = app / "holdings.csv"
+    head = "symbol,quantity,price,account\n"
+    both = head + "VTI,3,300,Brokerage\nBND,2,70,Roth IRA\n"
+    def read(text, later):
+        f.write_text(text)
+        t = f.stat().st_mtime + later
+        os.utime(f, (t, t))
+        return autoimport.check()
+    assert not read(both, 0)["warnings"]
+    r = read(head + "VTI,4,300,Brokerage\n", 10)
+    assert r["ok"] and len(r["warnings"]) == 1 and "Roth IRA was in holdings.csv last time" in r["warnings"][0]
+    assert not read(head + "VTI,5,300,Brokerage\n", 20)["warnings"]  # said once
+    assert not read(both, 30)["warnings"] and len(db.holdings_df()) == 2
+
+
+def test_the_activity_filters_dont_touch_hidden_entries(app):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    db.set_setting("use_internet", "0")
+    activity.add("2025-05-01", 1, "deposit", 111)
+    activity.add(TODAY, 1, "dividend", 7, "VTI")
+    activity.add("2026-01-05", 1, "deposit", 2000)
+    write(app / "imports" / "activity.csv", "2026-01-08,Brokerage,,deposit,,2000,,\n")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60).run()
+    assert not at.exception and any("Is it the same money?" in m.value for m in at.markdown)
+    at.selectbox(key="act_type_pick").set_value("deposit").run()
+    at.selectbox(key="act_year_pick").set_value(2025).run()
+    assert not at.exception and any("2025: Deposits" in m.value and "$111.00" in m.value for m in at.markdown)
+    ask, = activity.repeats()
+    at.button(key=f"rep_same_{ask['id']}").click().run()
+    assert not at.exception and not activity.repeats() and amounts() == [7, 111, 2000]
