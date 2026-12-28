@@ -168,6 +168,9 @@ def _sticky_tabs_css() -> None:
     /* Rebalance: each account's status sits at the right end of its heading bar */
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > span { white-space: nowrap; }
+    .st-key-dsec_goals [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: center; width: 100%; }  /* the link to its settings, at the right */
+    .st-key-dsec_goals [data-testid="stHeading"] h3 a { font-size: 0.7em; text-decoration: none; opacity: 0.7; }
+    .st-key-dsec_goals [data-testid="stHeading"] h3 a:hover { opacity: 1; }
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
     /* Changes in value: increases green, decreases red (mixed with the text color so they read well in light and dark) */
     .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
@@ -2456,7 +2459,7 @@ with tab_over:
     if len(goal_accts):
         _sum_by_id = {r["id"]: r for r in _sum["rows"]}
         with _goal_col, st.container(border=True, key="dsec_goals", height="stretch"):
-            st.subheader("Savings goals")
+            st.subheader("Savings goals [⚙️](?go=settings-accounts--goals \"Set your savings goals\")", anchor=False)
             for a in goal_accts.itertuples():
                 row = _sum_by_id.get(int(a.id), {})
                 value = row.get("value", 0.0)

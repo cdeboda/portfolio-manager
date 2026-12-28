@@ -46,7 +46,7 @@ The **Getting started** steps above the tabs walk you through this and check eac
 ## How it works
 
 - **Accounts marked *Not rebalanced*** get no targets, trades or Cash to add. On the Overview tab they're listed under *All accounts* with that mark (and under *Savings goals* too if they have a goal amount).
-- **Savings goals:** any account with a goal amount shows its progress, and with a goal date the monthly saving needed to get there on time.
+- **Savings goals:** any account with a goal amount shows its progress, and with a goal date the monthly saving needed to get there on time. The ⚙️ in its header opens the goals table in Settings.
 - **Accounts are rebalanced separately:** each account (for example a taxable brokerage account and a Roth IRA) has its own targets and its own trades.
 - **Tabs:** Overview and Sectors show what you have; Holdings, Activity, Targets and Rebalance are where you act on it.
 - **Overview tab** (opens first): at the top, a line says which accounts are out of balance (with a link to the Rebalance tab). *All accounts* shows the total value of everything you hold (every account, including savings goals and accounts that aren't rebalanced, plus uninvested cash), its change from the last saved day, and the split into invested and cash, with one line per account and its share of the total. Your *Savings goals*, if you have any, sit beside it. Below, *Value over time* charts the total value of all your accounts (1W, 1M, 3M, 1Y or All, for every account or one you pick; hover for a day's value and how it changed from the previous day and since the start of the range).
