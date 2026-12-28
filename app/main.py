@@ -1290,6 +1290,7 @@ def _links_panel() -> None:
 def _settings_groups() -> None:
     groups = db.groups_df()
     sg = db.symbol_groups_df()
+    sg = sg.sort_values("group", key=lambda g: g.notna(), kind="stable", ignore_index=True)  # the ones to fill in come first
     st.subheader("Groups")
     _need = sorted(sg.loc[sg["group"].isna(), "symbol"])
     if _need:
@@ -1309,7 +1310,8 @@ def _settings_groups() -> None:
         st.caption(f"{len(to_check)} ticker(s) to check." if to_check else "Every ticker already has a group.")
         if st.button("Suggest groups", disabled=not to_check, type="primary" if _need else "secondary"):
             with st.spinner("Looking up tickers..."):
-                st.session_state["group_suggestions"] = suggest_groups(to_check, use_internet=use_net)
+                st.session_state["group_suggestions"] = suggest_groups(
+                    to_check, use_internet=use_net, prices=db.holdings_df().groupby("symbol")["price"].median().to_dict())
                 st.session_state.pop("sugg_select", None)
         sugg = st.session_state.get("group_suggestions")
         if sugg:
@@ -1394,7 +1396,8 @@ def _settings_groups() -> None:
         column_config={"symbol": st.column_config.TextColumn("Ticker"),
                        "group": st.column_config.SelectboxColumn("Group", options=list(groups["name"]))},
     )
-    st.caption("Changes save automatically. A ticker you still hold stays in the table if you remove its row, with no group.")
+    st.caption("Changes save automatically. A ticker you still hold stays in the table if you remove its row, with no group. "
+               "Tickers with no group come first.")
 
 
 def _import_activity_file(up) -> None:
@@ -1918,6 +1921,17 @@ def _watch_folder() -> None:
         st.rerun(scope="app")
 
 
+def price_notes(res: dict) -> list[str]:
+    """What to say about quotes that didn't fit the saved price."""
+    out = []
+    if res["kept"]:
+        out.append(f"Kept your price for {', '.join(res['kept'])}: Yahoo's is nowhere near it, so it may be for something else with "
+                   "the same ticker. If yours is out of date, change it on the Holdings tab.")
+    if res["coins"]:
+        out.append(f"Priced as a crypto coin: {', '.join(res['coins'])}. Set the group to Crypto in [⚙️ Settings > Groups](?go=settings-groups).")
+    return out
+
+
 with st.sidebar:
     if use_internet and _flag("auto_refresh_prices") and not st.session_state.get("auto_refreshed"):
         st.session_state["auto_refreshed"] = True
@@ -1925,6 +1939,8 @@ with st.sidebar:
             res = refresh_prices()
         if res["error"]:
             st.warning(res["error"])
+        for _note in price_notes(res):
+            st.warning(_note)
 
     st.markdown('<div class="sb-app-name">Portfolio Manager</div>', unsafe_allow_html=True)
     if many_profiles:
@@ -1981,6 +1997,7 @@ with st.sidebar:
                 _refresh_msg = f"✅ Updated {res['updated']} of {res['total']} prices."
                 if res["failed"]:
                     _refresh_msg += " No price for " + ", ".join(res["failed"]) + "."
+                _refresh_msg = "  \n".join([_refresh_msg, *(f"⚠️ {x}" for x in price_notes(res))])
         st.caption(prices_as_of(short=True), help=f"Source: {prices_source()}")
         if _refresh_msg:
             st.caption(_refresh_msg)

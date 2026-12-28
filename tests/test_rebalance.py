@@ -1453,3 +1453,37 @@ def test_newer_coins_are_known():
     got = {r["Ticker"]: r["Suggested group"] for r in suggest_groups(["ALEO", "FORTH", "GRT", "USDS"], use_internet=False)}
     assert set(got.values()) == {"Crypto"} and all(is_coin(s) for s in got)
     assert yahoo_candidates("GRT", None) == ["GRT6719-USD"] and yahoo_candidates("USDS", "Crypto") == ["USDS33039-USD"]
+
+
+def test_a_coin_that_shares_a_stocks_ticker(tmp_path, monkeypatch):
+    from core import prices
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    # AMP and NU are held as coins; SPLT split 10 for 1; NEW has no price yet; STK moved normally; LOST has only a coin quote, which could be anything
+    db.replace_holdings(1, pd.DataFrame({"symbol": ["AMP", "NU", "SPLT", "NEW", "STK", "LOST"], "shares": [1] * 6,
+                                         "price": [0.0004, 0.01, 1000, 0, 100, 2], "avg_cost": [None] * 6}))
+    with db.connect() as c:
+        c.execute("INSERT OR IGNORE INTO groups(name) VALUES ('Crypto')")
+    db.save_symbol_groups(pd.DataFrame({"symbol": ["NU"], "group": ["Crypto"]}))
+    quotes = {"AMP": 480.0, "AMP-USD": 0.0005, "NU": 14.0, "NU-USD": 0.011, "SPLT": 100.0, "NEW": 50.0, "STK": 130.0, "LOST-USD": 2.2}
+    res = prices.refresh_prices(fetch=lambda s: quotes.get(s))
+    got = dict(zip(db.holdings_df()["symbol"], db.holdings_df()["price"]))
+    assert got == {"AMP": 0.0005, "NU": 0.011, "SPLT": 1000, "NEW": 50, "STK": 130, "LOST": 2}
+    assert res["kept"] == ["SPLT"] and res["coins"] == ["AMP"] and res["failed"] == ["LOST"] and res["updated"] == 4
+    # A ticker in Crypto whose coin has no quote doesn't take the stock's price either
+    quotes.pop("NU-USD")
+    res = prices.refresh_prices(fetch=lambda s: quotes.get(s))
+    assert "NU" in res["kept"] and dict(zip(db.holdings_df()["symbol"], db.holdings_df()["price"]))["NU"] == 0.011
+
+
+def test_group_suggestions_check_the_price():
+    stock = {"quoteType": "EQUITY", "country": "United States", "longName": "Ameriprise", "currentPrice": 480.0}
+    coin = {"quoteType": "CRYPTOCURRENCY", "longName": "Amp USD", "regularMarketPrice": 0.0005}
+    info = {"AMP": stock, "AMP-USD": coin, "ODD": stock, "LOST-USD": coin}
+    def ask(prices):
+        return {r["Ticker"]: r for r in suggest_groups(["AMP", "ODD", "LOST"], fetch=info.get, prices=prices)}
+    r = ask({"AMP": 0.0004, "ODD": 0.01, "LOST": 0.0005})
+    assert [r[s]["Suggested group"] for s in ("AMP", "ODD", "LOST")] == ["Crypto", None, "Crypto"]
+    assert r["AMP"]["Name"] == "Amp USD" and "nowhere near" in r["ODD"]["Source"]
+    r = ask({"AMP": 470.0})  # the stock itself
+    assert [r[s]["Suggested group"] for s in ("AMP", "ODD", "LOST")] == ["US Stocks", "US Stocks", None]

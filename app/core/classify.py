@@ -115,6 +115,15 @@ def is_coin(symbol: str) -> bool:
     """A crypto coin (not a fund) by its usual broker symbol."""
     return str(symbol).upper() in COINS
 
+
+def far_off(price: float | None, saved: float | None) -> bool:
+    """Whether a quote is so far from the saved price that it's probably for something else with the same ticker
+    (AMP is a stock and a coin). A real price rarely moves five times between two updates. False if either is unknown."""
+    if not price or not saved or price <= 0 or saved <= 0:
+        return False
+    return price > 5 * saved or saved > 5 * price
+
+
 # Yahoo / Morningstar fund categories -> group. Checked in order; first keyword hit wins.
 _CATEGORY_RULES: list[tuple[tuple[str, ...], str]] = [
     (("digital asset", "crypto", "bitcoin", "ethereum", "blockchain"), CRYPTO),
@@ -198,11 +207,17 @@ def _yahoo_info(symbol: str) -> dict | None:
         return None
 
 
-def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_info) -> list[dict]:
+def _quote(info: dict | None) -> float | None:
+    keys = ("regularMarketPrice", "currentPrice", "navPrice", "previousClose")
+    return next((float(info[k]) for k in keys if info.get(k)), None) if info else None
+
+
+def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_info, prices: dict[str, float] | None = None) -> list[dict]:
     """One row per symbol: Ticker, Name, Suggested group (or None), Source.
 
     The built-in list is used first. If the group or the name is still missing after that,
-    Yahoo Finance fills in only what's missing.
+    Yahoo Finance fills in only what's missing. `prices` are the saved ones: when Yahoo's price for a ticker is nowhere
+    near, it's a coin with the same ticker if that one's price fits, and otherwise nothing is suggested.
     """
     rows = []
     for sym in symbols:
@@ -211,6 +226,16 @@ def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_i
         sources = ["Built-in list"] if (group or name) else []
         if (not group or not name) and use_internet:
             info = fetch(sym)
+            saved = (prices or {}).get(sym)
+            if not group and "-" not in sym and saved and (not info or far_off(_quote(info), saved)):
+                coin = fetch(f"{sym}-USD")
+                fits = coin and str(coin.get("quoteType")).upper() == "CRYPTOCURRENCY" and _quote(coin) and not far_off(_quote(coin), saved)
+                if fits or info:
+                    rows.append({"Ticker": sym, "Name": (coin.get("longName") or coin.get("shortName") or "") if fits else name,
+                                 "Suggested group": CRYPTO if fits else None,
+                                 "Source": "Yahoo: crypto coin, its price fits yours" if fits else
+                                 "Yahoo: the price is nowhere near yours, so this may be something else. Choose a group yourself"})
+                    continue
             if info:
                 qt, cat, country = info.get("quoteType"), info.get("category"), info.get("country")
                 filled = []

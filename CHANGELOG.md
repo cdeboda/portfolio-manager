@@ -5,7 +5,9 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **Changed:** Getting started has an optional last step, Add activity, that says what deposits and dividends are used for.
 - **Changed:** Four more crypto coins are built in: ALEO, FORTH, GRT and USDS. Suggest groups puts them in Crypto, and prices come from the right coin.
+- **Changed:** Settings > Groups: tickers with no group are at the top of the ticker table.
 - **Fixed:** Importing a broker's transaction history as holdings is refused with a message, instead of reading its trades as what you own.
+- **Fixed:** A crypto coin with the same ticker as a stock, such as AMP, no longer gets the stock's price or group. When a price from Yahoo is nowhere near yours, the coin is checked, and your price is kept if neither fits.
 
 ## 1.13.0 (Dec 28)
 - **New:** Activity tab: record deposits, withdrawals, transfers, dividends and interest for each account, with this year's totals. Adding one can also change the account's uninvested cash.

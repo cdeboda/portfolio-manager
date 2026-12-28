@@ -7,7 +7,7 @@ from . import db
 import json
 import math
 
-from .classify import BUILTIN, COINS, CRYPTO, yf_setup
+from .classify import BUILTIN, COINS, CRYPTO, far_off, yf_setup
 
 
 def yahoo_candidates(symbol: str, group: str | None) -> list[str]:
@@ -61,7 +61,11 @@ def _batch_last_close(yf, symbols: list[str]) -> dict[str, float]:
 
 
 def refresh_prices(fetch=None) -> dict:
-    """Update every held ticker's price. Returns {'updated', 'total', 'failed', 'error'}."""
+    """Update every held ticker's price. Returns {'updated', 'total', 'failed', 'error', 'kept', 'coins'}.
+
+    A quote nowhere near the saved price is probably for something else with the same ticker: then the coin SYMBOL-USD is
+    tried, and if that doesn't fit either the saved price is kept (`kept`). `coins` are tickers priced as a coin that way
+    whose group isn't Crypto."""
     h = db.holdings_df()
     syms = sorted(set(h["symbol"]))
     group_of = dict(zip(h["symbol"], h["group"]))
@@ -80,11 +84,11 @@ def refresh_prices(fetch=None) -> dict:
     if fetch is None:
         yf = yf_setup()
         if yf is None:
-            return {"updated": 0, "total": len(syms), "failed": syms,
+            return {"updated": 0, "total": len(syms), "failed": syms, "kept": [], "coins": [],
                     "error": "The Yahoo Finance library is missing. Download the full app zip again to get it."}
         quotes = _batch_last_close(yf, all_ids) if all_ids else {}
         fetch = lambda s: _fetch_last_price(yf, s)  # noqa: E731
-    prices = {}
+    prices, kept, coins = {}, [], []
     for s in syms:
         for c in cands[s]:
             if s in alt and any(quotes.get(x) for x in cands[s]):
@@ -99,16 +103,26 @@ def refresh_prices(fetch=None) -> dict:
                 remembered[s] = hit
                 db.set_setting("yahoo_ids", json.dumps(remembered))
         p = pick_price(quotes, cands[s], current.get(s))
+        if s.upper() not in COINS and "-" not in s and far_off(p, current.get(s)):
+            coin = f"{s}-USD"
+            q = quotes.get(coin) or (fetch(coin) if coin not in cands[s] else None)
+            if q and not far_off(q, current.get(s)):
+                p = q
+                if group_of.get(s) != CRYPTO:
+                    coins.append(s)
+            else:
+                kept.append(s)
+                continue
         if p:
             prices[s] = p
     db.update_prices(prices)
     if prices:
         mark_prices_updated("Yahoo Finance")
-    failed = [s for s in syms if s not in prices]
+    failed = [s for s in syms if s not in prices and s not in kept]
     err = None
-    if syms and not prices:
+    if syms and not prices and not kept:
         err = "Couldn't get any prices from Yahoo Finance. Check your internet connection and try again."
-    return {"updated": len(prices), "total": len(syms), "failed": failed, "error": err}
+    return {"updated": len(prices), "total": len(syms), "failed": failed, "error": err, "kept": kept, "coins": coins}
 
 
 def _remembered_ids() -> dict[str, str]:
