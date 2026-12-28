@@ -178,6 +178,8 @@ def _sticky_tabs_css() -> None:
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
     .amt { font-weight: 600; }
     .dim { opacity: 0.6; }
+    .goal-line { display: flex; justify-content: space-between; align-items: baseline; gap: 1.5rem; }
+    .goal-left { white-space: nowrap; }
     .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
     .st-key-total_split { margin-top: -1rem; }
     .st-key-dsec_goals [data-testid="stElementContainer"]:has([data-testid="stProgress"]) { margin-top: -1rem; }  /* the same for a goal's progress */
@@ -2472,17 +2474,19 @@ with tab_over:
                     if _gs == "reached":
                         st.caption("Goal reached.")
                     else:
-                        if _gs == "monthly":  # the amounts each start a line
-                            _note = (f"{_left} <span class='dim'>to go</span><br><b class='amt'>{money(gp['per_month'])}/month</b> "
+                        _right = f"{_left} <span class='dim'>to go</span>"  # under the right end of the bar, the rest beside it
+                        if _gs == "monthly":
+                            _note = (f"<b class='amt'>{money(gp['per_month'])}/month</b> "
                                      f"<span class='dim'>for {gp['months_left']} months to reach it by {_by}</span>")
                         elif _gs == "due_this_month":
-                            _note = f"{_left} <span class='dim'>to go by {_by}</span>"
+                            _note, _right = "", f"{_left} <span class='dim'>to go by {_by}</span>"
                         elif _gs == "passed":
-                            _note = (f"{_left} <span class='dim'>to go</span><br><span class='dim'>The goal date ({_by}) has passed: set a new one in "
+                            _note = (f"<span class='dim'>The goal date ({_by}) has passed: set a new one in "
                                      "[⚙️ Settings > Accounts](?go=settings-accounts--goals).</span>")
                         else:
-                            _note = (f"{_left} <span class='dim'>to go</span><br><span class='dim'>Add a goal date in "
+                            _note = ("<span class='dim'>Add a goal date in "
                                      "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.</span>")
+                        _note = f"<span class='goal-line'><span>{_note}</span><span class='goal-left'>{_right}</span></span>"
                         st.caption(_note.replace("$", "\\$"), unsafe_allow_html=True)
 
 # ---------------- sectors ----------------
