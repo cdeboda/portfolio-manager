@@ -7,7 +7,7 @@ from . import db
 import json
 import math
 
-from .classify import BUILTIN, COINS, CRYPTO, far_off, yf_setup
+from .classify import BUILTIN, COINS, CRYPTO, far_off, likely_coins, yf_setup
 
 
 def yahoo_candidates(symbol: str, group: str | None) -> list[str]:
@@ -64,7 +64,8 @@ def refresh_prices(fetch=None) -> dict:
     """Update every held ticker's price. Returns {'updated', 'total', 'failed', 'error', 'kept', 'coins'}.
 
     A quote nowhere near the saved price is probably for something else with the same ticker: then the coin SYMBOL-USD is
-    tried, and if that doesn't fit either the saved price is kept (`kept`). `coins` are tickers priced as a coin that way
+    tried, and if that doesn't fit either the saved price is kept (`kept`). In an account that otherwise holds only crypto
+    the coin is used whenever it fits. `coins` are tickers priced as a coin that way
     whose group isn't Crypto."""
     h = db.holdings_df()
     syms = sorted(set(h["symbol"]))
@@ -75,11 +76,12 @@ def refresh_prices(fetch=None) -> dict:
     # first that has a price, starting with the one that worked last time. Others (BTC/ETH, unknown crypto)
     # are compared, so all of their ids are fetched.
     remembered = _remembered_ids()
+    likely = likely_coins(h) & set(syms)
     alt = {s for s in syms if s.upper() in COINS and s.upper() not in ("BTC", "ETH") and len(cands[s]) > 1}
     for s in alt:
         if remembered.get(s) in cands[s]:
             cands[s] = [remembered[s]] + [c for c in cands[s] if c != remembered[s]]
-    all_ids = sorted({c for s, cs in cands.items() for c in (cs[:1] if s in alt else cs)})
+    all_ids = sorted({c for s, cs in cands.items() for c in (cs[:1] if s in alt else cs)} | {f"{s}-USD" for s in likely})
     quotes: dict[str, float] = {}
     if fetch is None:
         yf = yf_setup()
@@ -103,14 +105,14 @@ def refresh_prices(fetch=None) -> dict:
                 remembered[s] = hit
                 db.set_setting("yahoo_ids", json.dumps(remembered))
         p = pick_price(quotes, cands[s], current.get(s))
-        if s.upper() not in COINS and "-" not in s and far_off(p, current.get(s)):
+        if s.upper() not in COINS and "-" not in s and (far_off(p, current.get(s)) or s in likely):
             coin = f"{s}-USD"
             q = quotes.get(coin) or (fetch(coin) if coin not in cands[s] else None)
-            if q and not far_off(q, current.get(s)):
+            if q and current.get(s) and not far_off(q, current.get(s)):
                 p = q
                 if group_of.get(s) != CRYPTO:
                     coins.append(s)
-            else:
+            elif far_off(p, current.get(s)):
                 kept.append(s)
                 continue
         if p:

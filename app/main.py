@@ -14,7 +14,7 @@ import streamlit as st
 from core import activity, autoimport, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
-from core.classify import is_coin, suggest_groups
+from core.classify import is_coin, likely_coins, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
 from core.rebalance import (
@@ -1311,7 +1311,8 @@ def _settings_groups() -> None:
         if st.button("Suggest groups", disabled=not to_check, type="primary" if _need else "secondary"):
             with st.spinner("Looking up tickers..."):
                 st.session_state["group_suggestions"] = suggest_groups(
-                    to_check, use_internet=use_net, prices=db.holdings_df().groupby("symbol")["price"].median().to_dict())
+                    to_check, use_internet=use_net, likely=likely_coins(db.holdings_df()),
+                    prices=db.holdings_df().groupby("symbol")["price"].median().to_dict())
                 st.session_state.pop("sugg_select", None)
         sugg = st.session_state.get("group_suggestions")
         if sugg:

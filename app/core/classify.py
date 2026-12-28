@@ -124,6 +124,30 @@ def far_off(price: float | None, saved: float | None) -> bool:
     return price > 5 * saved or saved > 5 * price
 
 
+
+def likely_coins(holdings) -> set[str]:
+    """Tickers that aren't built in, held only in accounts where everything else is crypto, so probably coins even if a
+    stock has the same ticker (NMR is a coin and Nomura). `holdings` has account_id, symbol and group.
+
+    An account counts when it has at least three other coins, more of them than tickers the app can't place, and nothing
+    known to be something else (a fund on the built-in list, or a ticker in another group)."""
+    def kind(symbol: str, group) -> str:
+        if symbol in COINS or (group == CRYPTO and symbol not in BUILTIN):
+            return "coin"
+        return "other" if symbol in BUILTIN or (isinstance(group, str) and group) else "unknown"
+
+    yes, no = set(), set()
+    for _, h in holdings.groupby("account_id"):
+        kinds = {str(s).upper(): kind(str(s).upper(), g) for s, g in zip(h["symbol"], h["group"])}
+        for s in kinds:
+            if s in BUILTIN or "-" in s:
+                continue
+            rest = [k for t, k in kinds.items() if t != s]
+            fits = "other" not in rest and rest.count("coin") >= 3 and rest.count("coin") > rest.count("unknown")
+            (yes if fits else no).add(s)
+    return yes - no
+
+
 # Yahoo / Morningstar fund categories -> group. Checked in order; first keyword hit wins.
 _CATEGORY_RULES: list[tuple[tuple[str, ...], str]] = [
     (("digital asset", "crypto", "bitcoin", "ethereum", "blockchain"), CRYPTO),
@@ -212,12 +236,14 @@ def _quote(info: dict | None) -> float | None:
     return next((float(info[k]) for k in keys if info.get(k)), None) if info else None
 
 
-def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_info, prices: dict[str, float] | None = None) -> list[dict]:
+def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_info, prices: dict[str, float] | None = None,
+                   likely: set[str] = frozenset()) -> list[dict]:
     """One row per symbol: Ticker, Name, Suggested group (or None), Source.
 
     The built-in list is used first. If the group or the name is still missing after that,
     Yahoo Finance fills in only what's missing. `prices` are the saved ones: when Yahoo's price for a ticker is nowhere
-    near, it's a coin with the same ticker if that one's price fits, and otherwise nothing is suggested.
+    near, it's a coin with the same ticker if that one's price fits, and otherwise nothing is suggested. For the
+    `likely` coins (see likely_coins) the coin is tried first.
     """
     rows = []
     for sym in symbols:
@@ -227,10 +253,10 @@ def suggest_groups(symbols: list[str], use_internet: bool = True, fetch=_yahoo_i
         if (not group or not name) and use_internet:
             info = fetch(sym)
             saved = (prices or {}).get(sym)
-            if not group and "-" not in sym and saved and (not info or far_off(_quote(info), saved)):
+            if not group and "-" not in sym and saved and (not info or sym in likely or far_off(_quote(info), saved)):
                 coin = fetch(f"{sym}-USD")
                 fits = coin and str(coin.get("quoteType")).upper() == "CRYPTOCURRENCY" and _quote(coin) and not far_off(_quote(coin), saved)
-                if fits or info:
+                if fits or (info and far_off(_quote(info), saved)):
                     rows.append({"Ticker": sym, "Name": (coin.get("longName") or coin.get("shortName") or "") if fits else name,
                                  "Suggested group": CRYPTO if fits else None,
                                  "Source": "Yahoo: crypto coin, its price fits yours" if fits else

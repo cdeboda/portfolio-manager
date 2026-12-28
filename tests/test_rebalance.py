@@ -1487,3 +1487,47 @@ def test_group_suggestions_check_the_price():
     assert r["AMP"]["Name"] == "Amp USD" and "nowhere near" in r["ODD"]["Source"]
     r = ask({"AMP": 470.0})  # the stock itself
     assert [r[s]["Suggested group"] for s in ("AMP", "ODD", "LOST")] == ["US Stocks", "US Stocks", None]
+
+
+def test_an_unclear_ticker_in_a_crypto_account_is_a_coin(tmp_path, monkeypatch):
+    from core import prices
+    from core.classify import likely_coins
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    ex, br = db.add_account("Exchange"), db.add_account("Broker")
+    def hold(acct, *syms, price=8.0):
+        db.replace_holdings(acct, pd.DataFrame({"symbol": syms, "shares": [1.0] * len(syms), "price": [price] * len(syms), "avg_cost": [None] * len(syms)}))
+    def nmr(quotes):
+        res = prices.refresh_prices(fetch=lambda s: quotes.get(s))
+        return dict(zip(db.holdings_df()["symbol"], db.holdings_df()["price"]))["NMR"], res
+    both = {"NMR": 8.7, "NMR-USD": 7.0}
+
+    hold(ex, "SOL", "ADA", "LTC", "NMR")
+    assert likely_coins(db.holdings_df()) == {"NMR"}
+    price, res = nmr(both)
+    assert price == 7.0 and res["coins"] == ["NMR"] and res["kept"] == []
+    hold(ex, "SOL", "ADA", "LTC", "NMR", price=8.7)      # the stock's price was saved before, and the group is right now
+    with db.connect() as c:
+        c.execute("INSERT OR IGNORE INTO groups(name) VALUES ('Crypto')")
+    db.save_symbol_groups(pd.DataFrame({"symbol": ["NMR"], "group": ["Crypto"]}))
+    assert nmr(both)[0] == 7.0
+    db.save_symbol_groups(pd.DataFrame({"symbol": ["NMR"], "group": [None]}))
+    hold(ex, "SOL", "ADA", "LTC", "NMR")
+    price, res = nmr({"NMR": 8.7})                        # no coin of that name: as before
+    assert price == 8.7 and not res["coins"] and not res["kept"]
+
+    hold(br, "NMR", "VTI")                                # also in a brokerage account: could be the stock
+    assert likely_coins(db.holdings_df()) == set() and nmr(both)[0] == 8.7
+    hold(br, "VTI")
+    for others in (("SOL", "ADA", "VTI"), ("SOL", "ADA"), ("SOL", "ADA", "LTC", "AAA", "BBB", "CCC"), ("BTC", "ETH", "IBIT", "SOL")):
+        hold(ex, "NMR", *others)
+        assert "NMR" not in likely_coins(db.holdings_df()), others
+
+
+def test_group_suggestion_for_a_likely_coin():
+    info = {"NMR": {"quoteType": "EQUITY", "country": "Japan", "longName": "Nomura", "currentPrice": 8.7},
+            "NMR-USD": {"quoteType": "CRYPTOCURRENCY", "longName": "Numeraire USD", "regularMarketPrice": 7.0}}
+    def ask(info, likely):
+        return suggest_groups(["NMR"], fetch=info.get, prices={"NMR": 7.1}, likely=likely)[0]["Suggested group"]
+    assert ask(info, {"NMR"}) == "Crypto" and ask(info, set()) == "International Stocks"
+    assert ask({"NMR": info["NMR"]}, {"NMR"}) == "International Stocks"
