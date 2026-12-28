@@ -22,6 +22,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TEST_FOLDER = Path.home() / "Claude" / "portfolio-manager-build"  # the same one as release.py; used if it's there
 TABS = ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"]
 SETTINGS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Profiles", "Appearance", "Backup", "About"]
 
@@ -109,6 +110,9 @@ def main() -> int:
         a.shots.mkdir(parents=True, exist_ok=True)
 
     problems: list[str] = []
+    if TEST_FOLDER.is_dir():
+        (TEST_FOLDER / "tmp").mkdir(exist_ok=True)
+        tempfile.tempdir = str(TEST_FOLDER / "tmp")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         copy_db(a.db, Path(tmp) / "check.db")
         log_path = Path(tmp) / "app.log"

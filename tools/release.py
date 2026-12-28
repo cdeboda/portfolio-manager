@@ -10,8 +10,8 @@ DIR is the installed "Portfolio Manager" folder. Files always come from a commit
 from the working folder, so line endings match git exactly. Merging, tagging and publishing are done by hand:
   start-check and zips, then merge, tag and publish, then install.
 
-The test folder is .portfolio-manager-build in the user's home folder: the test tools and the latest full zip.
-Copies of the data are made in a temporary folder and deleted at the end of each command.
+The test folder is Claude\\portfolio-manager-build in the user's home folder: the test tools and the latest full zip.
+Copies of the data are made in its tmp folder and deleted at the end of each command.
 """
 import argparse
 import contextlib
@@ -33,7 +33,7 @@ from copy import copy
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-HOME = Path.home() / ".portfolio-manager-build"
+HOME = Path.home() / "Claude" / "portfolio-manager-build"
 ZIPS = HOME / "zips"
 VENV_PYTHON = HOME / "venv" / "Scripts" / "python.exe"
 TOP = "Portfolio Manager/"  # the folder inside the full zip
@@ -99,7 +99,7 @@ def databases(install: Path) -> dict[str, Path]:
 @contextlib.contextmanager
 def data_copy(install: Path):
     """A temporary folder with a copy of every profile's data, deleted at the end."""
-    folder = Path(tempfile.mkdtemp(prefix="pm-data-"))
+    folder = temp_folder("pm-data-")
     try:
         for path in databases(install).values():
             to = folder / path.relative_to(install / "data")
@@ -116,6 +116,11 @@ def data_copy(install: Path):
         yield folder
     finally:
         remove(folder)
+
+
+def temp_folder(prefix: str) -> Path:
+    (HOME / "tmp").mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=HOME / "tmp"))
 
 
 def remove(folder: Path) -> None:
@@ -356,7 +361,7 @@ def cmd_install(a) -> None:
         print(f"Backup: {backup.name} (opens fine)")
 
     old = installed(install)
-    safe = Path(tempfile.mkdtemp(prefix="pm-old-app-"))  # on disk too, in case this is interrupted
+    safe = temp_folder("pm-old-app-")  # on disk too, in case this is interrupted
     write_files(old, safe)
     try:
         need(not running(install), "Portfolio Manager was opened. Nothing was replaced")
@@ -392,7 +397,7 @@ def cmd_install(a) -> None:
 # ---- the other commands ----
 def cmd_start_check(a) -> None:
     files = commit_files(a.commit)
-    folder = Path(tempfile.mkdtemp(prefix="pm-app-"))
+    folder = temp_folder("pm-app-")
     try:
         write_files(files, folder)
         start_check(folder / "app", a.install, version_of(files))
@@ -401,7 +406,7 @@ def cmd_start_check(a) -> None:
 
 
 def cmd_setup(a) -> None:
-    HOME.mkdir(exist_ok=True)
+    HOME.mkdir(parents=True, exist_ok=True)
     if not VENV_PYTHON.exists():
         subprocess.run([sys.executable, "-m", "venv", str(HOME / "venv")], check=True)
     subprocess.run([VENV_PYTHON, "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r",
