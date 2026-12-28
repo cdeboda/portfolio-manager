@@ -1445,3 +1445,11 @@ def test_the_page_opens_the_profile_in_its_address(tmp_path, monkeypatch):
     assert open_page() == mom  # the one used last
     assert open_page("../../x") == mom  # not a profile
     assert open_page("main") == "main"
+
+
+def test_newer_coins_are_known():
+    from core.classify import is_coin
+    from core.prices import yahoo_candidates
+    got = {r["Ticker"]: r["Suggested group"] for r in suggest_groups(["ALEO", "FORTH", "GRT", "USDS"], use_internet=False)}
+    assert set(got.values()) == {"Crypto"} and all(is_coin(s) for s in got)
+    assert yahoo_candidates("GRT", None) == ["GRT6719-USD"] and yahoo_candidates("USDS", "Crypto") == ["USDS33039-USD"]

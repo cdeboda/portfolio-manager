@@ -98,6 +98,10 @@ COINS: dict[str, tuple[str, tuple[str, ...]]] = {
     "QNT": ("Quant", ("QNT-USD",)),
     "XCN": ("Onyxcoin", ("XCN-USD",)),
     "HYPE": ("Hyperliquid", ("HYPE32196-USD", "HYPE-USD")),
+    "ALEO": ("Aleo", ("ALEO-USD",)),
+    "FORTH": ("Ampleforth Governance Token", ("FORTH-USD",)),
+    "GRT": ("The Graph", ("GRT6719-USD",)),
+    "USDS": ("USDS (stablecoin)", ("USDS33039-USD",)),
 }
 # BTC and ETH are also Grayscale fund tickers; both are Crypto either way. Prices pick whichever quote is
 # closest to the price you already have (see prices.py).

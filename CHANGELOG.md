@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **Changed:** Getting started has an optional last step, Add activity, that says what deposits and dividends are used for.
+- **Changed:** Four more crypto coins are built in: ALEO, FORTH, GRT and USDS. Suggest groups puts them in Crypto, and prices come from the right coin.
 - **Fixed:** Importing a broker's transaction history as holdings is refused with a message, instead of reading its trades as what you own.
 
 ## 1.13.0 (Dec 28)
