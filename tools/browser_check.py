@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TABS = ["Overview", "Sectors", "Rebalance", "Holdings", "Targets"]
-SETTINGS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Appearance", "Backup", "About"]
+SETTINGS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Profiles", "Appearance", "Backup", "About"]
 
 
 def pick(text: str, names: list[str]) -> list[str]:

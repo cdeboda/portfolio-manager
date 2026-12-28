@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import autoimport, db, sectors, snapshots, summary
+from core import autoimport, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
 from core.classify import is_coin, suggest_groups
@@ -45,8 +45,29 @@ def app_version() -> tuple[str, str]:
     return (lines[0] if lines else "unknown"), (lines[1] if len(lines) > 1 else "")
 
 
+db.use_profiles(profiles.path)
+all_profiles = profiles.every()
+profile_id = profiles.current()
+profile_name = all_profiles.get(profile_id, "")
+many_profiles = len(all_profiles) > 1  # nothing about profiles shows outside Settings until there are two
+_file_tag = f"-{profiles.slug(profile_name) or profile_id}" if many_profiles else ""  # in the names of downloaded files
+
+
+def md_text(text: str) -> str:
+    """Text you typed, shown as it is in Markdown."""
+    return re.sub(r"([\\`*_{}\[\]<>()#+\-.!|~$:])", r"\\\1", text)
+
+
+def profile_link(pid: str, text: str) -> str:
+    """A link that opens a profile in this tab. It loads the page again, so nothing typed or picked in one profile
+    (Cash to add, a table being edited) can carry over to the other."""
+    import html
+    return f'<a class="profile-link" href="?profile={pid}" target="_self">{html.escape(text).replace("$", "&#36;")}</a>'
+
+
 _ver = app_version()[0]
-st.set_page_config(page_title="Portfolio Manager" + (f" {_ver}" if _ver not in ("development copy", "unknown") else ""),
+st.set_page_config(page_title="Portfolio Manager" + (f" {_ver}" if _ver not in ("development copy", "unknown") else "")
+                   + (f" · {profile_name}" if many_profiles else ""),
                    layout="wide")
 
 
@@ -136,6 +157,11 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] .sb-app-name {
         font-size: 1.35rem; font-weight: 700; line-height: 1.3; margin: -3rem 2.5rem 0.6rem 0;  /* up into the empty header row */
     }
+    /* Profiles: the menu under the app name, and the links that open one */
+    .st-key-profile_menu { margin-top: -0.6rem; }
+    .st-key-profile_menu button { min-height: 0; padding: 0.3rem 0.6rem; }
+    a.profile-link { display: block; padding: 0.35rem 0.5rem; border-radius: 0.4rem; color: inherit !important; text-decoration: none !important; }
+    a.profile-link:hover { background: rgba(128, 128, 128, 0.16); }
     .st-key-settings_links { display: none !important; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
     /* Rebalance: each account's status sits at the right end of its heading bar */
@@ -215,7 +241,18 @@ def tab_heading(text: str, account: str | None = None, select=None):
 
 
 _sticky_tabs_css()
+if profile_id not in all_profiles:  # removed in another tab
+    st.subheader("This profile was removed")
+    st.html(f"<p>{profile_link(profiles.MAIN, 'Open ' + all_profiles[profiles.MAIN])}</p>")
+    st.stop()
+if profile_id != profiles.MAIN:
+    db.init_db(db.main_path())  # holds the settings every profile shares
 db.init_db()
+profiles.note_used(profile_id)
+if many_profiles and st.query_params.get("profile") != profile_id:
+    st.query_params["profile"] = profile_id  # so reloading the page stays in this profile
+elif not many_profiles and "profile" in st.query_params:
+    del st.query_params["profile"]
 
 if st.session_state.get("quitting"):  # Quit was clicked: show a stopped page, then stop the app
     st.subheader("Portfolio Manager has stopped")
@@ -570,17 +607,20 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
 
 
 def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None,
-                    faded: str | None = None, **kwargs):
+                    faded: str | None = None, colored: tuple | None = None, **kwargs):
     """A data_editor that saves itself after each change (no Save button).
 
     `check(edited)` returns a reason the table can't be saved yet (e.g. a new row with no name), or None.
     `save(edited)` writes it and returns a short message. After saving the editor starts fresh from the database.
     With `confirm_deletes`, removing rows waits for a confirm click (used for accounts, which take holdings with them).
-    `faded` is a read-only column to fade, so it doesn't look like one to fill in.
+    `faded` is a read-only column to fade, so it doesn't look like one to fill in. `colored` is a read-only column and
+    a function that gives the style for each of its values.
     """
     ver_key = f"{key_base}__ver"
     key = f"{key_base}__{st.session_state.get(ver_key, 0)}"
     shown = data.style.set_properties(subset=[faded], color=faded_color()) if faded else data
+    if colored:
+        shown = data.style.map(colored[1], subset=[colored[0]])
     edited = st.data_editor(shown, key=key, **kwargs)
     state = st.session_state.get(key) or {}
     if not (state.get("edited_rows") or state.get("added_rows") or state.get("deleted_rows")):
@@ -747,6 +787,7 @@ SETTINGS_LINKS = {
     "settings-rebalancing": ("Rebalancing", None),
     "settings-rebalancing--drift": ("Rebalancing", "drift"),
     "settings-rebalancing--min-holding": ("Rebalancing", "min_holding"),
+    "settings-profiles": ("Profiles", None),
     "settings-backup": ("Backup", "restore"),
     "settings-backup--auto": ("Backup", "auto_backup"),
 }
@@ -802,8 +843,8 @@ def _hl_css() -> None:
                     unsafe_allow_html=True)
 
 
-SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Appearance", "Backup", "About"]
-SETTINGS_DIVIDERS = ("Rebalancing", "Appearance", "About")  # a faint line above these: your portfolio | trades and prices | app-wide | about
+SETTINGS_SECTIONS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Profiles", "Appearance", "Backup", "About"]
+SETTINGS_DIVIDERS = ("Rebalancing", "Profiles", "About")  # a faint line above these: your portfolio | trades and prices | app-wide | about
 
 
 def _doc_path(name: str) -> Path | None:
@@ -1449,6 +1490,10 @@ def _settings_autoimport() -> None:
     if not os.path.isdir(cfg["folder"]):
         st.warning(f"That folder doesn't exist: {cfg['folder']}")
     nf = autoimport.newest_file(cfg["folder"], cfg["pattern"])
+    _other = nf and cfg["enabled"] and autoimport.also_watched_by(nf, cfg)
+    if _other:
+        st.warning(f"The profile {md_text(_other)} watches this folder for the same files, so nothing is imported automatically here. "
+                   "Choose another folder, or a file name only this profile's files have.")
     st.caption(f"Watching **{cfg['folder']}**. "
                + (f"Newest matching file: {nf.name}." if nf else f"No CSV with \"{cfg['pattern']}\" in its name there yet."))
     last = autoimport.last_import()
@@ -1556,6 +1601,77 @@ def _settings_market() -> None:
 
 
 
+def _settings_profiles() -> None:
+    st.subheader("Profiles")
+    st.caption("Keep another set of accounts apart from yours, such as a parent's. Each profile has its own accounts, holdings, "
+               "targets, history, settings and backups, and nothing is combined. Only the look (Appearance) is shared.")
+    if "profile_msg" in st.session_state:
+        _ok, _msg = st.session_state.pop("profile_msg")
+        (st.success if _ok else st.warning)(_msg)
+
+    def _done(message: str, ok: bool = True) -> None:
+        st.session_state["profile_msg"] = (ok, message)
+        st.session_state["settings_changed"] = True
+
+    def _rename(pid: str) -> None:
+        new = st.session_state[f"profile_name_{pid}"].strip()
+        if new == all_profiles.get(pid):
+            return
+        problem = profiles.name_problem(new, pid)
+        if problem:
+            del st.session_state[f"profile_name_{pid}"]  # back to the saved name
+            return _done(problem, ok=False)
+        try:
+            profiles.rename(pid, new)
+        except OSError as e:
+            return _done(f"Couldn't save the name: {e.strerror or e}.", ok=False)
+        _done(f"Renamed to {md_text(new)}.")
+
+    def _remove(pid: str) -> None:
+        st.session_state.pop("profile_removing", None)
+        try:
+            to = profiles.remove(pid)
+        except (OSError, ValueError) as e:
+            return _done(f"Couldn't remove it: {getattr(e, 'strerror', None) or e}. Close any tab that shows it and try again.", ok=False)
+        _done(f"Removed {md_text(all_profiles[pid])}. Its data was moved to {to}. Delete that folder if you don't want to keep it.")
+
+    for pid, name in profiles.every().items():
+        c1, c2, c3 = st.columns([4, 1.6, 1.4], vertical_alignment="center")
+        c1.text_input(f"Name of {name}", value=name, key=f"profile_name_{pid}", max_chars=profiles.MAX_NAME,
+                      label_visibility="collapsed", on_change=_rename, args=(pid,))
+        if pid == profile_id:
+            c2.caption("Open now")
+        else:
+            c2.html(profile_link(pid, "Open"))
+        if pid not in (profile_id, profiles.MAIN):
+            c3.button("Remove", key=f"profile_remove_{pid}", on_click=lambda p=pid: st.session_state.update(profile_removing=p))
+        if st.session_state.get("profile_removing") == pid:
+            st.warning(f"Remove **{md_text(name)}** from the app? Its data is moved to a folder named profiles-removed, not deleted.")
+            b1, b2, _ = st.columns([1.3, 1, 4])
+            b1.button("Yes, remove", key=f"profile_yes_{pid}", type="primary", on_click=_remove, args=(pid,))
+            b2.button("Cancel", key=f"profile_no_{pid}", on_click=lambda: st.session_state.pop("profile_removing", None))
+
+    with st.form("profile_add", clear_on_submit=False, border=True):
+        st.markdown("**Add a profile**")
+        new = st.text_input("Name", key="profile_new", max_chars=profiles.MAX_NAME, placeholder="Mom")
+        copy = st.checkbox(f"Copy the groups, combined targets and rebalancing settings from {md_text(profile_name)}", key="profile_copy",
+                           help="Accounts, holdings, history and each account's own targets are never copied.")
+        if st.form_submit_button("Add profile", type="primary"):
+            try:
+                profiles.create(new, copy_from=profile_id if copy else None)
+            except ValueError as e:
+                st.warning(str(e))
+            except OSError as e:
+                st.warning(f"Couldn't make the profile: {e.strerror or e}.")
+            else:
+                for k in ("profile_new", "profile_copy"):
+                    st.session_state.pop(k, None)
+                _done(f"Added {md_text(new.strip())}. Click Open to start on it, or switch any time in the menu at the top of the sidebar.")
+                st.rerun(scope="app")
+    st.caption("Profiles have no password: anyone who can open the app can see all of them. The wash-sale warning only compares "
+               "accounts in the same profile, so it won't catch one with a spouse's account kept in another profile.")
+
+
 def _settings_auto_backup() -> None:
     st.subheader("Automatic backups")
     cfg = snapshots.settings()
@@ -1601,12 +1717,13 @@ def _settings_data() -> None:
     st.subheader("Backup & restore")
     st.caption(f"Your data is saved in **{os.path.abspath(db.db_path())}**. App updates never touch it.")
     st.download_button("Download a backup", db.backup_bytes(),
-                       file_name=f"portfolio-backup-{pd.Timestamp.now():%Y-%m-%d}.db",
+                       file_name=f"portfolio-backup{_file_tag}-{pd.Timestamp.now():%Y-%m-%d}.db",
                        mime="application/octet-stream")
     up = _hl("restore").file_uploader("Restore from a backup", type=["db"], key="restore_file",
                                        help="Choose a downloaded backup, or one from the automatic backups folder above.")
     if up is not None:
-        st.warning("Restoring replaces all your accounts, holdings, targets and settings with the backup's. "
+        st.warning((f"This replaces everything in the profile **{md_text(profile_name)}**. " if many_profiles else "")
+                   + "Restoring replaces all your accounts, holdings, targets and settings with the backup's. "
                    "Your current data is saved in the data folder first, as portfolio-before-restore with the date and time.")
         if st.button("Restore this backup", type="primary"):
             try:
@@ -1672,6 +1789,8 @@ def settings_dialog() -> None:
     _hl_css()
     nav, main = st.columns([1, 4], gap="medium")
     with nav.container(key="settings_nav"):
+        if many_profiles:
+            st.caption(f"Profile: **{md_text(profile_name)}**")
         _badges = {"Groups": len(_ungrouped_tickers()) or None,
                    "Accounts": len(db.pending_df()) or ("" if accounts.empty else None)}
         section = st.radio("Section", SETTINGS_SECTIONS, key="settings_section", label_visibility="collapsed",
@@ -1679,7 +1798,7 @@ def settings_dialog() -> None:
                            format_func=lambda x: x if _badges.get(x) is None else f"{x}  ⚠️ {_badges[x]}".rstrip())
     with main:
         {"Accounts": _settings_accounts, "Import": _settings_import, "Groups": _settings_groups, "Rebalancing": _settings_rebalancing, "Market data": _settings_market,
-         "Appearance": _settings_appearance, "Backup": _settings_data, "About": _settings_about}[section]()
+         "Profiles": _settings_profiles, "Appearance": _settings_appearance, "Backup": _settings_data, "About": _settings_about}[section]()
 
     st.divider()
     if st.button("Done", type="primary"):
@@ -1736,6 +1855,12 @@ with st.sidebar:
             st.warning(res["error"])
 
     st.markdown('<div class="sb-app-name">Portfolio Manager</div>', unsafe_allow_html=True)
+    if many_profiles:
+        with st.container(key="profile_menu"):
+            with st.popover(md_text(profile_name), icon=":material/person:", width="stretch",
+                            help="The profile you're looking at. Click to switch."):
+                st.html("".join(profile_link(p, n) for p, n in all_profiles.items() if p != profile_id))
+                st.markdown("[Manage profiles](?go=settings-profiles)")
     if "mode_label" not in st.session_state:
         _m = db.get_setting("default_mode", MODES[0])
         st.session_state["mode_label"] = _m if _m in MODES else MODES[0]
@@ -2151,7 +2276,7 @@ with tab_dash:
         st.download_button(
             "Download suggested trades (CSV)",
             combined_trades.to_csv(index=False).encode(),
-            file_name=f"suggested_trades_{pd.Timestamp.today():%Y-%m-%d}.csv",
+            file_name=f"suggested_trades{_file_tag}_{pd.Timestamp.today():%Y-%m-%d}.csv",
             mime="text/csv",
         )
 
@@ -2291,7 +2416,9 @@ with tab_hold:
                    "instead of becoming a holding.")
         h = db.holdings_df(acct_id)
         h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")  # biggest first
-        h = h[["symbol", "shares", "price", "avg_cost", "value"]].reset_index(drop=True)
+        h["return"] = summary.total_return(h)
+        h = h[["symbol", "shares", "price", "avg_cost", "value", "return"]].reset_index(drop=True)
+        _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
             e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
             if _blank(e["symbol"]).any():
@@ -2315,8 +2442,13 @@ with tab_hold:
                                                           help="Optional. Used to estimate taxable gains."),
                 "value": st.column_config.NumberColumn("Value", format="dollar",
                                                        help="Shares × price. Updates after each change."),
+                "return": st.column_config.TextColumn(
+                    "Total return", alignment="right",
+                    help="Value now minus what you paid (shares × average cost), and that as a percent of what you paid. Blank without "
+                         "a price or an average cost. Dividends paid out and shares already sold aren't counted."),
             },
-            disabled=["value"],
+            colored=("return", lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("-") else ""),
+            disabled=["value", "return"],
         )
         st.caption("Changes save automatically.")
 

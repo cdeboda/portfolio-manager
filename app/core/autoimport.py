@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import db
+from . import db, profiles
 from .importer import normalize_last4, parse_holdings_csv, resolve_accounts, source_label  # noqa: F401
 from .prices import mark_prices_updated
 
@@ -210,6 +210,29 @@ def same_file(prev: dict, f: Path, mtime: float, folder: str) -> bool:
     return key == f.name and Path(prev["file"]).name == f.name
 
 
+def also_watched_by(f: Path, cfg: dict) -> str | None:
+    """The name of another profile whose automatic import would take this file too, or None. A profile's own data
+    folder is always its own, so there it's the other profile that has to choose another folder."""
+    try:
+        here = Path(cfg["folder"]).resolve()
+        if here == Path(data_folder()).resolve():
+            return None
+        for pid, name in profiles.every().items():
+            if pid == profiles.current():
+                continue
+            path = profiles.database(pid)
+            with db.connect(path) as c:
+                s = {r["key"]: r["value"] for r in c.execute(
+                    "SELECT key, value FROM settings WHERE key IN ('auto_import', 'watch_folder', 'watch_pattern')")}
+            folder = Path(s.get("watch_folder") or Path(path).parent).resolve()
+            pattern = s.get("watch_pattern") or DEFAULT_PATTERN
+            if s.get("auto_import", "1") == "1" and folder == here and pattern.lower() in f.name.lower():
+                return name
+    except OSError:
+        pass
+    return None
+
+
 def check(force: bool = False) -> dict | None:
     """Import the newest matching CSV if it changed since the last auto-import.
 
@@ -228,6 +251,14 @@ def check(force: bool = False) -> dict | None:
     if f is None:
         return {"file": "", "ok": False, "warnings": [],
                 "message": f"No CSV with \"{cfg['pattern']}\" in its name in {cfg['folder']}."} if force else None
+    other = also_watched_by(f, cfg)
+    if other:  # it could be the other person's file: import nothing, and say so once per file
+        if not force and db.get_setting("auto_import_shared", "") == str(f):
+            return None
+        db.set_setting("auto_import_shared", str(f))
+        return {"file": str(f), "ok": False, "warnings": [],
+                "message": f"{f.name} wasn't imported, because the profile {other} watches the same folder for the same files. "
+                           "Give each profile its own folder in [Settings > Import](?go=settings-import)."}
     mtime = f.stat().st_mtime
     prev = last_import()
     if not force and same_file(prev, f, mtime, cfg["folder"]):

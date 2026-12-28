@@ -1,6 +1,9 @@
 # Personal data: never commit
 data/*
 !data/.keep
+app/profiles/
+app/profiles.json
+app/profiles-removed/
 *.db
 *.db-journal
 *.sqlite

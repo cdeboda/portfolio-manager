@@ -1356,3 +1356,89 @@ def test_a_split_sale_stays_at_or_above_the_minimum():
     h = holdings([("A", "US Stocks", 1, 100, None), ("B", "US Stocks", 5, 99, None)])
     tr = symbol_trades({"US Stocks": -505}, h, account="x", tax_type="roth", preferred={}, min_trade=25)
     assert sorted(tr["Amount ($)"]) == [-480, -25]
+
+
+def test_total_return():
+    from core.summary import total_return
+    h = pd.DataFrame([dict(shares=10, price=110, avg_cost=100), dict(shares=10, price=90, avg_cost=100),
+                      dict(shares=1, price=5, avg_cost=5), dict(shares=2, price=50, avg_cost=0),
+                      dict(shares=1, price=0, avg_cost=5), dict(shares=1, price=5, avg_cost=None)])
+    assert total_return(h) == ["+$100.00 (+10.0%)", "-$100.00 (-10.0%)", "$0.00 (0.0%)", "+$100.00", None, None]
+
+
+def test_profiles_are_separate(tmp_path, monkeypatch):
+    from datetime import date
+    from core import autoimport, profiles, snapshots
+    (tmp_path / "data").mkdir()
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "data" / "portfolio.db"))
+    db.init_db()
+    assert profiles.every() == {"main": "Me"} and not (tmp_path / "data" / "profiles.json").exists()
+    db.set_setting("drift_threshold", "7")
+    db.save_ticker_targets(db.COMBINED_SCOPE, {"VTI": 100})
+    mom = profiles.create("Mom", copy_from="main")
+    dad = profiles.create("D\u00e1d & co")
+    assert (mom, dad) == ("2-mom", "3-dad-co")
+    assert profiles.name_problem("mom") and profiles.name_problem(" ") and not profiles.name_problem("Mom", mom)
+    with pytest.raises(ValueError):
+        profiles.create("MOM")
+
+    here = {"pid": mom}
+    monkeypatch.setattr(profiles, "current", lambda: here["pid"])
+    monkeypatch.setattr(db, "_profile_path", profiles.path)
+    assert db.get_setting("drift_threshold") == "7" and db.get_ticker_targets(db.COMBINED_SCOPE) == {"VTI": 100}
+    db.set_setting("min_trade", "99")
+    db.set_setting("theme", "dark")
+    first = int(db.accounts_df()["id"].iloc[0])
+    db.replace_holdings(first, pd.DataFrame([dict(symbol="VTI", shares=1, price=1, avg_cost=1)]))
+    assert snapshots.run(date(2026, 1, 1))["message"] == "Saved portfolio-2-mom-auto-2026-01-01.db."
+    # the first profile sees none of that, except how the app looks
+    here["pid"] = "main"
+    assert db.get_setting("min_trade") == "25" and db.get_setting("theme") == "dark" and db.holdings_df().empty
+    db.set_setting("backup_keep", "1")
+    for d in (2, 3):
+        assert snapshots.run(date(2026, 1, d))["ok"]
+    assert sorted(p.name for p in (tmp_path / "backups").iterdir()) == [
+        "portfolio-2-mom-auto-2026-01-01.db", "portfolio-auto-2026-01-03.db"]
+
+    # a file in the first profile's folder is never imported into another profile
+    csv = tmp_path / "data" / "holdings.csv"
+    csv.write_text("account,symbol,shares,price\nBrokerage,BND,5,70\n")
+    here["pid"] = mom
+    db.set_setting("watch_folder", str(tmp_path / "data"))
+    r = autoimport.check()
+    assert not r["ok"] and "the profile Me" in r["message"] and autoimport.check() is None
+    assert list(db.holdings_df()["symbol"]) == ["VTI"]
+    here["pid"] = "main"
+    assert autoimport.check()["ok"] and list(db.holdings_df()["symbol"]) == ["BND"]
+
+    # removing keeps the data, and the number isn't used again
+    from pathlib import Path
+    assert (Path(profiles.remove(dad)) / "portfolio.db").exists() and dad not in profiles.every()
+    assert profiles.create("Dad") == "4-dad"
+    with pytest.raises(ValueError):
+        profiles.remove("main")
+    (tmp_path / "data" / "profiles.json").write_text("broken")
+    assert profiles.every() == {"main": "Me", "2-mom": "2-mom", "4-dad": "4-dad"}
+
+
+def test_the_page_opens_the_profile_in_its_address(tmp_path, monkeypatch):
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import profiles
+    _empty_install(tmp_path, monkeypatch)
+    db.set_setting("use_internet", "0")
+    mom = profiles.create("Mom")
+    app = str(Path(__file__).resolve().parent.parent / "app" / "main.py")
+
+    def open_page(pid=None):
+        at = AppTest.from_file(app, default_timeout=60)
+        if pid:
+            at.query_params["profile"] = pid
+        at.run()
+        assert not at.exception
+        return at.session_state["_profile"]
+    assert open_page() == "main"
+    assert open_page(mom) == mom
+    assert open_page() == mom  # the one used last
+    assert open_page("../../x") == mom  # not a profile
+    assert open_page("main") == "main"

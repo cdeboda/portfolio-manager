@@ -90,18 +90,29 @@ def update_name(version: str) -> str:
 
 
 # ---- the data copy and the start check ----
+def databases(install: Path) -> dict[str, Path]:
+    """{"": the first profile's database, "2-mom": another profile's, ...}"""
+    data = install / "data"
+    return {"": data / "portfolio.db", **{p.parent.name: p for p in sorted(data.glob("profiles/*/portfolio.db"))}}
+
+
 @contextlib.contextmanager
 def data_copy(install: Path):
-    """A temporary folder with a copy of the data, deleted at the end."""
+    """A temporary folder with a copy of every profile's data, deleted at the end."""
     folder = Path(tempfile.mkdtemp(prefix="pm-data-"))
     try:
-        copy_db(install / "data" / "portfolio.db", folder / "portfolio.db")
-        c = sqlite3.connect(folder / "portfolio.db")
-        c.execute("DELETE FROM settings WHERE key = 'backup_folder'")  # its automatic backups stay in this folder
-        c.commit()
-        c.close()
-        for f in (install / "data").glob("*.csv"):
-            shutil.copy2(f, folder)
+        for path in databases(install).values():
+            to = folder / path.relative_to(install / "data")
+            to.parent.mkdir(parents=True, exist_ok=True)
+            copy_db(path, to)
+            c = sqlite3.connect(to)
+            c.execute("DELETE FROM settings WHERE key = 'backup_folder'")  # its automatic backups stay in this folder
+            c.commit()
+            c.close()
+            for f in path.parent.glob("*.csv"):
+                shutil.copy2(f, to.parent)
+        if (install / "data" / "profiles.json").exists():
+            shutil.copy2(install / "data" / "profiles.json", folder)
         yield folder
     finally:
         remove(folder)
@@ -134,8 +145,14 @@ def copy_db(src: Path, dst: Path) -> None:
 RUN_ONCE = """
 import json, sys
 from streamlit.testing.v1 import AppTest
-at = AppTest.from_file(sys.argv[1], default_timeout=60).run()
-print("RESULT" + json.dumps({"errors": [e.message for e in at.exception], "labels": [b.label for b in at.button]}))
+errors, labels = [], []
+for profile in sys.argv[2:]:
+    at = AppTest.from_file(sys.argv[1], default_timeout=60)
+    at.query_params["profile"] = profile
+    at.run()
+    errors += [e.message for e in at.exception]
+    labels.append([b.label for b in at.button])
+print("RESULT" + json.dumps({"errors": errors, "labels": labels}))
 """
 
 
@@ -156,8 +173,8 @@ def start_check(app: Path, install: Path, version: str) -> None:
             try:
                 need(healthy(server, port), "The app didn't start:\n" + log.read_text("utf-8", "replace"))
                 # In the app folder, so that it finds main.py's own modules
-                r = subprocess.run([python, "-c", RUN_ONCE, str(app / "main.py")], cwd=app, env=env,
-                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+                r = subprocess.run([python, "-c", RUN_ONCE, str(app / "main.py"), *(p or "main" for p in databases(install))], cwd=app, env=env,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90 * len(databases(install)))
             finally:
                 server.kill()  # only the one started here
                 server.wait()
@@ -165,7 +182,7 @@ def start_check(app: Path, install: Path, version: str) -> None:
         need(found, "main.py didn't finish:\n" + r.stderr[-2000:])
         page = json.loads(found[1])
         need(not page["errors"], f"main.py shows errors: {page['errors']}")
-        need(any(re.search(rf"\bv?{re.escape(version)}\b", x) for x in page["labels"]), f"The app doesn't show version {version}")
+        need(all(any(re.search(rf"\bv?{re.escape(version)}\b", x) for x in labels) for labels in page["labels"]), f"The app doesn't show version {version}")
         text = log.read_text("utf-8", "replace")
         need("Traceback" not in text, "Errors in the app's log:\n" + text)
     print(f"Start check: healthy, no errors, shows {version}")
@@ -207,11 +224,13 @@ def released_zip(tag: str) -> Path:
 
 def personal_data(files: dict[str, bytes], install: Path) -> list[str]:
     """Problems found in {name: content}. The username and account numbers are looked up now, never stored here."""
-    c = sqlite3.connect((install / "data" / "portfolio.db").resolve().as_uri() + "?mode=ro", uri=True)
-    try:
-        numbers = {re.sub(r"\D", "", str(r[0])) for r in c.execute("SELECT number FROM accounts") if r[0]} - {""}
-    finally:
-        c.close()
+    numbers = set()
+    for path in databases(install).values():
+        c = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            numbers |= {re.sub(r"\D", "", str(r[0])) for r in c.execute("SELECT number FROM accounts") if r[0]} - {""}
+        finally:
+            c.close()
     numbers |= {n[-4:] for n in numbers}
     checks = {"an email address": rb"[\w.+-]+@[\w-]+\.[a-z]{2,}",
               "a user folder path": rb"[a-z]:[\\/]+users[\\/]+\w|/home/\w|/users/\w"}
@@ -309,6 +328,10 @@ def put(files: dict[str, bytes], install: Path) -> None:
     need(installed(install) == files, "The installed files don't match")
 
 
+def before_prefix(profile: str) -> str:
+    return f"portfolio-{profile}-before-" if profile else "portfolio-before-"
+
+
 def cmd_install(a) -> None:
     install = a.install
     files = commit_files(a.commit)
@@ -319,17 +342,18 @@ def cmd_install(a) -> None:
         need(all(files.get(n) == z.read(n) for n in z.namelist()), "The update zip doesn't match the commit")
     need(not running(install), "Portfolio Manager is running. Ask for it to be closed; nothing was changed")
 
-    db = install / "data" / "portfolio.db"
-    before = sha256(db)
+    dbs = databases(install)
+    before = {k: sha256(p) for k, p in dbs.items()}
     backups = install / "backups"
     backups.mkdir(exist_ok=True)
-    name = f"portfolio-before-{version}-{dt.date.today()}"
-    backup, n = backups / f"{name}.db", 1
-    while backup.exists():  # an earlier try today: keep that one too
-        n += 1
-        backup = backups / f"{name}-{n}.db"
-    copy_db(db, backup)
-    print(f"Backup: {backup.name} (opens fine)")
+    for profile, db in dbs.items():
+        name = f"{before_prefix(profile)}{version}-{dt.date.today()}"
+        backup, n = backups / f"{name}.db", 1
+        while backup.exists():  # an earlier try today: keep that one too
+            n += 1
+            backup = backups / f"{name}-{n}.db"
+        copy_db(db, backup)
+        print(f"Backup: {backup.name} (opens fine)")
 
     old = installed(install)
     safe = Path(tempfile.mkdtemp(prefix="pm-old-app-"))  # on disk too, in case this is interrupted
@@ -340,7 +364,7 @@ def cmd_install(a) -> None:
         print(f"Installed {len(files)} files, all identical to the commit")
         start_check(install / "app", install, version)
         need(installed(install) == files, "The start check changed the installed files")
-        need(sha256(db) == before, "The database changed during the install")
+        need({k: sha256(p) for k, p in databases(install).items()} == before, "The database changed during the install")
     except BaseException:
         print("Failed: putting the old version back", file=sys.stderr)
         try:
@@ -353,10 +377,11 @@ def cmd_install(a) -> None:
         raise
     remove(safe)
 
-    newest = sorted(backups.glob("portfolio-before-*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in newest[KEEP_BACKUPS:]:
-        p.unlink()
-        print(f"Deleted the old backup {p.name}")
+    for profile in dbs:  # each profile keeps its own newest ones
+        newest = sorted(backups.glob(f"{before_prefix(profile)}*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in newest[KEEP_BACKUPS:]:
+            p.unlink()
+            print(f"Deleted the old backup {p.name}")
     if (ZIPS / full_name(version)).exists():  # keep only the latest full zip, for the next release
         for p in ZIPS.glob("*.zip"):
             if p.name != full_name(version):

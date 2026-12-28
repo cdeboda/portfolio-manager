@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Profiles: keep another set of accounts, such as a parent's, apart from yours, each with its own data, settings and backups. Add one in Settings > Profiles, then switch from the menu at the top of the sidebar.
+- **New:** Holdings: a Total return column shows each ticker's gain or loss on what you paid, in dollars and percent.
+
 ## 1.11.1 (Dec 27)
 - **Fixed:** Rebalance: when a group's sale is split across several tickers, none of the sales is under your minimum trade, unless that's all there is to sell.
 

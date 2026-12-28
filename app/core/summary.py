@@ -143,3 +143,20 @@ def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | 
         today = today or pd.Timestamp.today().normalize()
         s = s[s["day"] >= today - off]
     return s.sort_values("day").reset_index(drop=True)
+
+
+def total_return(holdings: pd.DataFrame) -> list[str | None]:
+    """Each holding's gain on what was paid, like "+$1,234.50 (+12.3%)". None without a price or an average cost."""
+    out = []
+    for shares, price, cost in zip(holdings["shares"], holdings["price"], holdings["avg_cost"]):
+        if pd.isna(shares) or pd.isna(price) or pd.isna(cost) or price <= 0:
+            out.append(None)
+            continue
+        paid = shares * cost
+        gain = round(shares * price - paid, 2)
+        sign = "+" if gain > 0 else "-" if gain < 0 else ""
+        text = f"{sign}${abs(gain):,.2f}"
+        if paid > 0:
+            text += f" ({sign}{abs(gain) / paid:.1%})"
+        out.append(text)
+    return out

@@ -91,8 +91,28 @@ DEFAULT_SETTINGS = {
 }
 
 
-def db_path() -> str:
+# How the app looks is the same in every profile, so these are kept in the first profile's database
+SHARED_SETTINGS = ("theme", "theme_color", "font_size")
+_profile_path = None  # set by the app: returns the database of the profile being used
+
+
+def main_path() -> str:
+    """The first profile's database."""
     return os.environ.get("PORTFOLIO_DB", str(DEFAULT_DB))
+
+
+def use_profiles(path) -> None:
+    global _profile_path
+    _profile_path = path
+
+
+def db_path() -> str:
+    """The database of the profile being used."""
+    return _profile_path() if _profile_path else main_path()
+
+
+def _settings_path(key: str) -> str:
+    return main_path() if key in SHARED_SETTINGS else db_path()
 
 
 @contextmanager
@@ -190,13 +210,13 @@ def _drop_orphan_targets(c) -> None:
 # ---------- settings ----------
 
 def get_setting(key: str, default: str | None = None) -> str | None:
-    with connect() as c:
+    with connect(_settings_path(key)) as c:
         row = c.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else default
 
 
 def set_setting(key: str, value) -> None:
-    with connect() as c:
+    with connect(_settings_path(key)) as c:
         c.execute(
             "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)),
