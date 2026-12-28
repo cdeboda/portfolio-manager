@@ -106,7 +106,7 @@ def data_copy(install: Path):
             to.parent.mkdir(parents=True, exist_ok=True)
             copy_db(path, to)
             c = sqlite3.connect(to)
-            c.execute("DELETE FROM settings WHERE key = 'backup_folder'")  # its automatic backups stay in this folder
+            c.execute("DELETE FROM settings WHERE key IN ('backup_folder', 'watch_folder')")  # it only uses this folder
             c.commit()
             c.close()
             for f in [*path.parent.glob("*.csv"), *path.parent.glob("imports/*.csv")]:
@@ -309,6 +309,15 @@ def cmd_zips(a) -> None:
 
 
 # ---- install ----
+def same_data(a: Path, b: Path) -> bool:
+    """Do two databases hold exactly the same? Both are opened read-only."""
+    dumps = []
+    for p in (a, b):
+        with contextlib.closing(sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)) as c:
+            dumps.append("\n".join(c.iterdump()))
+    return dumps[0] == dumps[1]
+
+
 def running(install: Path) -> bool:
     """Is the app open: its port answers, or a program from its folder is running."""
     with socket.socket() as s:
@@ -354,6 +363,10 @@ def cmd_install(a) -> None:
     backups = install / "backups"
     backups.mkdir(exist_ok=True)
     for profile, db in dbs.items():
+        newest = max(backups.glob(f"{before_prefix(profile)}*.db"), key=lambda p: p.stat().st_mtime, default=None)
+        if newest and same_data(db, newest):
+            print(f"Backup: nothing changed since {newest.name}")
+            continue
         name = f"{before_prefix(profile)}{version}-{dt.date.today()}"
         backup, n = backups / f"{name}.db", 1
         while backup.exists():  # an earlier try today: keep that one too

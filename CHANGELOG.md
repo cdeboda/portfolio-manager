@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.13.0 (Dec 28)
 - **New:** Activity tab: record deposits, withdrawals, transfers, dividends and interest for each account, with this year's totals. Adding one can also change the account's uninvested cash.
 - **New:** Overview: Value over time has a switch, "Include deposits and withdrawals". Turn it off to see only what your investments did, in dollars and percent.
 - **New:** Activity import: save a CSV with "activity" in its name and only the entries you don't have yet are added. Settings > Import can undo the last one.
