@@ -556,3 +556,36 @@ def test_trades_without_an_amount_column():
     df, warns = activity.parse(text)
     assert activity.is_activity(text) and list(df["amount"]) == [600.0] and len(warns) == 1
     assert not activity.is_activity("date,account,symbol,shares,price\n2026-01-05,Brokerage,VTI,2,300\n")
+
+
+def test_a_trade_with_a_moved_date_asks_first(app):
+    f = app / "imports" / "activity.csv"
+    base = "2026-01-05,Brokerage,sell,VTI,2,100,200,,\n2026-01-06,Brokerage,buy,BND,1,70,70,,\n"
+    trades(f, base + "2026-01-07,Brokerage,buy,BND,1,70,70,,\n")   # two alike in one file: both kept
+    autoimport.check_activity()
+    assert len(activity.entries()) == 3 and activity.repeats() == []
+    # the sell is a day later now; the others differ in ticker, shares, or are 6 days off
+    trades(f, base.replace("2026-01-05", "2026-01-06") + "2026-01-07,Brokerage,buy,BND,1,70,70,,\n2026-01-06,Brokerage,sell,QQQ,2,100,200,,\n"
+              "2026-01-06,Brokerage,sell,VTI,4,50,200,,\n2026-01-11,Brokerage,sell,VTI,2,100,200,,\n", later=10)
+    autoimport.check_activity()
+    ask = activity.repeats()
+    assert [(r["symbol"], r["shares"], r["day"], r["like"]["day"]) for r in ask] == [("VTI", 2.0, "2026-01-06", "2026-01-05")]
+    assert len(activity.entries()) == 6 and activity.realized(activity.entries(), 2026) == (None, 4)  # it doesn't count yet
+    activity.answer_repeat(ask[0]["id"], True)
+    f.touch()
+    autoimport.check_activity(force=True)
+    assert len(activity.entries()) == 6 and activity.repeats() == []
+    activity.add("2026-02-01", 1, "buy", 50, "SCHD")               # typed without its shares, then in a file with them
+    trades(f, "2026-02-01,Brokerage,buy,SCHD,2,25,50,,\n", later=20)
+    autoimport.check_activity()
+    assert [r["symbol"] for r in activity.repeats()] == ["SCHD"]
+
+
+def test_totals_of_every_year(app):
+    activity.add("2025-03-01", 1, "sell", 100, "VTI", shares=1, gain=5)
+    activity.add("2026-01-01", 1, "sell", 100, "VTI", shares=1, gain=-2)
+    activity.add("2026-01-02", 1, "sell", 100, "VTI", shares=1)
+    activity.add("2025-03-01", 1, "fee", 5)
+    e = activity.entries()
+    assert activity.realized(e, None) == (3.0, 1) and activity.realized(e, 2025) == (5.0, 0)
+    assert activity.totals(e, None)["fee"] == 5 and activity.totals(e, 2026)["fee"] == 0

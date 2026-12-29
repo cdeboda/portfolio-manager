@@ -1479,7 +1479,7 @@ def _import_activity_file(up) -> None:
     st.info(f"This is an activity file: **{len(new)} new** entr{'y' if len(new) == 1 else 'ies'}" + (f", {here} already here." if here else "."))
     ask = int(new["repeats"].notna().sum())
     if ask:
-        st.warning(f"{ask} may repeat an entry you have: the same amount a few days apart. You'll be asked about {'it' if ask == 1 else 'them'} "
+        st.warning(f"{ask} may repeat an entry you have, with the date moved by a few days. You'll be asked about {'it' if ask == 1 else 'them'} "
                    "on the Activity tab.")
     gains = len(new.attrs.get("gains", []))
     if gains:
@@ -2696,11 +2696,13 @@ def _ask_repeats(names: dict[int, str]) -> None:
     for r in activity.repeats():
         if int(r["account_id"]) not in names:
             continue
-        what, d = activity.TYPES[r["type"]].lower(), pd.Timestamp(r["day"])
-        text = f"The file has a {what} of **{md_text(money(r['amount']))}** in {md_text(names[int(r['account_id'])])} on {d:%b} {d.day}, {d.year}."
+        what, d, trade = activity.TYPES[r["type"]].lower(), pd.Timestamp(r["day"]), r["type"] in activity.TRADES
+        if trade:
+            what += f" of {r['shares']:.12g} {md_text(r['symbol'])}" if r["shares"] else f" of {md_text(r['symbol'])}"
+        text = f"The file has a {what} {'for' if trade else 'of'} **{md_text(money(r['amount']))}** in {md_text(names[int(r['account_id'])])} on {d:%b} {d.day}, {d.year}."
         if r["like"]:
             e = pd.Timestamp(r["like"]["day"])
-            text += f" You already have one on {e:%b} {e.day}, {e.year}. Is it the same money?"
+            text += f" You already have one on {e:%b} {e.day}, {e.year}. Is it the same {'trade' if trade else 'money'}?"
         else:
             text += " It looked like one you had, which isn't here any more. Should it be added?"
         with st.container(border=True, key=f"act_repeat_{r['id']}"):
@@ -2730,17 +2732,19 @@ def _activity_tab() -> None:
     this_year = pd.Timestamp.now().year
     years = sorted({int(d[:4]) for d in acts["day"]} | {this_year}, reverse=True)
     kind_pick, year_pick = "All types", "All years"
+    kind_options = ["All types", *activity.TYPES]
+    kind_options.insert(kind_options.index("sell") + 1, "no_gain")  # to find the ones to fill in
     if len(acts):
-        for key, all_, options in (("act_type_pick", kind_pick, ["All types", *activity.TYPES]), ("act_year_pick", year_pick, ["All years", *years])):
+        for key, all_, options in (("act_type_pick", kind_pick, kind_options), ("act_year_pick", year_pick, ["All years", *years])):
             if st.session_state.get(key, all_) not in options:
                 st.session_state[key] = all_  # that year's last entry is gone, or another account was picked
         c1, c2, _ = st.columns([1.3, 1, 2])
-        kind_pick = c1.selectbox("Show type", ["All types", *activity.TYPES], key="act_type_pick", label_visibility="collapsed",
-                                 format_func=lambda k: activity.TYPES.get(k, k))
+        kind_pick = c1.selectbox("Show type", kind_options, key="act_type_pick", label_visibility="collapsed",
+                                 format_func=lambda k: "Sells with no realized gain" if k == "no_gain" else activity.TYPES.get(k, k))
         year_pick = c2.selectbox("Show year", ["All years", *years], key="act_year_pick", label_visibility="collapsed")
-    year = this_year if year_pick == "All years" else year_pick
+    year = None if year_pick == "All years" else year_pick
     t = activity.totals(acts, year)
-    line = [f"{year}: Deposits {{{{{money(t['deposit'])}}}}}", f"Withdrawals {{{{{money(t['withdrawal'])}}}}}"]
+    line = [f"{year_pick}: Deposits {{{{{money(t['deposit'])}}}}}", f"Withdrawals {{{{{money(t['withdrawal'])}}}}}"]
     if acct_id is not None and (t["transfer_in"] or t["transfer_out"]):  # they cancel out in All accounts
         line += [f"Transfers in {{{{{money(t['transfer_in'])}}}}}", f"Transfers out {{{{{money(t['transfer_out'])}}}}}"]
     line += [f"Dividends {{{{{money(t['dividend'])}}}}}", f"Interest {{{{{money(t['interest'])}}}}}"]
@@ -2749,7 +2753,7 @@ def _activity_tab() -> None:
     st.markdown(amount_note(" · ".join(line)), unsafe_allow_html=True)
     gain, unknown = activity.realized(acts, year)
     if gain is not None or unknown:
-        text = f"<span class='dim'>{year}: Realized gain </span>" + (f"<b>{colored_change(summary.signed(gain))}</b>" if gain is not None else "<span class='dim'>not known</span>")
+        text = f"<span class='dim'>{year_pick}: Realized gain </span>" + (f"<b>{colored_change(summary.signed(gain))}</b>" if gain is not None else "<span class='dim'>not known</span>")
         if acct_id is None and gain is not None:  # only the taxable part matters for taxes
             tax = acts["account_id"].map(dict(zip(accounts["id"], accounts["tax_type"])))
             parts = {label: activity.realized(acts[tax == key], year)[0] for key, label in (("taxable", "taxable"), ("roth", "Roth"))}
@@ -2795,13 +2799,19 @@ def _activity_tab() -> None:
     if acts.empty:
         st.info("Nothing recorded yet" + (f" for {md_text(picked)}." if acct_id is not None else "."))
         return
-    if kind_pick != "All types":
+    if kind_pick == "no_gain":
+        acts = acts[(acts["type"] == "sell") & acts["gain"].isna()]
+        if acts.empty:
+            st.caption("Every sell has its realized gain.")
+        else:
+            st.caption("Type each sell's realized gain, negative for a loss. It leaves this list once it's saved.")
+    elif kind_pick != "All types":
         acts = acts[acts["type"] == kind_pick]
     if year_pick != "All years":
         acts = acts[acts["day"].str.startswith(f"{year_pick}-")]
     acts = acts.reset_index(drop=True)  # only what's shown is saved, so entries that are filtered out can't be lost
     flows = acts["type"].isin(list(activity.FLOWS))
-    trade_cols = ["shares", "gain"] if kind_pick in activity.TRADES or acts["type"].isin(activity.TRADES).any() else []
+    trade_cols = ["shares", "gain"] if kind_pick in (*activity.TRADES, "no_gain") or acts["type"].isin(activity.TRADES).any() else []
     flow_cols = ["counts", "status"] if kind_pick == "All types" or kind_pick in activity.FLOWS else []
     shown = pd.DataFrame({
         "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),

@@ -208,15 +208,15 @@ def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, 
                    shares if kind in TRADES else None, gain if kind == "sell" else None))
 
 
-def totals(df: pd.DataFrame, year: int) -> dict[str, float]:
-    """{type: total} for one year."""
-    y = df[df["day"].str.startswith(f"{year}-")] if len(df) else df
+def totals(df: pd.DataFrame, year: int | None) -> dict[str, float]:
+    """{type: total} for one year, or all of them (None)."""
+    y = df[df["day"].str.startswith(f"{year}-")] if len(df) and year else df
     return {k: float(y.loc[y["type"] == k, "amount"].sum()) for k in TYPES}
 
 
-def realized(df: pd.DataFrame, year: int) -> tuple[float | None, int]:
-    """(the year's realized gain, or None without any; how many sells don't say theirs)"""
-    s = df[(df["type"] == "sell") & df["day"].str.startswith(f"{year}-")] if len(df) else df
+def realized(df: pd.DataFrame, year: int | None) -> tuple[float | None, int]:
+    """(the realized gain of a year, or of all of them (None), or None without any; how many sells don't say theirs)"""
+    s = df[(df["type"] == "sell") & df["day"].str.startswith(f"{year or ''}")] if len(df) else df
     if not len(s):
         return None, 0
     g = s["gain"].astype(float)
@@ -412,19 +412,30 @@ def _parse_amount(text: str) -> float | None:
     return float(s) if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)", s) else None
 
 
+def _alike(a: dict, b: dict) -> bool:
+    """Whether two entries could be the same one with its date moved: the same account, type and amount (and ticker and
+    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS apart."""
+    if (int(a["account_id"]), a["type"], round(float(a["amount"]) * 100)) != (int(b["account_id"]), b["type"], round(float(b["amount"]) * 100)):
+        return False
+    if a["type"] in TRADES:
+        shares = [_num(x["shares"]) for x in (a, b)]
+        if (_text(a["symbol"]) or "").upper() != (_text(b["symbol"]) or "").upper() or (all(shares) and abs(shares[0] - shares[1]) > 1e-8):
+            return False
+    return _days_apart(a["day"], b["day"]) <= REPEAT_DAYS
+
+
 def _repeats(p: pd.DataFrame, new: list, left: list[dict]) -> pd.Series:
-    """For each new row, the id of a saved entry it may repeat, or None: a deposit, withdrawal or transfer with the same
-    account, type and amount a few days apart, as when a pending deposit settles. `left` are saved entries this file
-    doesn't list, so two deposits that are both in the file aren't mistaken for one."""
+    """For each new row, the id of a saved entry it may repeat, or None: a deposit, withdrawal, transfer, buy or sell like
+    it a few days apart (see _alike), as when a pending deposit settles. `left` are saved entries this file doesn't list,
+    so two that are both in the file aren't mistaken for one."""
     out = pd.Series([None] * len(new), index=new, dtype=object)
-    left = [r for r in left if r["type"] in FLOWS and not r["hidden"]]
+    can = {*FLOWS, *TRADES}
+    left = [r for r in left if r["type"] in can and not r["hidden"]]
     for i in new:
         r = p.loc[i]
-        if r["type"] not in FLOWS:
+        if r["type"] not in can:
             continue
-        twins = [x for x in left if (int(x["account_id"]), x["type"], round(x["amount"] * 100)) ==
-                 (int(r["account_id"]), r["type"], round(float(r["amount"]) * 100))
-                 and _days_apart(x["day"], r["day"]) <= REPEAT_DAYS and not (x["ref"] and r["ref"])]
+        twins = [x for x in left if _alike(x, r) and not (x["ref"] and r["ref"])]
         if twins:
             twin = min(twins, key=lambda x: _days_apart(x["day"], r["day"]))
             left.remove(twin)
@@ -492,14 +503,13 @@ def repeats() -> list[dict]:
         rows = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 2 ORDER BY day, id")]
         shown = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 0")]
     for r in rows:
-        like = [x for x in shown if (x["account_id"], x["type"], round(x["amount"] * 100)) == (r["account_id"], r["type"], round(r["amount"] * 100))
-                and _days_apart(x["day"], r["day"]) <= REPEAT_DAYS]
+        like = [x for x in shown if _alike(x, r)]
         r["like"] = min(like, key=lambda x: _days_apart(x["day"], r["day"])) if like else None
     return rows
 
 
 def answer_repeat(entry_id: int, same: bool) -> None:
-    """The same money: keep the entry hidden, so the file doesn't bring it back. Otherwise it counts like any other."""
+    """The same one: keep the entry hidden, so the file doesn't bring it back. Otherwise it counts like any other."""
     with db.connect() as c:
         c.execute("UPDATE activity SET hidden = ? WHERE id = ? AND hidden = 2", (1 if same else 0, entry_id))
 

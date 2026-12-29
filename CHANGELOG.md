@@ -4,6 +4,9 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **Changed:** Overview: the ⚙️ in the All accounts header opens Settings > Accounts.
+- **Changed:** Activity import: a buy or sell that looks like one you have, with the date moved by up to 5 days, isn't added until you say whether it's the same trade.
+- **Changed:** Activity: a filter for sells with no realized gain, to fill them in.
+- **Changed:** Activity: *All years* adds up every year in the totals above the table, instead of only this year.
 
 ## 1.14.0 (Dec 28)
 - **New:** Activity: buys, sells and fees, typed in or from `activity.csv`, with the year's realized gain (taxable and Roth apart) and fees above the table. `activity.csv` has optional `shares`, `price` and `realized_gain` columns; older files still import.
