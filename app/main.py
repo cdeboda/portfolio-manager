@@ -173,9 +173,9 @@ def _sticky_tabs_css() -> None:
     /* Rebalance: each account's status sits at the right end of its heading bar */
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > span { white-space: nowrap; }
-    .st-key-dsec_goals [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: center; width: 100%; }  /* the link to its settings, at the right */
-    .st-key-dsec_goals [data-testid="stHeading"] h3 a { font-size: 0.7em; text-decoration: none; opacity: 0.7; }
-    .st-key-dsec_goals [data-testid="stHeading"] h3 a:hover { opacity: 1; }
+    :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: center; width: 100%; }  /* the links to their settings, at the right */
+    :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a { font-size: 0.7em; text-decoration: none; opacity: 0.7; }
+    :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a:hover { opacity: 1; }
     .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
     /* Changes in value: increases green, decreases red (mixed with the text color so they read well in light and dark) */
     .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
@@ -2488,7 +2488,7 @@ with tab_over:
         _split = len(goal_accts) > 0
         _all_col, _goal_col = st.columns(2) if _split else (st.container(), None)
         with _all_col, st.container(border=True, key="dsec_all", height="stretch" if _split else "content"):
-            st.subheader("All accounts")
+            st.subheader("All accounts [⚙️](?go=settings-accounts \"Set up your accounts\")", anchor=False)
             left, right = (st.container(), st.container()) if _split else st.columns([2, 3], vertical_alignment="top")
             with left:
                 st.metric("Total value", money(_sum["total"]),

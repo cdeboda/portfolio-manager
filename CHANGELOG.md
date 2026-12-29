@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Overview: the ⚙️ in the All accounts header opens Settings > Accounts.
+
 ## 1.14.0 (Dec 28)
 - **New:** Activity: buys, sells and fees, typed in or from `activity.csv`, with the year's realized gain (taxable and Roth apart) and fees above the table. `activity.csv` has optional `shares`, `price` and `realized_gain` columns; older files still import.
 - **New:** Wash sale warning: also checks the buys and sells on the Activity tab from the last 30 days.
