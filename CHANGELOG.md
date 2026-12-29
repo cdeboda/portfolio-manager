@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.14.2 (Dec 29)
 - **Changed:** Activity import: when several entries may repeat ones you have, answer them all at once.
 - **Fixed:** Activity import: when a sell comes back with a new date, answering that it's the same one now fills in its realized gain if yours has none.
 
