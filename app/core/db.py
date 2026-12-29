@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS activity (   -- money moved in or out, earnings, trad
     ref        TEXT,                       -- the broker's own id
     batch      TEXT,                       -- the import that added it
     file_key   TEXT,                       -- how the file had it, so editing it doesn't bring it back
-    hidden     INTEGER NOT NULL DEFAULT 0, -- an imported entry that was deleted (2: it may repeat one, waiting for an answer)
+    hidden     INTEGER NOT NULL DEFAULT 0, -- an imported entry that was deleted (2: it may repeat one and waits for an answer)
     shares     REAL,                       -- buys and sells
     gain       REAL                        -- a sell's realized gain; empty when it isn't known
 );
