@@ -673,6 +673,14 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
     st.rerun()
 
 
+def rows_height(rows: int, most: int) -> int | str:
+    """The height for a table rows can be added to: all of them, or `most` rows (and scrolling) when there are more."""
+    if rows <= most:
+        return "content"
+    row = 2.1875 * FONT_SIZES.get(db.get_setting("font_size", "Default"), 16)  # Streamlit's row height, for the text size
+    return round((most + 1) * row) + 2  # and the header
+
+
 def _blank(series: pd.Series) -> pd.Series:
     return series.isna() | series.astype(str).str.strip().eq("")
 
@@ -2559,6 +2567,7 @@ with tab_hold:
 
         autosave_editor(
             h, f"hold_edit_{acct_id}_{_by}_{_big_first}",  # edits are kept by row number, so another order needs a new table
+            height="content",
             save=lambda e: f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}.",
             check=_check_holdings,
             num_rows="dynamic",
@@ -2703,7 +2712,7 @@ def _activity_tab() -> None:
         shown, f"act_edit_{acct_id or 'all'}_{kind_pick}_{year_pick}",
         save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
         check=lambda e: activity.problem(_entries(e)),
-        num_rows="dynamic", hide_index=True, width="stretch",
+        num_rows="dynamic", hide_index=True, width="stretch", height=rows_height(len(shown), 20),
         column_order=["day", *(["account"] if acct_id is None else []), "type", "amount", "symbol", "note", "counts", "status"],
         column_config={
             "day": st.column_config.DateColumn("Date", format="MMM D, YYYY"),

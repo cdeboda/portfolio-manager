@@ -7,6 +7,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **Changed:** Savings goals: the ⚙️ in the header opens the goals table in Settings > Accounts.
 - **Changed:** Holdings: choose what to sort by, highest or lowest first.
 - **Changed:** Holdings: Total return is split into two columns, dollars and percent.
+- **Changed:** Holdings shows every row without scrolling inside the table, and Activity shows 20 rows instead of 10.
 
 ## 1.13.3 (Dec 28)
 - **Changed:** Starting the app while it's already open brings it up in your browser. If another program is using its port, the app waits up to 10 seconds, then says so in plain words.
