@@ -185,8 +185,10 @@ def _sticky_tabs_css() -> None:
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
     .amt { font-weight: 600; }
     .dim { opacity: 0.6; }
-    .goal-line { display: flex; justify-content: space-between; align-items: baseline; gap: 1.5rem; }
-    .goal-left { white-space: nowrap; }
+    /* side by side, or in a narrow box the amount to go right under the bar and the rest below it */
+    .goal-line { display: flex; flex-wrap: wrap-reverse; align-items: baseline; gap: 0 1.5rem; }
+    .goal-line > .goal-note { flex: 1 1 12rem; }
+    .goal-line > .goal-left { margin-left: auto; text-align: right; }
     .st-key-total_change { margin-top: -1.5rem; }  /* right under the Total value number */
     .st-key-total_split { margin-top: -1rem; }
     .st-key-dsec_goals [data-testid="stElementContainer"]:has([data-testid="stProgress"]) { margin-top: -1rem; }  /* the same for a goal's progress */
@@ -2515,7 +2517,7 @@ with tab_over:
                         else:
                             _note = ("<span class='dim'>Add a goal date in "
                                      "[⚙️ Settings > Accounts](?go=settings-accounts--goals) to see the monthly amount needed.</span>")
-                        _note = f"<span class='goal-line'><span>{_note}</span><span class='goal-left'>{_right}</span></span>"
+                        _note = f"<span class='goal-line'>{_note and f"<span class='goal-note'>{_note}</span>"}<span class='goal-left'>{_right}</span></span>"
                         st.caption(_note.replace("$", "\\$"), unsafe_allow_html=True)
 
 # ---------------- sectors ----------------
