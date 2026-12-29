@@ -187,14 +187,15 @@ def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = No
     return out.astype({"gain": float, "pct": float})
 
 
-HOLDING_SORTS = {"Value": "value", "Symbol": "symbol", "Shares": "shares", "Price": "price", "Avg cost": "avg_cost",
+HOLDING_SORTS = {"Value": "value", "Symbol": "symbol", "Name": "name", "Shares": "shares", "Price": "price", "Avg cost": "avg_cost",
                  "Dividends": "dividends", "Total return": "gain", "Return %": "pct"}
 
 
 def sort_holdings(h: pd.DataFrame, by: str = "Value", largest_first: bool = True) -> pd.DataFrame:
-    """Sort by one of HOLDING_SORTS. Rows without that number go last either way; equal ones have the biggest value first."""
+    """Sort by one of HOLDING_SORTS. Rows without that number or name go last either way; equal ones have the biggest value first."""
     h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")
-    return h.sort_values(HOLDING_SORTS[by], ascending=not largest_first, kind="stable", na_position="last").drop(columns="_v")
+    h["_v"] = h["name"].str.lower().where(h["name"] != "") if by == "Name" else h[HOLDING_SORTS[by]]
+    return h.sort_values("_v", ascending=not largest_first, kind="stable", na_position="last").drop(columns="_v")
 
 
 def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> tuple[str, list[str], float]:

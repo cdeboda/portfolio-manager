@@ -14,6 +14,7 @@ import streamlit as st
 from core import activity, autoimport, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
 from core.db import COMBINED_SCOPE
+from core import names as ticker_names
 from core.classify import is_coin, likely_coins, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
@@ -2530,6 +2531,15 @@ with tab_hold:
         _divs = activity.dividends(acct_id)
         h["dividends"] = [_divs.get(x, 0.0) for x in h["symbol"]]
         h = h.join(summary.total_return(h, _divs))
+        _every = db.holdings_df()
+        _group_of = dict(zip(_every["symbol"], _every["group"]))
+        _tried = st.session_state.setdefault("names_tried", set())  # once per session, even if Yahoo can't be reached
+        _todo = [x for x in ticker_names.missing(_every, acct_id) if (x, _group_of[x]) not in _tried] if use_internet else []
+        if _todo:
+            _tried.update((x, _group_of[x]) for x in _todo)
+            with st.spinner(f"Looking up the names of {len(_todo)} ticker(s)..."):
+                ticker_names.look_up(_every, _todo)
+        h["name"] = h["symbol"].map(ticker_names.names(_every))
         h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
         if len(h):
             _ret, _left_out, _div = summary.account_return(h, _divs)
@@ -2551,11 +2561,11 @@ with tab_hold:
             with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
                 st.markdown("Sort by", width="content")
                 _by = st.selectbox("Sort by", _sorts, key="hold_sort", label_visibility="collapsed", width=160)
-                _ways = ["A to Z", "Z to A"] if _by == "Symbol" else ["Highest first", "Lowest first"]
-                _way = st.selectbox("Order", _ways, key=f"hold_way_{'text' if _by == 'Symbol' else 'number'}", label_visibility="collapsed", width=160)
+                _ways = ["A to Z", "Z to A"] if _by in ("Symbol", "Name") else ["Highest first", "Lowest first"]
+                _way = st.selectbox("Order", _ways, key=f"hold_way_{'text' if _by in ('Symbol', 'Name') else 'number'}", label_visibility="collapsed", width=160)
             _big_first = _way in ("Highest first", "Z to A")
         h = summary.sort_holdings(h, _by, _big_first)
-        h = h[["symbol", "shares", "price", "avg_cost", "value", *(["dividends"] if _has_divs else []), "gain_text", "pct_text"]].reset_index(drop=True)
+        h = h[["symbol", "name", "shares", "price", "avg_cost", "value", *(["dividends"] if _has_divs else []), "gain_text", "pct_text"]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
             e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -2575,10 +2585,11 @@ with tab_hold:
             width="stretch",
             column_config={
                 "symbol": st.column_config.TextColumn("Symbol", required=True),
+                "name": st.column_config.TextColumn("Name", width=140, help="From a built-in list, or looked up on Yahoo Finance."),
                 "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g"),
                 "price": st.column_config.NumberColumn("Price", min_value=0.0, format="dollar"),
-                "avg_cost": st.column_config.NumberColumn("Avg cost / share", min_value=0.0, format="dollar",
-                                                          help="Optional. Used to estimate taxable gains."),
+                "avg_cost": st.column_config.NumberColumn("Avg cost", min_value=0.0, format="dollar",
+                                                          help="Per share. Optional. Used to estimate taxable gains and for Total return."),
                 "value": st.column_config.NumberColumn("Value", format="dollar",
                                                        help="Shares × price. Updates after each change."),
                 "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
@@ -2591,7 +2602,7 @@ with tab_hold:
                     "Return %", alignment="right", help="Total return as a percent of what you paid (shares × average cost)."),
             },
             colored=(["gain_text", "pct_text"], lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
-            disabled=["value", "dividends", "gain_text", "pct_text"],
+            disabled=["name", "value", "dividends", "gain_text", "pct_text"],
         )
         st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
 

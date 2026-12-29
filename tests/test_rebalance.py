@@ -1376,6 +1376,8 @@ def test_total_return():
     assert order("Total return") == "ADCBFE" and order("Total return", False) == "BCADFE"  # blanks last both ways
     assert order("Return %") == "ACBDFE" and order("Return %", False) == "BCADFE"
     assert list(sort_holdings(h.iloc[:0])["symbol"]) == []
+    h["name"] = ["beta", "Alpha", "", "Gamma", "", "delta"]
+    assert order("Name", False) == "BAFDCE" and order("Name") == "DFABCE"
 
 
 def test_profiles_are_separate(tmp_path, monkeypatch):
@@ -1540,3 +1542,34 @@ def test_group_suggestion_for_a_likely_coin():
         return suggest_groups(["NMR"], fetch=info.get, prices={"NMR": 7.1}, likely=likely)[0]["Suggested group"]
     assert ask(info, {"NMR"}) == "Crypto" and ask(info, set()) == "International Stocks"
     assert ask({"NMR": info["NMR"]}, {"NMR"}) == "International Stocks"
+
+
+def test_ticker_names(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+    from core import names
+    _empty_install(tmp_path, monkeypatch)
+    a, b = db.add_account("Broker", None), db.add_account("Coins", None)
+    row = lambda s, p: dict(symbol=s, shares=1, price=p, avg_cost=None)  # noqa: E731
+    db.replace_holdings(a, pd.DataFrame([row("VTI", 300), row("BTC", 40), row("ACME", 50), row("GONE", 5)]))
+    db.replace_holdings(b, pd.DataFrame([row("ETH", 3000), row("SOL", 150), row("ADA", 1), row("LTC", 90), row("NMR", 9)]))
+    yahoo = {"ACME": dict(longName="Acme Inc.", quoteType="EQUITY", regularMarketPrice=52),
+             "NMR": dict(longName="Nomura Holdings", quoteType="EQUITY", regularMarketPrice=8),
+             "NMR-USD": dict(longName="Numeraire USD", quoteType="CRYPTOCURRENCY", regularMarketPrice=9.1),
+             "GONE": dict(quoteType="NONE")}
+    asked = []
+    fetch = lambda s: (asked.append(s), yahoo.get(s))[1]  # noqa: E731
+    h = db.holdings_df()
+    assert names.missing(h) == ["ACME", "GONE", "NMR"] and names.missing(h, b) == ["NMR"]
+    names.look_up(h, ["ACME"], fetch=lambda s: None)  # offline: try again later
+    assert names.missing(h) == ["ACME", "GONE", "NMR"]
+    assert names.look_up(h, names.missing(h), fetch=fetch) == 2 and "NMR" not in asked
+    n = names.names(h)
+    assert (n["ACME"], n["NMR"], n["GONE"], n["ETH"]) == ("Acme Inc.", "Numeraire", "", "Ethereum") and "Grayscale" in n["BTC"]
+    assert names.missing(h) == [] and names.missing(h, today=date.today() + timedelta(days=40)) == ["GONE"]
+    # moved into Crypto it's looked up again, as a coin first
+    yahoo["ACME-USD"] = dict(shortName="Acme Coin USD", quoteType="CRYPTOCURRENCY", regularMarketPrice=50)
+    with db.connect() as c:
+        c.execute("INSERT OR IGNORE INTO groups(name) VALUES ('Crypto')")
+    db.save_symbol_groups(pd.DataFrame([dict(symbol="ACME", group="Crypto")]))
+    h = db.holdings_df()
+    assert names.missing(h) == ["ACME"] and names.look_up(h, ["ACME"], fetch=fetch) and names.names(h)["ACME"] == "Acme Coin"
