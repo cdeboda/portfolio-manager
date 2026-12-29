@@ -15,3 +15,8 @@ Ideas saved for later. Nothing here is started until it's asked for.
   - Chart and map types the app doesn't use, in Streamlit's `static\js` (Plotly, DeckGl, syntax highlighter): 10 MB, 3 MB zipped. They only load when a screen uses them.
   - Parquet and dataset parts of pyarrow: up to 12 MB, 4.5 MB zipped. Another library may load them at startup, so check that first.
   - Keep the precompiled files (`.pyc`, 50 MB): without them every start is slow.
+
+- **Check for updates in Settings > About** (saved Dec 29, 2026; would be a minor version): a button that compares the installed version with the latest GitHub release, shows what's new and links to it.
+  - The repo is private, so GitHub only answers with a sign-in. Decide first: make the releases public, or publish just the latest version number somewhere public. Don't put an access key in the app.
+  - Only when the button is clicked, or behind a setting, and never when internet use is turned off. Nothing about the accounts is sent.
+  - It only tells you: downloading and installing stay by hand, unless that's asked for.
