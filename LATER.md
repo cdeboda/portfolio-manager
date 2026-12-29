@@ -17,6 +17,8 @@ Ideas saved for later. Nothing here is started until it's asked for.
   - Keep the precompiled files (`.pyc`, 50 MB): without them every start is slow.
 
 - **Check for updates in Settings > About** (saved Dec 29, 2026; would be a minor version): a button that compares the installed version with the latest GitHub release, shows what's new and links to it.
-  - The repo is private, so GitHub only answers with a sign-in. Decide first: make the releases public, or publish just the latest version number somewhere public. Don't put an access key in the app.
+  - The repo is private and a release can't be more public than its repo. Decided Dec 29: a second, public repo with only the latest release (zips and changelog), updated by the build, which also removes the release before it. This repo stays private. Don't put an access key in the app.
+  - A patch only has the app-only zip, so keep the last full zip there too, or new users can't install it.
+  - Before the first one goes public: ask for a go to create the repo, read the README and changelog for anything personal, and choose a license or none. Anyone who downloads the zip can read the app's code.
   - Only when the button is clicked, or behind a setting, and never when internet use is turned off. Nothing about the accounts is sent.
   - It only tells you: downloading and installing stay by hand, unless that's asked for.
