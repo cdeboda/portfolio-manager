@@ -125,7 +125,7 @@ def test_reading_an_activity_file():
         "2026-01-08,Roth IRA,,dividend,vti,12.4,\n"
         "2026-01-09,Roth IRA,,interest,,-1.10,margin\n"
         "2026-01-10,Roth IRA,,deposit,,-5,\n"
-        "2026-01-10,Roth IRA,,buy,VTI,5,\n"
+        "2026-01-10,Roth IRA,,gift,VTI,5,\n"
         "2026-13-45,Roth IRA,,deposit,,5,\n"
         "2999-01-01,Roth IRA,,deposit,,5,\n"
         "2026-01-10,,,deposit,,5,\n"
@@ -134,7 +134,7 @@ def test_reading_an_activity_file():
         ("2026-01-05", "deposit", 1500.0), ("2026-01-06", "withdrawal", 100.0), ("2026-01-07", "transfer_out", 25.0),
         ("2026-01-08", "dividend", 12.4), ("2026-01-09", "interest", -1.1)]
     assert df.loc[3, "symbol"] == "VTI" and df.loc[2, "last_4"] == "1234" and len(warns) == 6
-    assert len(activity.parse(activity.TEMPLATE)[0]) == 5 and not activity.parse(activity.TEMPLATE)[1]
+    assert len(activity.parse(activity.TEMPLATE)[0]) == 8 and not activity.parse(activity.TEMPLATE)[1]
     for text in ("", "date,type\n", "date,type,amount\n"):
         with pytest.raises(ValueError):
             activity.parse(text)
@@ -431,3 +431,128 @@ def test_the_launcher_checks_the_port(monkeypatch):
         assert port.check(n, wait=1, running_after=0.1, pause=0.05) == port.OPEN
         monkeypatch.setattr(port.time, "sleep", lambda t: s.close())  # taken only for a moment, or just quit
         assert port.check(n) == port.FREE
+
+
+TRADES = "date,account,type,symbol,shares,price,amount,realized_gain,id\n"
+
+
+def trades(path, text, later=0):
+    write(path, "", later)
+    path.write_text(TRADES + text)
+    t = path.stat().st_mtime + later
+    os.utime(path, (t, t))
+
+
+def test_reading_trades_and_fees():
+    df, warns = activity.parse(TRADES + "2026-01-05,Brokerage,Buy,vti,2,300,,,\n"         # amount worked out
+                               "2026-01-06,Brokerage,sold,VTI,-1,310,310,(25.50),\n"        # a loss
+                               "2026-01-07,Brokerage,sell,VTI,1,310,310,,\n"                # gain not known
+                               "2026-01-08,Brokerage,fee,,,,-5,,\n"
+                               "2026-01-09,Brokerage,buy,,1,10,10,,\n"                      # no ticker
+                               "2026-01-09,Brokerage,buy,VTI,1,,,,\n"                       # no amount
+                               "2026-01-10,Brokerage,sell,VTI,1,310,310,900,\n"             # more than it sold for
+                               "2026-01-11,Brokerage,deposit,,3,,50,7,\n")                  # shares and gain don't belong here
+    got = [(t, a, s, g) for t, a, s, g in zip(df["type"], df["amount"], df["shares"], df["gain"])]
+    assert got == [("buy", 600.0, 2.0, None), ("sell", 310.0, 1.0, -25.5), ("sell", 310.0, 1.0, None), ("fee", 5.0, None, None),
+                   ("sell", 310.0, 1.0, None), ("deposit", 50.0, None, None)]
+    assert len(warns) == 3 and any("Line 8" in w and "900" in w for w in warns)
+    assert activity.is_activity(TRADES + "2026-01-05,Brokerage,Buy,vti,2,300,,,\n")
+    assert not activity.is_activity("date,type,symbol,shares,amount\n2026-01-05,Stock,VTI,2,600\n")
+
+
+def test_trades_are_added_once_and_a_gain_can_come_later(app):
+    f = app / "imports" / "activity.csv"
+    fills = "2026-01-05,Brokerage,sell,VTI,1,100,100,,\n2026-01-05,Brokerage,sell,VTI,1,100,100,,\n2026-01-05,Brokerage,sell,VTI,0.5,200,100,,\n"
+    trades(f, fills)
+    autoimport.check_activity()
+    assert len(activity.entries()) == 3  # two identical fills, and one with the same amount but other shares
+    trades(f, fills, later=10)
+    autoimport.check_activity()
+    assert len(activity.entries()) == 3 and activity.realized(activity.entries(), 2026) == (None, 3)
+    trades(f, fills.replace("100,,\n", "100,7,\n", 1).replace("200,100,,", "200,100,-3,"), later=20)
+    r = autoimport.check_activity(force=True)
+    e = activity.entries()
+    assert "realized gain to 2 sells" in r["message"] and len(e) == 3 and activity.realized(e, 2026) == (4.0, 1)
+    assert e.set_index("shares").loc[0.5, "gain"] == -3
+    # edited by hand, then read again
+    before = e[activity.COLUMNS]
+    after = before.copy()
+    after.loc[after["shares"] == 0.5, "gain"] = 9.0
+    assert activity.save(before, after) == "Activity: 1 changed."
+    trades(f, fills.replace("200,100,,", "200,100,-3,"), later=30)
+    autoimport.check_activity(force=True)
+    assert len(activity.entries()) == 3 and activity.realized(activity.entries(), 2026)[0] == 16.0
+
+
+def test_trades_and_fees_dont_change_the_graph(app):
+    updates((1, "2026-01-02"))
+    rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 995), ("2026-01-03", 1, 1095)]
+    activity.add("2026-01-02", 1, "fee", 5)
+    activity.add("2026-01-02", 1, "buy", 400, "VTI", shares=4)
+    activity.add("2026-01-03", 1, "sell", 300, "VTI", shares=3, gain=20)
+    assert line(rows)[0] == [1000, 995, 1095]
+    assert set(activity.entries()["counts"]) == {"2026-01-02", "2026-01-03"}
+    with pytest.raises(ValueError, match="only a record"):
+        activity.add("2026-01-03", 1, "sell", 300, "VTI", move_cash=True)
+    row = dict(day="2026-01-03", account_id=1, type="sell", amount=300, symbol="VTI", shares=3, gain=20)
+    assert activity.problem(pd.DataFrame([row])) is None
+    for bad in (dict(symbol=None), dict(gain=301), dict(type="buy"), dict(shares=-1), dict(amount=-3)):
+        assert activity.problem(pd.DataFrame([{**row, **bad}])), bad
+
+
+def test_sold_shares_count_in_total_return(app):
+    # Paid 100 a share for 10. Sold 4 at 130: 520, a gain of 120. 6 left at 150: a gain of 300. 420 on 1,000 is 42%.
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="AAA", shares=6, price=150, avg_cost=100), dict(symbol="BBB", shares=1, price=50, avg_cost=100)]))
+    activity.add("2026-01-05", 1, "sell", 520, "AAA", shares=4, gain=120)
+    activity.add("2026-01-06", 1, "sell", 80, "GONE", shares=1, gain=-20)      # sold completely: paid 100
+    activity.add("2026-01-06", 1, "dividend", 5, "GONE")
+    activity.add("2026-01-07", 1, "sell", 10, "BBB", shares=0.2)               # gain not known: not counted
+    activity.add("2026-01-07", 1, "sell", 999, "OLD", shares=1)
+    h, sold = db.holdings_df(1), activity.sold(1)
+    r = summary.total_return(h, {}, sold).set_index(h["symbol"])
+    assert list(r["gain_text"]) == ["+$420.00", "\u2212$50.00"] and list(r["pct_text"]) == ["+42.0%", "\u221250.0%"]
+    a = summary.account_return(h, activity.dividends(1), sold)
+    # 420 - 50 - 20 + 5 = 355, on 1,000 + 100 + 100
+    assert a["text"] == "+$355.00 (+29.6%)" and a["realized"] == 100 and a["dividends"] == 5
+    assert a["closed"] == ["GONE"] and a["unknown"] == ["BBB", "OLD"]
+
+
+def test_wash_sales_with_trades_already_placed(app):
+    from core.rebalance import wash_sales_placed
+    today = date(2026, 6, 30)
+    activity.add("2026-05-31", 1, "sell", 100, "VTI", shares=1, gain=-10)   # 30 days ago
+    activity.add("2026-05-30", 1, "sell", 100, "BND", shares=1, gain=-10)   # 31
+    activity.add("2026-06-20", 1, "sell", 100, "QQQ", shares=1, gain=10)    # a gain
+    activity.add("2026-06-20", 1, "sell", 100, "NEW", shares=1)             # not known
+    activity.add("2026-06-20", 2, "sell", 100, "SCHD", shares=1, gain=-10)  # in a Roth
+    activity.add("2026-06-25", 2, "buy", 100, "IWM", shares=1)
+    who = {1: ("Taxed", "taxable"), 2: ("Roth", "roth")}
+    placed = [{**t, "account": who[t["account_id"]][0], "tax": who[t["account_id"]][1]} for t in activity.recent_trades(30, today)]
+    assert "BND" not in {t["symbol"] for t in placed} and len(placed) == 5
+    plan = lambda *rows: pd.DataFrame([{"Action": a, "Symbol": s, "Est. gain ($)": g} for a, s, g in rows])  # noqa: E731
+    buys = plan(*[("BUY", s, None) for s in ("VTI", "BND", "QQQ", "NEW", "SCHD", "IWM")])
+    got = wash_sales_placed([("Roth", "roth", buys), ("Taxed", "taxable", plan(("SELL", "IWM", -40.0), ("SELL", "VTI", 5.0)))], placed)
+    assert [(w["account"], w["symbol"], w["action"], w["other"], w["loss"], w["roth"], w["day"]) for w in got] == [
+        ("Roth", "VTI", "BUY", "Taxed", 10.0, True, "2026-05-31"), ("Roth", "NEW", "BUY", "Taxed", None, True, "2026-06-20"),
+        ("Taxed", "IWM", "SELL", "Roth", 40.0, True, "2026-06-25")]
+    assert wash_sales_placed([("Roth", "roth", buys)], placed, exempt=lambda s: True) == []
+
+
+def test_a_1_13_database_gets_the_new_columns(app):
+    activity.add("2026-01-05", 1, "deposit", 42, note="kept")
+    with db.connect() as c:
+        c.execute("ALTER TABLE activity DROP COLUMN shares")
+        c.execute("ALTER TABLE activity DROP COLUMN gain")
+    old = db.backup_bytes()
+    db.init_db()
+    activity.add("2026-01-06", 1, "sell", 10, "VTI", shares=1, gain=2)
+    assert amounts() == [10, 42]
+    db.restore_from_bytes(old)
+    assert amounts() == [42] and activity.sold(1) == {} and activity.entries().loc[0, "note"] == "kept"
+
+
+def test_trades_without_an_amount_column():
+    text = "date,account,type,symbol,shares,price\n2026-01-05,Brokerage,buy,VTI,2,300\n2026-01-06,Brokerage,deposit,,,\n"
+    df, warns = activity.parse(text)
+    assert activity.is_activity(text) and list(df["amount"]) == [600.0] and len(warns) == 1
+    assert not activity.is_activity("date,account,symbol,shares,price\n2026-01-05,Brokerage,VTI,2,300\n")

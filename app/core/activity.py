@@ -1,14 +1,15 @@
-"""Activity: deposits, withdrawals, transfers, dividends and interest, typed in or imported from a CSV.
+"""Activity: deposits, withdrawals, transfers, dividends, interest, buys, sells and fees, typed in or imported from a CSV.
 
 Only money moved in or out (FLOWS) is left out of the graph's "without deposits and withdrawals" view; dividends and
-interest are earnings. The app sees new money when an account is updated (an import or an edit), which can be days
+interest are earnings, and fees a cost. Buys and sells are only a record: they never change the holdings, and a sell's
+realized gain is never worked out here, as the app doesn't know which shares were sold. The app sees new money when an account is updated (an import or an edit), which can be days
 after the money moved, so each flow counts from the first update that could include it: see counts_from()."""
 from __future__ import annotations
 
 import csv
 import io
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 
@@ -17,17 +18,22 @@ from .importer import is_transactions, normalize_last4, resolve_accounts, split_
 from .summary import RANGES
 
 TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
-         "dividend": "Dividend", "interest": "Interest"}
+         "dividend": "Dividend", "interest": "Interest", "buy": "Buy", "sell": "Sell", "fee": "Fee"}
+TRADES = ("buy", "sell")
+SIGNED = ("dividend", "interest")  # can be negative, as a correction; for the others the type says which way it went
 FLOWS = {"deposit": 1, "withdrawal": -1, "transfer_in": 1, "transfer_out": -1}
 ON_ITS_WAY = 10   # days: how late an import can still bring money that was pending
 REPEAT_DAYS = 5   # days: how far a deposit's date can move between two files
-COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day"]
-TEMPLATE = ("date,account,last_4,type,symbol,amount,note,id\n"
-            "2026-01-05,Brokerage,1234,deposit,,500.00,,\n"
-            "2026-01-12,Brokerage,1234,dividend,VTI,12.40,,\n"
-            "2026-01-20,Brokerage,1234,transfer_out,,100.00,To Roth IRA,\n"
-            "2026-01-20,Roth IRA,5678,transfer_in,,100.00,From Brokerage,\n"
-            "2026-01-31,Roth IRA,5678,interest,,0.85,,\n")
+COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day", "shares", "gain"]
+TEMPLATE = ("date,account,last_4,type,symbol,shares,price,amount,realized_gain,note,id\n"
+            "2026-01-05,Brokerage,1234,deposit,,,,500.00,,,\n"
+            "2026-01-12,Brokerage,1234,dividend,VTI,,,12.40,,,\n"
+            "2026-01-20,Brokerage,1234,transfer_out,,,,100.00,,To Roth IRA,\n"
+            "2026-01-20,Roth IRA,5678,transfer_in,,,,100.00,,From Brokerage,\n"
+            "2026-01-31,Roth IRA,5678,interest,,,,0.85,,,\n"
+            "2026-02-03,Brokerage,1234,buy,VTI,2,300.00,600.00,,,\n"
+            "2026-02-10,Brokerage,1234,sell,VTI,1,310.00,310.00,10.00,,\n"
+            "2026-02-15,Brokerage,1234,fee,,,,5.00,,Subscription,\n")
 
 
 # ---------- reading and saving ----------
@@ -109,8 +115,13 @@ def _day(v) -> str:
     return pd.Timestamp(v).strftime("%Y-%m-%d")
 
 
-def _key(day: str, account_id: int, kind: str, symbol, amount: float) -> str:
-    return f"{day}|{int(account_id)}|{kind}|{(_text(symbol) or '').upper()}|{round(float(amount) * 100)}"
+def _num(v) -> float | None:
+    return float(v) if v is not None and pd.notna(v) else None
+
+
+def _key(day: str, account_id: int, kind: str, symbol, amount: float, shares=None) -> str:
+    key = f"{day}|{int(account_id)}|{kind}|{(_text(symbol) or '').upper()}|{round(float(amount) * 100)}"
+    return f"{key}|{round(_num(shares) or 0, 8):g}" if kind in TRADES else key  # partial fills can have equal amounts
 
 
 def problem(e: pd.DataFrame, today: date | None = None) -> str | None:
@@ -128,8 +139,17 @@ def problem(e: pd.DataFrame, today: date | None = None) -> str | None:
         amt = r.get("amount")
         if amt is None or pd.isna(amt) or float(amt) == 0:
             return "enter an amount."
-        if float(amt) < 0 and r["type"] in FLOWS:
+        if float(amt) < 0 and r["type"] not in SIGNED:
             return "enter the amount without a minus sign: the type says which way the money went."
+        if r["type"] in TRADES and not _text(r.get("symbol")):
+            return f"give the {r['type']} a ticker."
+        if (_num(r.get("shares")) or 0) < 0:
+            return "enter the shares without a minus sign."
+        gain = _num(r.get("gain"))
+        if gain is not None and r["type"] != "sell":
+            return "only a sell has a realized gain."
+        if gain is not None and gain > float(amt):
+            return "the realized gain can't be more than the sell's amount."
         if pd.notna(r.get("counts_day")) and _day(r["counts_day"]) < _day(r["day"]):
             return "an entry can't count from before its own date."
     return None
@@ -142,20 +162,22 @@ def save(before: pd.DataFrame, after: pd.DataFrame) -> str:
     with db.connect() as c:
         for r in after.to_dict("records"):
             vals = (_day(r["day"]), int(r["account_id"]), r["type"], round(float(r["amount"]), 2),
-                    (_text(r.get("symbol")) or "").upper() or None, _text(r.get("note")))
+                    (_text(r.get("symbol")) or "").upper() or None, _text(r.get("note")),
+                    _num(r.get("shares")) if r["type"] in TRADES else None, _num(r.get("gain")) if r["type"] == "sell" else None)
             counts = _day(r["counts_day"]) if pd.notna(r.get("counts_day")) else None
             if pd.isna(r.get("id")):
-                c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, counts_day) VALUES (?,?,?,?,?,?,?)",
+                c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, shares, gain, counts_day) VALUES (?,?,?,?,?,?,?,?,?)",
                           (*vals, counts))
                 added += 1
                 continue
             i = int(r["id"])
             kept.add(i)
             o = old[i]
-            was = (_day(o["day"]), int(o["account_id"]), o["type"], round(float(o["amount"]), 2), _text(o["symbol"]), _text(o["note"]))
+            was = (_day(o["day"]), int(o["account_id"]), o["type"], round(float(o["amount"]), 2), _text(o["symbol"]), _text(o["note"]),
+                   _num(o.get("shares")), _num(o.get("gain")))
             was_counts = _day(o["counts_day"]) if pd.notna(o["counts_day"]) else None
             if vals != was:
-                c.execute("UPDATE activity SET day=?, account_id=?, type=?, amount=?, symbol=?, note=? WHERE id=?", (*vals, i))
+                c.execute("UPDATE activity SET day=?, account_id=?, type=?, amount=?, symbol=?, note=?, shares=?, gain=? WHERE id=?", (*vals, i))
             if counts != was_counts:  # chosen by hand; cleared goes back to working it out
                 c.execute("UPDATE activity SET counts_day=?, seen=CASE WHEN ? IS NULL THEN NULL ELSE seen END WHERE id=?", (counts, counts, i))
             changed += vals != was or counts != was_counts
@@ -167,25 +189,61 @@ def save(before: pd.DataFrame, after: pd.DataFrame) -> str:
     return "Activity: " + (", ".join(parts) or "nothing changed") + "."
 
 
-def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, move_cash: bool = False) -> None:
+def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, move_cash: bool = False,
+        shares: float | None = None, gain: float | None = None) -> None:
     """Add one entry. With `move_cash` the account's uninvested cash goes up or down by it, so it counts from today."""
     today = f"{date.today():%Y-%m-%d}"
     amount = round(float(amount), 2)
+    if move_cash and kind in TRADES:
+        raise ValueError("A buy or sell here is only a record and doesn't change your shares, so the cash can't change either. Untick the box.")
     with db.connect() as c:
         if move_cash:
-            change = amount * FLOWS.get(kind, 1)
+            change = amount * (-1 if kind == "fee" else FLOWS.get(kind, 1))
             have = float(c.execute("SELECT cash FROM accounts WHERE id = ?", (account_id,)).fetchone()["cash"] or 0)
             if round(have + change, 2) < 0:
                 raise ValueError(f"The account has only ${have:,.2f} of uninvested cash.")
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (round(have + change, 2), account_id))
-        c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, seen) VALUES (?,?,?,?,?,?,?)",
-                  (_day(day), account_id, kind, amount, (_text(symbol) or "").upper() or None, _text(note), today if move_cash else None))
+        c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, seen, shares, gain) VALUES (?,?,?,?,?,?,?,?,?)",
+                  (_day(day), account_id, kind, amount, (_text(symbol) or "").upper() or None, _text(note), today if move_cash else None,
+                   shares if kind in TRADES else None, gain if kind == "sell" else None))
 
 
 def totals(df: pd.DataFrame, year: int) -> dict[str, float]:
     """{type: total} for one year."""
     y = df[df["day"].str.startswith(f"{year}-")] if len(df) else df
     return {k: float(y.loc[y["type"] == k, "amount"].sum()) for k in TYPES}
+
+
+def realized(df: pd.DataFrame, year: int) -> tuple[float | None, int]:
+    """(the year's realized gain, or None without any; how many sells don't say theirs)"""
+    s = df[(df["type"] == "sell") & df["day"].str.startswith(f"{year}-")] if len(df) else df
+    if not len(s):
+        return None, 0
+    g = s["gain"].astype(float)
+    return (float(g.sum()) if g.notna().any() else None), int(g.isna().sum())
+
+
+def sold(account_id: int) -> dict[str, dict]:
+    """{ticker: gain and cost of the sells that say their gain, and `unknown`, how many don't}"""
+    out: dict[str, dict] = {}
+    with db.connect() as c:
+        for r in c.execute("SELECT symbol, amount, gain FROM activity WHERE hidden = 0 AND type = 'sell' AND symbol IS NOT NULL "
+                           "AND account_id = ?", (account_id,)):
+            x = out.setdefault(r["symbol"], dict(gain=0.0, cost=0.0, unknown=0))
+            if r["gain"] is None:
+                x["unknown"] += 1
+            else:
+                x["gain"] += r["gain"]
+                x["cost"] += r["amount"] - r["gain"]
+    return out
+
+
+def recent_trades(days: int = 30, today: date | None = None) -> list[dict]:
+    """Buys and sells of the last `days` days: account_id, type, symbol, day, gain."""
+    since = f"{(today or date.today()) - timedelta(days=days):%Y-%m-%d}"
+    with db.connect() as c:
+        return [dict(r) for r in c.execute("SELECT account_id, type, symbol, day, gain FROM activity WHERE hidden = 0 AND type IN ('buy', 'sell') "
+                                           "AND symbol IS NOT NULL AND day >= ? ORDER BY day", (since,))]
 
 
 def dividends(account_id: int) -> dict[str, float]:
@@ -239,9 +297,12 @@ def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "
 _NAMES = {"date": ("date", "activitydate", "transactiondate"), "account": ("account", "accountname"),
           "last_4": ("last4", "accountnumber"), "type": ("type", "activitytype", "transactiontype"),
           "amount": ("amount",), "symbol": ("symbol", "ticker", "instrument"), "note": ("note", "notes", "description", "memo"),
+          "shares": ("shares", "quantity", "qty"), "price": ("price", "pricepershare"),
+          "gain": ("realizedgain", "realizedgainloss", "gain", "gainloss"),
           "ref": ("id", "transactionid", "ref", "reference")}
 _KINDS = {"deposit": "deposit", "withdrawal": "withdrawal", "withdraw": "withdrawal", "transferin": "transfer_in",
-          "transferout": "transfer_out", "dividend": "dividend", "dividends": "dividend", "interest": "interest"}
+          "transferout": "transfer_out", "dividend": "dividend", "dividends": "dividend", "interest": "interest",
+          "buy": "buy", "bought": "buy", "sell": "sell", "sold": "sell", "fee": "fee", "fees": "fee"}
 
 
 def _flat(x) -> str:
@@ -262,21 +323,28 @@ def _rows(data: bytes | str) -> list[list[str]]:
     return [r for r in csv.reader(io.StringIO(data.lstrip("\ufeff"))) if any(str(x).strip() for x in r)]
 
 
+def _missing(cols: dict) -> list[str]:
+    """The required columns a header lacks. Shares and price can stand in for the amount."""
+    return [k for k in ("date", "type", "amount") if k not in cols and not (k == "amount" and {"shares", "price"} <= set(cols))]
+
+
 def is_activity(data: bytes | str) -> bool:
-    """Whether a CSV is an activity file: it has date, type and amount columns, and no shares."""
+    """Whether a CSV is an activity file: it has date, type and amount (or shares and price) columns. With shares too, a type must be one of
+    ours, as a holdings file can have a purchase date, a type such as Stock, and an amount."""
     rows = _rows(data)
-    if not rows or not {"date", "type", "amount"} <= set(_header(rows[0])):
+    cols = _header(rows[0]) if rows else {}
+    if _missing(cols):
         return False
-    return not {"shares", "quantity", "qty"} & {_flat(x) for x in rows[0]}
+    return "shares" not in cols or any(_flat(r[cols["type"]]) in _KINDS for r in rows[1:] if cols["type"] < len(r))
 
 
 def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, list[str]]:
-    """(rows with day, account, last_4, type, amount, symbol, note, ref; warnings). Rows that can't be read are left out."""
+    """(rows with day, account, last_4, type, amount, symbol, note, ref, shares, gain; warnings). Rows that can't be read are left out."""
     rows = _rows(data)
     if not rows:
         raise ValueError("The CSV is empty.")
     cols = _header(rows[0])
-    missing = [k for k in ("date", "type", "amount") if k not in cols]
+    missing = _missing(cols)
     if any(is_transactions(r, rows[i + 1:]) for i, r in enumerate(rows[:25])) and missing:
         raise ValueError("This looks like a broker's own transaction file, which the app can't read yet. Use the columns in the "
                          "activity template (Settings > Import).")
@@ -285,7 +353,7 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
     if "account" not in cols and "last_4" not in cols:
         raise ValueError("The CSV needs an account or a last_4 column.")
     today = f"{today or date.today():%Y-%m-%d}"
-    out, bad = [], {}
+    out, bad, no_gain = [], {}, {}
     for n, raw in enumerate(rows[1:], 2):
         r = {k: (raw[i].strip() if i < len(raw) else "") for k, i in cols.items()}
         why = None
@@ -295,13 +363,24 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
         day = _parse_day(r["date"])
         if not why and (not day or day > today):
             why = f"date \"{r['date']}\""
-        amount = _parse_amount(r["amount"])
+        amount, shares, gain = _parse_amount(r.get("amount", "")), None, None
+        if kind in TRADES:
+            shares, price = (abs(x) if x else None for x in (_parse_amount(r.get(k) or "") for k in ("shares", "price")))
+            if not r.get("amount") and shares and price:
+                amount = round(shares * price, 2)
         if not why and not amount:
-            why = f"amount \"{r['amount']}\""
-        if not why and amount < 0 and kind in FLOWS:
-            if FLOWS[kind] > 0:
+            why = f"amount \"{r.get('amount', '')}\""
+        if not why and amount < 0 and kind not in SIGNED:
+            if FLOWS.get(kind, -1) > 0:
                 why = f"a negative {TYPES[kind].lower()}"
-            amount = abs(amount)  # -100 is a common way to write a withdrawal
+            amount = abs(amount)  # -100 is a common way to write a withdrawal, a buy or a fee
+        if not why and kind in TRADES and not r.get("symbol"):
+            why = f"a {kind} with no ticker"
+        if not why and kind == "sell" and r.get("gain"):
+            gain = _parse_amount(r["gain"])
+            if gain is None or gain > amount:
+                no_gain.setdefault(r["gain"], []).append(n)
+                gain = None
         name, l4 = split_account(r.get("account")) if r.get("account") else (None, None)
         l4 = normalize_last4(r["last_4"]) if r.get("last_4") else l4
         if not why and not name and not l4:
@@ -310,9 +389,11 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
             bad.setdefault(why, []).append(n)
             continue
         out.append(dict(day=day, account=name, last_4=l4, type=kind, amount=round(amount, 2),
-                        symbol=(r.get("symbol") or "").upper() or None, note=r.get("note") or None, ref=r.get("ref") or None))
+                        symbol=(r.get("symbol") or "").upper() or None, note=r.get("note") or None, ref=r.get("ref") or None, shares=shares, gain=gain))
     warns = [f"Skipped line {', '.join(map(str, ns[:8]))}{' and more' if len(ns) > 8 else ''}: {why}." for why, ns in bad.items()]
-    return pd.DataFrame(out, columns=["day", "account", "last_4", "type", "amount", "symbol", "note", "ref"], dtype=object), warns
+    warns += [f"Line {', '.join(map(str, ns[:8]))}{' and more' if len(ns) > 8 else ''}: the realized gain \"{g}\" can't be right, so it was left empty."
+              for g, ns in no_gain.items()]
+    return pd.DataFrame(out, columns=["day", "account", "last_4", "type", "amount", "symbol", "note", "ref", "shares", "gain"], dtype=object), warns
 
 
 def _parse_day(text: str) -> str | None:
@@ -355,7 +436,9 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """Split parsed rows into (new ones, with account_id; ones naming an account you don't have; warnings).
 
     A row is already here when its id is, or when as many identical entries are: same day, account, type, ticker and
-    amount. The note doesn't count, as it can be worded differently each time. Two equal rows in one file both count.
+    amount (and shares, for a buy or sell). The note doesn't count, as it can be worded differently each time. Two equal
+    rows in one file both count. When a sell that's here has no realized gain and the file now does, the new rows'
+    attrs["gains"] has it: [(entry id, gain)].
     The new ones have a `repeats` column: the id of the saved entry they may repeat (see _repeats), or None."""
     if parsed.empty:
         return parsed.assign(account_id=[], repeats=[]), parsed, []
@@ -364,31 +447,43 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     p = parsed.assign(account_id=pd.Series(list(ids), index=parsed.index, dtype=object))
     unknown = p[p["account_id"].isna()]
     with db.connect() as c:
-        have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref, hidden FROM activity")]
+        have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref, hidden, shares, gain FROM activity")]
     refs = {(int(r["account_id"]), r["ref"]) for r in have if r["ref"]}
     left: dict[str, list[dict]] = {}  # key -> the saved entries not matched yet
     for r in have:
-        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), []).append(r)
-    new = []
+        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), []).append(r)
+    new, gains = [], []
+
+    def here(saved: dict, r) -> None:
+        if saved["type"] == "sell" and saved["gain"] is None and not saved["hidden"] and _num(r["gain"]) is not None and r["gain"] <= saved["amount"]:
+            gains.append((int(saved["id"]), float(r["gain"])))
+
     for i, r in p[p["account_id"].notna()].iterrows():
-        same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
+        same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), [])
         if r["ref"] and (int(r["account_id"]), r["ref"]) in refs:
-            mine = next((x for x in same if x["ref"]), None)
+            mine = next((x for x in same if x["ref"] == r["ref"]), None) or next((x for x in same if x["ref"]), None)
             if mine:
                 same.remove(mine)
+                here(mine, r)
             continue
         if r["ref"]:  # an entry saved with another id is another transaction
             mine = next((x for x in same if not x["ref"]), None)
             if mine:
                 same.remove(mine)
+                here(mine, r)
                 continue
         elif same:
-            same.pop()
+            # equal fills can have different gains: the one that has this gain is this row
+            mine = next((x for x in same if x["gain"] == _num(r["gain"])), same[-1])
+            same.remove(mine)
+            here(mine, r)
             continue
         new.append(i)
         if r["ref"]:
             refs.add((int(r["account_id"]), r["ref"]))
-    return p.loc[new].assign(repeats=_repeats(p, new, [x for xs in left.values() for x in xs])), unknown, warns
+    out = p.loc[new].assign(repeats=_repeats(p, new, [x for xs in left.values() for x in xs]))
+    out.attrs["gains"] = gains
+    return out, unknown, warns
 
 
 def repeats() -> list[dict]:
@@ -416,10 +511,11 @@ def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", u
     with db.connect() as c:
         last = c.execute("SELECT MAX(day) AS d FROM activity_imports WHERE read = 1").fetchone()["d"] or ""
         for r in new.to_dict("records"):
-            c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen, hidden) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen, hidden, shares, gain) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (r["day"], int(r["account_id"]), r["type"], float(r["amount"]), _text(r["symbol"]), _text(r["note"]), _text(r["ref"]),
-                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), today if r["day"] <= last else None,
-                       2 if pd.notna(r.get("repeats")) else 0))
+                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r.get("shares")), today if r["day"] <= last else None,
+                       2 if pd.notna(r.get("repeats")) else 0, _num(r.get("shares")), _num(r.get("gain"))))
+        c.executemany("UPDATE activity SET gain = ? WHERE id = ? AND gain IS NULL", [(g, i) for i, g in new.attrs.get("gains", [])])
         c.execute("INSERT INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
                   (batch, today, file, mtime, summary, unknown, _accounts_now(c), int(read)))
     return batch
@@ -466,6 +562,8 @@ def import_data(data: bytes, name: str, file: str, mtime: float) -> dict:
     known = len(parsed) - len(new) - len(unknown)
     msg = f"Imported {name}: " + (f"{len(new)} new activity entr{'y' if len(new) == 1 else 'ies'}" if len(new) else "no new activity")
     msg += f", {known} already here." if known else "."
+    if new.attrs.get("gains"):
+        msg += f" Added the realized gain to {len(new.attrs['gains'])} sell{'s' if len(new.attrs['gains']) > 1 else ''} you have."
     if len(unknown):
         who = sorted({" ".join(str(x) for x in (a, n) if x) for a, n in zip(unknown["account"], unknown["last_4"])})
         msg += (f" {len(unknown)} left out, for accounts you don't have: {', '.join(who[:5])}. Add them in "

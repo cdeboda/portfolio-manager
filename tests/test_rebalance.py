@@ -1364,9 +1364,11 @@ def test_total_return():
                       dict(shares=1, price=5, avg_cost=5), dict(shares=2, price=50, avg_cost=0),
                       dict(shares=1, price=0, avg_cost=5), dict(shares=1, price=5, avg_cost=None)])
     h["symbol"] = list("ABCDEF")
-    assert account_return(h) == ("+$100.00 (+5.0%)", ["E", "F"], 0) and account_return(h.iloc[4:]) == ("", ["E", "F"], 0)
-    assert account_return(h, {"A": 20, "E": 5})[::2] == ("+$120.00 (+6.0%)", 20)
-    assert list(total_return(h, {"A": 20}).iloc[0]) == [120, 0.12, "+$120.00", "+12.0%"]
+    a = account_return(h)
+    assert (a["text"], a["left_out"], a["dividends"]) == ("+$100.00 (+5.0%)", ["E", "F"], 0) and account_return(h.iloc[4:])["text"] == ""
+    a = account_return(h, {"A": 20, "E": 5})
+    assert (a["text"], a["dividends"]) == ("+$120.00 (+6.0%)", 20)
+    assert list(total_return(h, {"A": 20}).iloc[0]) == [120, 0.12, "+$120.00", "+12.0%", 0]
     r = total_return(h)
     assert list(r["gain_text"]) == ["+$100.00", "−$100.00", "$0.00", "+$100.00", "", ""]
     assert list(r["pct_text"]) == ["+10.0%", "−10.0%", "0.0%", "", "", ""]

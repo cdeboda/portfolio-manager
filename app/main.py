@@ -27,6 +27,7 @@ from core.rebalance import (
     rollup_ticker_targets,
     values_after,
     wash_sales,
+    wash_sales_placed,
     current_by_group,
     fit_min_trade,
     goal_progress,
@@ -681,7 +682,7 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
 
 # The columns of the Holdings table that can be hidden
 HOLDING_COLUMNS = {"name": "Name", "price": "Price", "avg_cost": "Avg cost", "value": "Value", "dividends": "Dividends",
-                   "gain_text": "Total return", "pct_text": "Return %"}
+                   "realized": "Realized", "gain_text": "Total return", "pct_text": "Return %"}
 
 
 def hidden_columns() -> list[str]:
@@ -691,6 +692,10 @@ def hidden_columns() -> list[str]:
 def _save_column(col: str) -> None:
     hidden = [c for c in hidden_columns() if c != col]
     db.set_setting("holdings_hidden", ",".join(hidden if st.session_state[f"hold_col_{col}"] else [*hidden, col]))
+
+
+def _few(names: list[str]) -> str:
+    return ", ".join(names[:5]) + (" and more" if len(names) > 5 else "")
 
 
 def rows_height(rows: int, most: int) -> int | str:
@@ -780,8 +785,30 @@ def show_wash_sale(w: dict, selling: bool) -> None:
     text = (f"**Possible wash sale:** {what}. {effect} The rule covers buys within 30 days before or after the sale. "
             f"To avoid it, buy a different fund in {w['buyer']}, or don't place both trades.")
     (st.error if w["roth"] else st.warning)(text.replace("$", "\\$"), icon="⚠️")
-    st.caption("This only compares the trades suggested here. It can't see trades you've already placed, reinvested dividends, or "
-               "similar funds with another ticker, which may count too. General information, not tax advice.")
+
+
+WASH_LIMITS = ("This compares the trades suggested here, and the buys and sells on the Activity tab from the last 30 days. It can't see trades that "
+               "aren't there, reinvested dividends, or similar funds with another ticker, which may count too. General information, not tax advice.")
+
+
+def show_wash_sale_placed(w: dict) -> str:
+    """Warn that a suggested trade could make a wash sale with one that was already placed, and return the note for that trade."""
+    sym, d = w["symbol"], pd.Timestamp(w["day"])
+    on = f"{d:%b} {d.day}"
+    where = f"in {w['other']} on {on}" if w["other"] != w["account"] else f"here on {on}"
+    if w["action"] == "BUY" and w["loss"] is None:
+        st.caption(md_text(f"You sold {sym} {where}, and that sell has no realized gain on the Activity tab. If it was at a loss, buying "
+                           "it now could be a wash sale."))
+        return f"Sold {on} in {w['other']}: could be a wash sale if that was at a loss."
+    what = (f"this buys {sym}, and you sold it at a loss of {money(w['loss'])} {where}" if w["action"] == "BUY" else
+            f"this sells {sym} at an estimated loss of {money(w['loss'])}, and you bought it {where}")
+    effect = ("Because the buy is in a Roth, some or all of that loss could be gone for good: it can't be deducted, and it isn't added "
+              "to the cost of the new shares." if w["roth"] else
+              "You might not be able to deduct some or all of that loss now: it would be added to the cost of the new shares instead.")
+    after = d + pd.Timedelta(days=31)
+    tip = f"To avoid it, wait until {after:%b} {after.day}" + (f" to buy {sym}, or buy a different fund." if w["action"] == "BUY" else " to sell.")
+    (st.error if w["roth"] else st.warning)(f"**Possible wash sale:** {md_text(what)}. {effect} {tip}", icon="⚠️")
+    return f"Possible wash sale: {'sold' if w['action'] == 'BUY' else 'bought'} {on} in {w['other']}."
 
 
 # ---------------- sidebar ----------------
@@ -978,10 +1005,10 @@ def setup_steps() -> list[dict]:
              done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](?go=tab-targets).",
              later_text="Set target percentages that add up to 100% for each account on the [Targets tab](?go=tab-targets)."),
         dict(key="activity", label="Add activity (optional)", done=not activity.entries().empty, optional=True, next="",
-             done_text="Your deposits, withdrawals, dividends and interest are on the [Activity tab](?go=tab-activity).",
-             later_text="Record deposits, withdrawals, dividends and interest on the [Activity tab](?go=tab-activity), or import them in "
+             done_text="Your deposits, withdrawals, dividends and trades are on the [Activity tab](?go=tab-activity).",
+             later_text="Record deposits, withdrawals, dividends and trades on the [Activity tab](?go=tab-activity), or import them in "
                         "[⚙️ Settings > Import](?go=settings-import). Then the Value over time graph can show what your investments did "
-                        "without the money you added, and Total return includes dividends. Everything else works without it."),
+                        "without the money you added, and Total return includes dividends and shares you sold. Everything else works without it."),
     ]
     return steps
 
@@ -1454,14 +1481,22 @@ def _import_activity_file(up) -> None:
     if ask:
         st.warning(f"{ask} may repeat an entry you have: the same amount a few days apart. You'll be asked about {'it' if ask == 1 else 'them'} "
                    "on the Activity tab.")
-    if new.empty:
+    gains = len(new.attrs.get("gains", []))
+    if gains:
+        st.info(f"It also has the realized gain of {gains} sell{'s' if gains > 1 else ''} you have without one.")
+    if new.empty and not gains:
         return
     names = dict(zip(accounts["id"], accounts["name"]))
-    st.dataframe(new.assign(account=new["account_id"].map(lambda i: names.get(int(i))), type=new["type"].map(activity.TYPES),
-                            amount=new["amount"].astype(float))[["day", "account", "type", "amount", "symbol", "note"]],
-                 hide_index=True, width="stretch", placeholder="", column_config={"day": "Date", "account": "Account", "type": "Type", "symbol": "Ticker",
-                                                                  "note": "Note", "amount": st.column_config.NumberColumn("Amount", format="dollar")})
-    if st.button(f"Add {len(new)} to Activity", type="primary"):
+    trades = ["shares", "gain"] if new["type"].isin(activity.TRADES).any() else []
+    if len(new):
+        st.dataframe(new.assign(account=new["account_id"].map(lambda i: names.get(int(i))), type=new["type"].map(activity.TYPES),
+                                **{c: new[c].astype(float) for c in ("amount", "shares", "gain")})[["day", "account", "type", "symbol", "amount", *trades, "note"]],
+                     hide_index=True, width="stretch", placeholder="",
+                     column_config={"day": "Date", "account": "Account", "type": "Type", "symbol": "Ticker", "note": "Note",
+                                    "amount": st.column_config.NumberColumn("Amount", format="dollar"),
+                                    "shares": st.column_config.NumberColumn("Shares", format="%.12g"),
+                                    "gain": st.column_config.NumberColumn("Realized gain", format="dollar")})
+    if st.button(f"Add {len(new)} to Activity" if len(new) else "Add the realized gains", type="primary"):
         r = activity.import_data(up.getvalue(), up.name, f"upload: {up.name}", pd.Timestamp.now().timestamp())
         _hl_clear("import")
         st.session_state["import_msg"] = r["message"]
@@ -1485,8 +1520,9 @@ def _settings_import_file() -> None:
         "of the account number (e.g. 1234). Either one is enough; last_4 wins if both are given. "
         "Rows with symbol CASH become the account's cash."
     )
-    st.caption("An activity file (deposits, withdrawals, transfers, dividends and interest) goes here too. Its columns: date, "
-               "type, amount, and account or last_4; symbol, note and id are optional. Only entries you don't have yet are added.")
+    st.caption("An activity file (deposits, withdrawals, transfers, dividends, interest, buys, sells and fees) goes here too. Its columns: "
+               "date, type, amount, and account or last_4; symbol, shares, price, realized_gain, note and id are optional. Only entries you "
+               "don't have yet are added.")
     with st.container(horizontal=True):
         st.download_button("Holdings template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
         st.download_button("Activity template", activity.TEMPLATE, file_name="activity_template.csv", mime="text/csv")
@@ -1590,7 +1626,7 @@ def _settings_autoimport() -> None:
              "When the newest matching CSV is newer than the last import, each account in the file has its holdings replaced. "
              "Other accounts are left alone."),
             ("activity", "Activity", "activity_import", "activity_pattern",
-             "Every new or changed matching CSV adds the deposits, withdrawals, transfers, dividends and interest you don't have yet. "
+             "Every new or changed matching CSV adds the money moved, earnings, trades and fees you don't have yet. "
              "Nothing is replaced, so files can overlap.")):
         on, pattern = (cfg["enabled"], cfg["pattern"]) if kind == "holdings" else (cfg["activity_enabled"], cfg["activity_pattern"])
         with st.container(border=True, key=f"autoimp_{kind}"):
@@ -2280,6 +2316,9 @@ with tab_dash:
                               g_cur=cur if g_cur is None else g_cur, g_tg=g_tg)
     # Every account's trades, also when one account is shown: a wash sale involves two of them
     wash = wash_sales([(v["a"].name, v["a"].tax_type, v["trades"]) for v in per_acct.values()], exempt=is_coin)
+    _who = {int(x.id): (x.name, x.tax_type) for x in accounts.itertuples(index=False)}
+    _placed = [{**t, "account": _who[t["account_id"]][0], "tax": _who[t["account_id"]][1]} for t in activity.recent_trades() if t["account_id"] in _who]
+    wash_placed = wash_sales_placed([(v["a"].name, v["a"].tax_type, v["trades"]) for v in per_acct.values()], _placed, exempt=is_coin)
     unassigned = pd.concat(unassigned_parts) if unassigned_parts else holdings.iloc[0:0]
 
     _pend = db.pending_df()
@@ -2392,6 +2431,11 @@ with tab_dash:
                     side, other = ("SELL", f"{w['buyer']} buys") if a.name == w["seller"] else ("BUY", f"{w['seller']} sells")
                     trades.loc[(trades["Symbol"] == w["symbol"]) & (trades["Action"] == side), "Note"] = \
                         f"Possible wash sale: {other} {w['symbol']}."
+            for w in wash_placed:
+                if a.name == w["account"]:
+                    trades.loc[(trades["Symbol"] == w["symbol"]) & (trades["Action"] == w["action"]), "Note"] = show_wash_sale_placed(w)
+            if any(a.name in (w["seller"], w["buyer"]) for w in wash) or any(a.name == w["account"] for w in wash_placed):
+                st.caption(WASH_LIMITS)
             if len(trades):
                 show_trades(trades, show_gain=a.tax_type != "roth")  # gains only matter in taxable accounts
                 buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
@@ -2549,7 +2593,8 @@ with tab_hold:
         h = db.holdings_df(acct_id)
         _divs = activity.dividends(acct_id)
         h["dividends"] = [_divs.get(x, 0.0) for x in h["symbol"]]
-        h = h.join(summary.total_return(h, _divs))
+        _sold = activity.sold(acct_id)
+        h = h.join(summary.total_return(h, _divs, _sold))
         _every = db.holdings_df()
         _group_of = dict(zip(_every["symbol"], _every["group"]))
         _tried = st.session_state.setdefault("names_tried", set())  # once per session, even if Yahoo can't be reached
@@ -2561,24 +2606,32 @@ with tab_hold:
         h["name"] = h["symbol"].map(ticker_names.names(_every))
         h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
         if len(h):
-            _ret, _left_out, _div = summary.account_return(h, _divs)
+            _r = summary.account_return(h, _divs, _sold)
+            _ret, _left_out = _r["text"], _r["left_out"]
             _note = f"Value {{{{{money(float(h['value'].sum()))}}}}}"
             _line = amount_note(_note)
             if _ret:
                 _line += "<span class='dim'> · Total return </span><b>" + colored_change(_ret).replace("$", r"\$") + "</b>"
-                if _div:
-                    _line += amount_note(f", {{{{{money(_div)}}}}} of it dividends")
+                _parts = [f"{{{{{summary.signed(_r['realized'])}}}}} from shares you sold"] if _r["realized"] else []
+                if _r["dividends"]:
+                    _parts.insert(0, f"{{{{{money(_r['dividends'])}}}}} of it dividends")
+                if _parts:
+                    _line += amount_note(", " + " and ".join(_parts))
+                if _r["closed"]:
+                    _line += amount_note(f" (with {_few(_r['closed'])}, sold completely)")
                 if _left_out:
-                    _line += amount_note(f" (without {', '.join(_left_out[:5])}{' and more' if len(_left_out) > 5 else ''}: no price or average cost)")
+                    _line += amount_note(f" (without {_few(_left_out)}: no price or average cost)")
             st.markdown(_line, unsafe_allow_html=True)
-        _has_divs = any(h["dividends"])
+            if _r["unknown"]:
+                st.caption(f"Some sells of {_few(_r['unknown'])} have no realized gain on the [Activity tab](?go=tab-activity), so Total return leaves them out.")
+        _unused = [c for c in ("dividends", "realized") if not any(h[c])]  # columns this account has nothing for
         _by, _big_first = "Value", True
         _hidden = hidden_columns()
         with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
             if len(h) > 1:  # the table can't sort by its headers, as rows can be added to it
-                _sorts = [x for x in summary.HOLDING_SORTS if x != "Dividends" or _has_divs]
+                _sorts = [x for x in summary.HOLDING_SORTS if summary.HOLDING_SORTS[x] not in _unused]
                 if st.session_state.get("hold_sort", _by) not in _sorts:
-                    st.session_state["hold_sort"] = _by  # sorted by dividends, and this account has none
+                    st.session_state["hold_sort"] = _by  # sorted by a column this account doesn't have
                 st.markdown("Sort by", width="content")
                 _by = st.selectbox("Sort by", _sorts, key="hold_sort", label_visibility="collapsed", width=160)
                 _is_text = _by in ("Symbol", "Name")
@@ -2588,11 +2641,12 @@ with tab_hold:
             with st.container(horizontal=True, horizontal_alignment="right", width="stretch"), \
                     st.popover("Columns", icon=":material/view_column:", width="content", key="hold_cols"):
                 for _c, _label in HOLDING_COLUMNS.items():
-                    if _c != "dividends" or _has_divs:
+                    if _c not in _unused:
                         st.checkbox(_label, value=_c not in _hidden, key=f"hold_col_{_c}", on_change=_save_column, args=(_c,))
                 st.caption("Symbol and Shares always show. Hidden columns keep their values.")
         h = summary.sort_holdings(h, _by, _big_first)
-        h = h[["symbol", "name", "shares", "price", "avg_cost", "value", *(["dividends"] if _has_divs else []), "gain_text", "pct_text"]].reset_index(drop=True)
+        h = h[[c for c in ("symbol", "name", "shares", "price", "avg_cost", "value", "dividends", "realized", "gain_text", "pct_text")
+               if c not in _unused]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
             e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -2622,15 +2676,17 @@ with tab_hold:
                                                        help="Shares × price. Updates after each change."),
                 "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
                                                            "this ticker in this account. They're included in Total return."),
+                "realized": st.column_config.NumberColumn("Realized", format="dollar", help="The realized gain or loss of the shares you've sold, "
+                                                          "from the sells on the Activity tab. It's included in Total return."),
                 "gain_text": st.column_config.TextColumn(
                     "Total return", alignment="right",
-                    help="Value now minus what you paid (shares × average cost), plus the dividends on the Activity tab. "
-                         "Blank without a price or an average cost. Shares already sold aren't counted."),
+                    help="Value now minus what you paid (shares × average cost), plus the dividends and the realized gains of sells on the "
+                         "Activity tab. Blank without a price or an average cost."),
                 "pct_text": st.column_config.TextColumn(
-                    "Return %", alignment="right", help="Total return as a percent of what you paid (shares × average cost)."),
+                    "Return %", alignment="right", help="Total return as a percent of what you paid, for the shares you have and the ones you sold."),
             },
             colored=(["gain_text", "pct_text"], lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
-            disabled=["name", "value", "dividends", "gain_text", "pct_text"],
+            disabled=["name", "value", "dividends", "realized", "gain_text", "pct_text"],
         )
         st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
 
@@ -2666,8 +2722,9 @@ def _activity_tab() -> None:
     acct_id = ids.get(picked)
     acts = activity.entries(acct_id)
     acts = acts[acts["account_id"].isin(names)].reset_index(drop=True)  # a deleted account's entries only count in the graph
-    st.caption("Money you add, take out or earn. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
-               "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them.")
+    st.caption("Money you add, take out or earn, and trades and fees. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
+               "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them. "
+               "Buys and sells are only a record: your shares come from Holdings.")
 
     _ask_repeats(names)
     this_year = pd.Timestamp.now().year
@@ -2687,7 +2744,22 @@ def _activity_tab() -> None:
     if acct_id is not None and (t["transfer_in"] or t["transfer_out"]):  # they cancel out in All accounts
         line += [f"Transfers in {{{{{money(t['transfer_in'])}}}}}", f"Transfers out {{{{{money(t['transfer_out'])}}}}}"]
     line += [f"Dividends {{{{{money(t['dividend'])}}}}}", f"Interest {{{{{money(t['interest'])}}}}}"]
+    if t["fee"]:
+        line.append(f"Fees {{{{{money(t['fee'])}}}}}")
     st.markdown(amount_note(" · ".join(line)), unsafe_allow_html=True)
+    gain, unknown = activity.realized(acts, year)
+    if gain is not None or unknown:
+        text = f"<span class='dim'>{year}: Realized gain </span>" + (f"<b>{colored_change(summary.signed(gain))}</b>" if gain is not None else "<span class='dim'>not known</span>")
+        if acct_id is None and gain is not None:  # only the taxable part matters for taxes
+            tax = acts["account_id"].map(dict(zip(accounts["id"], accounts["tax_type"])))
+            parts = {label: activity.realized(acts[tax == key], year)[0] for key, label in (("taxable", "taxable"), ("roth", "Roth"))}
+            if all(v is not None for v in parts.values()):
+                text += amount_note(" (" + ", ".join(f"{k} {{{{{summary.signed(v)}}}}}" for k, v in parts.items()) + ")")
+            else:
+                text += amount_note(f" ({next(k for k, v in parts.items() if v is not None)})")
+        if unknown:
+            text += amount_note(f" · {unknown} sell{'s' if unknown > 1 else ''} with no realized gain")
+        st.markdown(text.replace("$", r"\$").replace(r"\\$", r"\$"), unsafe_allow_html=True)
 
     n = st.session_state.get("act_add_n", 0)  # a new number after adding one empties the form
     with st.expander("Add an entry", key="act_add_box", expanded=acts.empty), st.form(f"act_add_{n}", border=False):
@@ -2697,19 +2769,22 @@ def _activity_tab() -> None:
                               placeholder="Choose", key=f"act_acct_{n}_{acct_id}")
         kind = c[2].selectbox("Type", list(activity.TYPES), index=None, placeholder="Choose", format_func=activity.TYPES.get, key=f"act_type_{n}")
         amount = c[3].number_input("Amount ($)", min_value=0.0, step=100.0, value=None, key=f"act_amount_{n}")
-        c = st.columns([1, 3])
-        sym = c[0].text_input("Ticker", key=f"act_sym_{n}", help="For dividends, so Holdings can add them to the ticker's Total return.")
-        note = c[1].text_input("Note", key=f"act_note_{n}")
+        c = st.columns(4)
+        sym = c[0].text_input("Ticker", key=f"act_sym_{n}", help="For dividends, buys and sells, so Holdings can count them in the ticker's Total return.")
+        shares = c[1].number_input("Shares", min_value=0.0, value=None, format="%.12g", key=f"act_shares_{n}", help="For buys and sells.")
+        gain = c[2].number_input("Realized gain ($)", value=None, step=10.0, key=f"act_gain_{n}",
+                                 help="For sells: your broker's figure, negative for a loss. Leave it empty if you don't know it.")
+        note = c[3].text_input("Note", key=f"act_note_{n}")
         move = st.checkbox("Also change the account's uninvested cash", key=f"act_cash_{n}",
-                           help="Adds the amount to the account's cash, or takes it out for a withdrawal or a transfer out. Leave it off if "
-                                "the cash is already right, or your next import will bring it.")
+                           help="Adds the amount to the account's cash, or takes it out for a withdrawal, a transfer out or a fee. Not for buys and "
+                                "sells. Leave it off if the cash is already right, or your next import will bring it.")
         if st.form_submit_button("Add", type="primary"):
-            row = pd.DataFrame([dict(day=day, account_id=ids.get(acct), type=kind, amount=amount)])
+            row = pd.DataFrame([dict(day=day, account_id=ids.get(acct), type=kind, amount=amount, symbol=sym, shares=shares, gain=gain)])
             why = activity.problem(row)
             try:
                 if why:
                     raise ValueError(why[0].upper() + why[1:])
-                activity.add(day, ids[acct], kind, amount, sym, note, move_cash=move)
+                activity.add(day, ids[acct], kind, amount, sym, note, move_cash=move, shares=shares, gain=gain)
             except ValueError as e:
                 st.warning(str(e).replace("$", r"\$"))
             else:
@@ -2726,9 +2801,12 @@ def _activity_tab() -> None:
         acts = acts[acts["day"].str.startswith(f"{year_pick}-")]
     acts = acts.reset_index(drop=True)  # only what's shown is saved, so entries that are filtered out can't be lost
     flows = acts["type"].isin(list(activity.FLOWS))
+    trade_cols = ["shares", "gain"] if kind_pick in activity.TRADES or acts["type"].isin(activity.TRADES).any() else []
+    flow_cols = ["counts", "status"] if kind_pick == "All types" or kind_pick in activity.FLOWS else []
     shown = pd.DataFrame({
         "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),
         "amount": acts["amount"].astype(float), "symbol": acts["symbol"], "note": acts["note"],
+        "shares": acts["shares"].astype(float), "gain": acts["gain"].astype(float),
         "counts": pd.to_datetime(acts["counts"].where(flows)),
         "status": [("Waiting" if c is None or pd.isna(c) else "") if f else "" for f, c in zip(flows, acts["counts"])]})
     kinds = {v: k for k, v in activity.TYPES.items()}
@@ -2745,6 +2823,7 @@ def _activity_tab() -> None:
             counts.append(chosen.get(r["id"]) if same else r["counts"])
         return pd.DataFrame({"id": e["id"], "day": e["day"], "account_id": e["account"].map(ids) if acct_id is None else acct_id,
                              "type": e["type"].map(kinds), "amount": e["amount"], "symbol": e["symbol"], "note": e["note"],
+                             "shares": e["shares"], "gain": e["gain"],
                              "counts_day": pd.Series(counts, index=e.index, dtype=object)})
 
     autosave_editor(
@@ -2752,13 +2831,15 @@ def _activity_tab() -> None:
         save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
         check=lambda e: activity.problem(_entries(e)),
         num_rows="dynamic", hide_index=True, width="stretch", height=rows_height(len(shown), 20),
-        column_order=["day", *(["account"] if acct_id is None else []), "type", "amount", "symbol", "note", "counts", "status"],
+        column_order=["day", *(["account"] if acct_id is None else []), "type", "symbol", "amount", *trade_cols, "note", *flow_cols],
         column_config={
             "day": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
             "account": st.column_config.SelectboxColumn("Account", options=_all_names),
             "type": st.column_config.SelectboxColumn("Type", options=list(activity.TYPES.values())),
             "amount": st.column_config.NumberColumn("Amount", format="dollar"),
             "symbol": st.column_config.TextColumn("Ticker"),
+            "shares": st.column_config.NumberColumn("Shares", format="%.12g", help="For buys and sells."),
+            "gain": st.column_config.NumberColumn("Realized gain", format="dollar", help="For sells: your broker's figure. Empty when it isn't known."),
             "note": st.column_config.TextColumn("Note"),
             "counts": st.column_config.DateColumn(
                 "Counts from", format="MMM D, YYYY",

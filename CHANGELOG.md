@@ -2,6 +2,11 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Activity: buys, sells and fees, typed in or from `activity.csv`, with the year's realized gain (taxable and Roth apart) and fees above the table. `activity.csv` has optional `shares`, `price` and `realized_gain` columns; older files still import.
+- **New:** Wash sale warning: also checks the buys and sells on the Activity tab from the last 30 days.
+- **Changed:** Holdings: Total return and Return % count shares you've sold, with a Realized column. Tickers sold completely are in the account's total.
+
 ## 1.13.4 (Dec 28)
 - **Changed:** Savings goals: the amount to go is under the right end of the bar, on the same line as the monthly amount.
 - **Changed:** Savings goals: the ⚙️ in the header opens the goals table in Settings > Accounts.

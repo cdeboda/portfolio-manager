@@ -222,6 +222,36 @@ def wash_sales(plans: list[tuple[str, str, pd.DataFrame]], exempt=lambda symbol:
     return out
 
 
+def wash_sales_placed(plans: list[tuple[str, str, pd.DataFrame]], placed: list[dict], exempt=lambda symbol: False) -> list[dict]:
+    """Suggested trades that could make a wash sale with one already placed in the last 30 days.
+
+    `plans` is as in wash_sales. `placed` are those trades: account, tax, type (buy or sell), symbol, day, gain.
+    Either the plan buys what a taxable account sold at a loss, or it sells at a loss what any account bought.
+    One row per plan account, ticker and other account: symbol, action (BUY or SELL, in the plan), account, other, day
+    (the latest), loss (None when a sell doesn't say its gain, so it isn't known), and roth (the buyer is a Roth)."""
+    out: dict[tuple, dict] = {}
+    for account, tax, trades in plans:
+        for t in [] if trades is None or trades.empty else trades.to_dict("records"):
+            sym, est = t["Symbol"], t["Est. gain ($)"]
+            at_loss = tax == "taxable" and est is not None and not pd.isna(est) and est < 0
+            if exempt(sym) or (t["Action"] == "SELL" and not at_loss):
+                continue
+            for p in placed:
+                if p["symbol"] != sym or p["type"] != ("sell" if t["Action"] == "BUY" else "buy"):
+                    continue
+                gain = p["gain"]
+                if t["Action"] == "BUY" and (p["tax"] != "taxable" or (gain is not None and gain >= 0)):
+                    continue
+                roth = (tax if t["Action"] == "BUY" else p["tax"]) == "roth"
+                x = out.setdefault((account, sym, t["Action"], p["account"]), dict(
+                    symbol=sym, action=t["Action"], account=account, other=p["account"], day=p["day"], roth=roth,
+                    loss=-float(est) if t["Action"] == "SELL" else None))
+                x["day"] = max(x["day"], p["day"])
+                if t["Action"] == "BUY" and gain is not None:
+                    x["loss"] = (x["loss"] or 0.0) - float(gain)
+    return list(out.values())
+
+
 def cash_needed(current: pd.Series, targets: dict[str, float], threshold: float = 0.0) -> dict:
     """Cash to add so a buy-only rebalance reaches the targets without selling anything.
 

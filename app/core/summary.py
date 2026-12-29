@@ -170,25 +170,33 @@ def _return_text(gain: float, paid: float) -> str:
     return f"{sign}${abs(gain):,.2f}" + (f" ({sign}{abs(gain) / paid:.1%})" if paid > 0 else "")
 
 
+def signed(x: float) -> str:
+    """A gain or loss like "+$1,234.50"."""
+    return _return_text(x, 0)
+
+
 def _has_return(holdings: pd.DataFrame) -> pd.Series:
     return holdings["shares"].notna() & (holdings["price"] > 0) & holdings["avg_cost"].notna()
 
 
-def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> pd.DataFrame:
-    """Each holding's gain on what was paid plus its recorded `dividends`: columns gain (dollars) and pct (of what was
-    paid), to sort by, and gain_text and pct_text, like "+$1,234.50" and "+12.3%". Blank without a price or an average
-    cost. A reinvested dividend is already in the average cost, so adding it here counts it once."""
-    div, rows = dividends or {}, []
+def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None, sold: dict[str, dict] | None = None) -> pd.DataFrame:
+    """Each holding's gain on what was paid, plus its recorded `dividends` and the realized gain of shares already sold
+    (`sold`, from activity.sold()): columns gain (dollars) and pct (of what was paid, sold shares included), to sort by,
+    gain_text and pct_text, like "+$1,234.50" and "+12.3%", and realized. Blank without a price or an average cost.
+    A reinvested dividend is already in the average cost, so adding it here counts it once."""
+    div, sold, rows = dividends or {}, sold or {}, []
     for sym, n, price, cost, ok in zip(holdings["symbol"], holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings)):
-        gain, paid = (round(n * (price - cost) + div.get(sym, 0.0), 2), n * cost) if ok else (None, 0)
+        s = sold.get(sym, NOT_SOLD)
+        gain, paid = (round(n * (price - cost) + div.get(sym, 0.0) + s["gain"], 2), n * cost + s["cost"]) if ok else (None, 0)
         dollars, _, pct = _return_text(gain, paid).partition(" ") if ok else ("", "", "")
-        rows.append((gain, gain / paid if paid > 0 else None, dollars, pct.strip("()")))
-    out = pd.DataFrame(rows, columns=["gain", "pct", "gain_text", "pct_text"], index=holdings.index)
-    return out.astype({"gain": float, "pct": float})
+        rows.append((gain, gain / paid if paid > 0 else None, dollars, pct.strip("()"), s["gain"]))
+    out = pd.DataFrame(rows, columns=["gain", "pct", "gain_text", "pct_text", "realized"], index=holdings.index)
+    return out.astype({"gain": float, "pct": float, "realized": float})
 
 
+NOT_SOLD = dict(gain=0.0, cost=0.0, unknown=0)
 HOLDING_SORTS = {"Value": "value", "Symbol": "symbol", "Name": "name", "Shares": "shares", "Price": "price", "Avg cost": "avg_cost",
-                 "Dividends": "dividends", "Total return": "gain", "Return %": "pct"}
+                 "Dividends": "dividends", "Realized": "realized", "Total return": "gain", "Return %": "pct"}
 
 
 def sort_holdings(h: pd.DataFrame, by: str = "Value", largest_first: bool = True) -> pd.DataFrame:
@@ -198,11 +206,19 @@ def sort_holdings(h: pd.DataFrame, by: str = "Value", largest_first: bool = True
     return h.sort_values("_v", ascending=not largest_first, kind="stable", na_position="last").drop(columns="_v")
 
 
-def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> tuple[str, list[str], float]:
-    """The gain of all holdings together, the tickers left out of it (no price or average cost), and the dividends in it."""
+def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None, sold: dict[str, dict] | None = None) -> dict:
+    """The account's total return: text; left_out, the tickers not in it (no price or average cost); dividends and
+    realized, the parts of it that came from those; closed, the tickers in it that were sold completely; and unknown,
+    the tickers with a sell that doesn't say its realized gain."""
+    div, sold = dividends or {}, sold or {}
     ok = _has_return(holdings)
     h = holdings[ok]
-    paid = float((h["shares"] * h["avg_cost"]).sum())
-    div = sum((dividends or {}).get(x, 0.0) for x in h["symbol"])
-    text = _return_text(float((h["shares"] * h["price"]).sum()) - paid + div, paid) if len(h) else ""
-    return text, list(holdings.loc[~ok, "symbol"]), div
+    closed = sorted(s for s, x in sold.items() if s not in set(holdings["symbol"]) and (x["cost"] or x["gain"]))
+    counted = [*h["symbol"], *closed]
+    divs = sum(div.get(x, 0.0) for x in counted)
+    realized = sum(sold.get(x, NOT_SOLD)["gain"] for x in counted)
+    held = float((h["shares"] * h["avg_cost"]).sum())
+    gain = float((h["shares"] * h["price"]).sum()) - held + divs + realized
+    return dict(text=_return_text(gain, held + sum(sold.get(x, NOT_SOLD)["cost"] for x in counted)) if counted else "",
+                left_out=list(holdings.loc[~ok, "symbol"]), dividends=divs, realized=realized, closed=closed,
+                unknown=sorted(s for s, x in sold.items() if x["unknown"]))
