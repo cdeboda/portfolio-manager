@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.13.4 (Dec 28)
 - **Changed:** Savings goals: the amount to go is under the right end of the bar, on the same line as the monthly amount.
 - **Changed:** Savings goals: the ⚙️ in the header opens the goals table in Settings > Accounts.
 - **Changed:** Holdings: a Name column with each ticker's name. Names that aren't built in are looked up on Yahoo Finance once and saved.
