@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.14.1 (Dec 29)
 - **Changed:** Overview: the ⚙️ in the All accounts header opens Settings > Accounts.
 - **Changed:** Activity import: a buy or sell that looks like one you have, with the date moved by up to 5 days, isn't added until you say whether it's the same trade.
 - **Changed:** Activity: a filter for sells with no realized gain, to fill them in.
