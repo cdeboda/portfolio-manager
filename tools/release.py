@@ -40,6 +40,7 @@ TOP = "Portfolio Manager/"  # the folder inside the full zip
 TOP_FILES = ["CHANGELOG.md", "README.md", "Portfolio Manager.bat"]
 APP_PORT = 8765
 KEEP_BACKUPS = 5
+FIRST_SELF_UPDATE = "v1.15.0"
 
 
 class Failed(Exception):
@@ -69,6 +70,14 @@ def commit_files(commit: str) -> dict[str, bytes]:
 
 def version_of(files: dict[str, bytes]) -> str:
     return files["app/VERSION.txt"].decode().split()[0]
+
+
+def python_mark(build: bytes, requirements: bytes) -> str:
+    """What app/PYTHON.txt must say: the Python version, and a mark of everything that decides what's in python\\. The app
+    compares it before an update, to know whether python\\ has to be replaced too."""
+    content = b"\n".join(x.replace(b"\r\n", b"\n") for x in (build, requirements))
+    version = re.search(rb'^PY_VERSION="([\d.]+)"', build, re.M)[1].decode()
+    return f"{version} {hashlib.sha256(content).hexdigest()[:12]}"
 
 
 def last_full(commit: str, version: str) -> tuple[str, str]:
@@ -273,6 +282,13 @@ def cmd_zips(a) -> None:
     need(not rebuild, f"{', '.join(sorted(rebuild))} changed since {tag}: build the full zip with tools/build.sh")
     ZIPS.mkdir(parents=True, exist_ok=True)
     base = released_zip(tag, digest)
+    mark = python_mark(*(git("cat-file", "blob", f"{a.commit}:tools/{n}") for n in ("build.sh", "requirements-windows.txt")))
+    need(files["app/PYTHON.txt"].decode().strip() == mark, f"app/PYTHON.txt must say: {mark}")
+    # The app installs any newer version straight over an old one, so the update zip has every top-level file that changed
+    # since the first version that could do that
+    first = git("tag", "--list", FIRST_SELF_UPDATE, "--merged", a.commit).decode().strip()
+    if first and first != tag:
+        changed += git("diff", "--name-only", first, a.commit).decode().splitlines()
     stamp = time.gmtime(int(git("show", "-s", "--format=%ct", a.commit)))[:6]  # the same commit gives the same zip
 
     def add(z: zipfile.ZipFile, name: str, content: bytes) -> None:

@@ -137,7 +137,7 @@ DEFAULT_SETTINGS = {
 
 
 # How the app looks is the same in every profile, so these are kept in the first profile's database
-SHARED_SETTINGS = ("theme", "theme_color", "font_size")
+SHARED_SETTINGS = ("theme", "theme_color", "font_size", "check_updates")
 _profile_path = None  # set by the app: returns the database of the profile being used
 
 

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -80,3 +82,55 @@ def run(today: date | None = None, force: bool = False) -> dict | None:
         except OSError:
             pass  # in use or read-only: tried again next time
     return {"ok": True, "message": f"Saved {target.name}."}
+
+
+BEFORE_UPDATE_KEEP = 5
+
+
+def _dump(path: Path) -> list[str]:
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as c:
+        return list(c.iterdump())
+
+
+def before_update(version: str, today: date | None = None) -> list[str]:
+    """Back up every profile before an update, in the app's backups folder. Returns the new files.
+
+    A profile that hasn't changed since its newest one is skipped. The newest 5 of each are kept, and other files are
+    never touched. Raises OSError or sqlite3.Error if a backup can't be made."""
+    folder = Path(default_folder())
+    folder.mkdir(exist_ok=True)
+    made = []
+    for pid in profiles.every():
+        source = Path(profiles.database(pid))
+        if not source.is_file():
+            continue
+        prefix = "portfolio-before-" if pid == profiles.MAIN else f"portfolio-{pid}-before-"
+        name = re.compile(re.escape(prefix) + r"\d+\.\d+\.\d+-\d{4}-\d{2}-\d{2}(-\d+)?\.db")
+
+        def have() -> list[Path]:
+            return sorted((p for p in folder.iterdir() if name.fullmatch(p.name)), key=lambda p: p.stat().st_mtime, reverse=True)
+
+        try:
+            if have() and _dump(have()[0]) == _dump(source):
+                continue
+        except sqlite3.Error:
+            pass  # an old backup that can't be read doesn't count
+        base = f"{prefix}{version}-{today or date.today():%Y-%m-%d}"
+        target, n = folder / f"{base}.db", 1
+        while target.exists():
+            n += 1
+            target = folder / f"{base}-{n}.db"
+        part = target.with_suffix(".tmp")
+        part.unlink(missing_ok=True)
+        with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as a, closing(sqlite3.connect(part)) as b:
+            a.backup(b)
+            if b.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("the copy is damaged")
+        os.replace(part, target)
+        made.append(target.name)
+        for old in [p for p in have() if p != target][BEFORE_UPDATE_KEEP - 1:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass  # in use: tried again next time
+    return made

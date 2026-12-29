@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,7 @@ import streamlit as st
 
 from core import activity, autoimport, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
+from core import updates
 from core.db import COMBINED_SCOPE
 from core import names as ticker_names
 from core.classify import is_coin, likely_coins, suggest_groups
@@ -222,7 +224,11 @@ def _sticky_tabs_css() -> None:
     /* Row spacing matches RFP Builder; this beats the sidebar-wide 0.6rem block gap above */
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer { gap: .2rem; }
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
+    .st-key-about_version hr { margin: 0; }
+    .st-key-sidebar_version { flex-wrap: wrap; gap: .1rem .6rem; }
     .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
+    .st-key-update_note button { opacity: 1; }
+    .st-key-update_note button p { font-weight: 600; }
     .st-key-sidebar_version button p { font-size: 0.75rem; }
     .st-key-sidebar_version button:hover { opacity: 0.9; text-decoration: underline; }
     /* Settings and Quit sit under the version line, slightly bigger and with the same faded look */
@@ -288,6 +294,60 @@ const k = d.createElement("script"); k.textContent = "try { window.close(); } ca
 </script>""", height=1)
     quit_app.stop_soon()
     st.stop()
+
+if st.session_state.get("installing"):  # Install update was chosen, and the new files are ready for run.py
+    _new = st.session_state["installing"]
+    st.subheader(f"Installing version {_new}")
+    st.write("This takes a minute or two, and this page then opens again by itself. Keep the black window open. "
+             "If this version has a newer Python, a new black window takes over.")
+    st.iframe("""<script>
+const d = window.parent.document;
+// It runs in the page itself, because this frame is gone once the app has stopped
+const k = d.createElement("script");
+k.textContent = `(() => {
+  const s = document.createElement("style");
+  s.textContent = '[data-testid="stDialog"],[role="dialog"]{display:none!important}';
+  document.head.appendChild(s);
+  const o = document.createElement("div");
+  o.setAttribute("role", "status");
+  o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;"
+    + "flex-direction:column;gap:.5rem;font-family:sans-serif;text-align:center;padding:2rem;"
+    + "background:" + getComputedStyle(document.body).backgroundColor + ";color:" + getComputedStyle(document.body).color;
+  o.innerHTML = "<h2 style='margin:0'>Installing version NEW</h2><p style='margin:0;opacity:.75;max-width:36rem'></p>";
+  const text = o.querySelector("p");
+  text.textContent = "This takes a minute or two, and this page then opens again by itself. Keep the black window open. "
+    + "If this version has a newer Python, a new black window takes over.";
+  document.body.appendChild(o);
+  const begin = Date.now();
+  let stopped = false;
+  const look = async () => {
+    let up = false;
+    try { up = (await fetch("/_stcore/health", { cache: "no-store" })).ok; } catch (e) {}
+    if (!up) stopped = true;
+    if (up && (stopped || Date.now() - begin > 30000)) {
+      const to = new URL(location.href);
+      to.searchParams.set("updated", "NEW");
+      return location.replace(to);
+    }
+    if (Date.now() - begin > 900000) {
+      text.textContent = "The app hasn't started again. The black window says what happened.";
+      return;
+    }
+    setTimeout(look, 700);
+  };
+  setTimeout(look, 700);
+})();`;
+d.body.appendChild(k);
+</script>""".replace("NEW", _new), height=1)
+    quit_app.stop_soon(1.5, updates.INSTALL)
+    st.stop()
+
+if "updated" in st.query_params:  # the page opened again after an update
+    _new, _ver = st.query_params["updated"], app_version()[0]
+    del st.query_params["updated"]
+    st.session_state["flash"] = (
+        ("success", f"Portfolio Manager {_ver} is installed. What's new is in [⚙️ Settings > About](?go=settings-about).") if _new == _ver
+        else ("warning", f"The update couldn't be installed, so {_ver} is still here. The black window says why. Your data wasn't changed."))
 
 # ---- appearance (Settings > Appearance) ----
 FONT_SIZES = {"Small": 14, "Default": 16, "Large": 18, "Extra large": 20}
@@ -870,6 +930,7 @@ SETTINGS_LINKS = {
     "settings-profiles": ("Profiles", None),
     "settings-backup": ("Backup", "restore"),
     "settings-backup--auto": ("Backup", "auto_backup"),
+    "settings-about": ("About", None),
 }
 _CFG_HIGHLIGHT = {"drift_threshold": "drift", "min_holding": "min_holding", "use_internet": "internet",
                   "auto_backup": "auto_backup", "backup_folder": "auto_backup"}
@@ -1890,48 +1951,143 @@ def _settings_data() -> None:
 
 
 
+def _day(text: str) -> str:
+    """2026-12-29 as Dec 29, 2026; any other text as it is."""
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d", text):
+        return text
+    t = pd.Timestamp(text)
+    return f"{t:%b} {t.day}, {t.year}"
+
+
+def _release() -> dict | None:
+    """What GitHub last said about updates: to this tab, or at the start."""
+    return st.session_state.get("release") or updates.found()
+
+
+def _install_update(r: dict) -> None:
+    """Download and check the update, back up the data, and leave the rest to run.py."""
+    try:
+        with st.spinner(f"Downloading version {r['newest']}..."):
+            files = updates.download(str(APP_DIR.parent), app_version()[0], r["newest"])
+        with st.spinner("Backing up your data..."):
+            snapshots.before_update(r["newest"])
+        with st.spinner("Preparing the update..."):
+            updates.hand_over(files)
+    except updates.UpdateError as e:
+        st.session_state["update_error"] = str(e)
+        st.rerun(scope="fragment")
+    except (OSError, sqlite3.Error) as e:
+        st.session_state["update_error"] = f"Your data couldn't be backed up ({e}), so nothing was installed."
+        st.rerun(scope="fragment")
+    _close_settings()
+    st.session_state["installing"] = r["newest"]
+    st.rerun(scope="app")
+
+
+def _about_update() -> None:
+    """The box with the version, "Check for updates" and "Install update"."""
+    ver, built = app_version()
+    with st.container(border=True, key="about_version"):
+        c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
+        c1.markdown(f"**Portfolio Manager {ver}**" + (f"  \n:small[:gray[Built {_day(built)}]]" if built else ""))
+        if c2.button("Check for updates", width="stretch", disabled=not use_internet,
+                     help="Asks GitHub for the newest release. Nothing about your accounts is sent."):
+            for k in ("release", "update_error", "update_confirm"):
+                st.session_state.pop(k, None)
+            try:
+                with st.spinner("Checking..."):
+                    st.session_state["release"] = updates.check(str(APP_DIR.parent), ver)
+            except updates.UpdateError as e:
+                st.session_state["update_error"] = str(e)
+        st.checkbox("Check when the app starts", key=_cfg_widget_value("check_updates", _flag("check_updates")), disabled=not use_internet,
+                    on_change=_save_cfg, args=("check_updates", "bool"),
+                    help='Shows "Update available" beside the version in the sidebar. It never installs anything by itself.')
+        if not use_internet:
+            st.caption(NET_OFF)
+        r, error = _release(), st.session_state.get("update_error")
+        if error:
+            st.warning(md_text(error))
+        if not r:
+            return
+        st.divider()
+        if not r["newer"]:
+            st.caption("You have the newest version." if r["newest"] == ver else f"You have {ver}. The newest release is {r['newest']}.")
+            return
+        st.markdown(f"**Portfolio Manager {r['newest']} is available**" + (f" · released {_day(r['date'])}" if r["date"] else ""))
+        if r["notes"].strip():
+            with st.expander(f"What's new since {ver}" if r["versions"] > 1 else f"What's new in {r['newest']}"):
+                st.markdown(r["notes"])
+        if st.session_state.get("update_confirm"):
+            st.markdown(f"Install version {r['newest']}? The app downloads it from GitHub, backs up your data and starts again. Your data "
+                        f"stays as it is. If the new version doesn't start, {ver} is put back.")
+            with st.container(horizontal=True):
+                go = st.button("Install", type="primary", key="update_go")
+                st.button("Cancel", key="update_cancel", on_click=lambda: st.session_state.pop("update_confirm", None))
+            if go:
+                st.session_state.pop("update_confirm", None)
+                st.session_state.pop("update_error", None)
+                _install_update(r)
+            return
+        with st.container(horizontal=True, vertical_alignment="center"):
+            if not r["why_not"]:
+                st.button("Install update", type="primary", disabled=not use_internet,
+                          on_click=lambda: st.session_state.update(update_confirm=True))
+            st.link_button("Open the download page", r["page"], type="tertiary", icon=":material/open_in_new:")
+        if r["why_not"]:
+            st.caption(f"It can't be installed from here. {r['why_not']} The steps are under Updating in the readme below.")
+
+
 def _settings_about() -> None:
-    ver, released = app_version()
+    import platform
     st.subheader("About")
-    st.markdown(f"**Portfolio Manager {ver}**" + (f" · released {released}" if released else ""))
     st.caption("Suggests rebalancing trades for your accounts. It never connects to a broker and never "
                "places orders: you place any trades yourself.")
+    _about_update()
+
+    def file(label: str, name: str) -> None:
+        with st.expander(label):
+            p = _doc_path(name)
+            if p is None:
+                st.caption(f"{name} wasn't found next to the app folder.")
+                return
+            with st.container(height=420, border=False):
+                _txt = p.read_text(encoding="utf-8", errors="replace")
+                st.markdown(re.sub(r"\A\s*# [^\n]*\n", "", _txt))  # the tab already names the file
+
+    _head, _changes = latest_changes()
+    if _changes:
+        with st.expander(f"What's new in {_head}"):
+            st.markdown(_changes)
+    file("Changelog", "CHANGELOG.md")
+    data, app = os.path.abspath(db.db_path()), str(APP_DIR)
+    _sec = sectors.last_updated()
+    if _sec:
+        _sec = _day(f"{pd.Timestamp(_sec):%Y-%m-%d}")
+    market = [prices_as_of(), f"Sector data: {_sec or 'none yet'}",
+              f"Source: Yahoo Finance (internet lookups {'on' if use_internet else 'off'})"]
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Your files**")
+        st.caption(f"Data: {md_text(data)}  \nApp: {md_text(app)}")
+        if hasattr(os, "startfile") and st.button("Open data folder", help="Opens the folder in File Explorer."):
+            os.startfile(os.path.dirname(data))  # Windows only; the app runs locally
+    with c2:
+        st.markdown("**Market data**")
+        st.caption("  \n".join(market))
+    versions = [f"Python {platform.python_version()}", *(f"{n} {_pkg_version(p)}" for n, p in (
+        ("Streamlit", "streamlit"), ("pandas", "pandas"), ("yfinance", "yfinance")))]
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption(" · ".join(versions), width="content")
+        with st.popover("Copy details", type="tertiary"):
+            st.caption("Use the copy button at the top right. The folders are included, but nothing about your accounts.")
+            st.code("\n".join([f"Portfolio Manager {app_version()[0]}", f"Data: {data}", f"App: {app}", *market, *versions]), language=None)
+    st.markdown("#### Help")
     if db.get_setting("setup_hidden", "0") == "1" and not all(x["done"] for x in setup_steps() if not x["optional"]):
         if st.button("Show the Getting started steps", icon=":material/checklist:"):
             db.set_setting("setup_hidden", "0")
             st.session_state["settings_changed"] = True
             st.rerun()
-    _head, _changes = latest_changes()
-    if _changes:
-        with st.expander(f"What's new in {_head}"):
-            st.markdown(_changes)
-    c1, c2 = st.columns(2)
-    with c1:
-        st.markdown("**Your files**")
-        st.caption(f"Data: {os.path.abspath(db.db_path())}  \nApp: {APP_DIR}")
-        if hasattr(os, "startfile") and st.button("Open data folder", help="Opens the folder in File Explorer."):
-            os.startfile(os.path.dirname(os.path.abspath(db.db_path())))  # Windows only; the app runs locally
-    with c2:
-        st.markdown("**Market data**")
-        _sts = sectors.last_updated()
-        _sec = ""
-        if _sts:
-            _t = pd.Timestamp(_sts)
-            _sec = f"{_t:%b} {_t.day}, {_t.year}"
-        st.caption(f"{prices_as_of()}  \nSector data: {_sec or 'none yet'}  \n"
-                   f"Source: Yahoo Finance (internet lookups {'on' if use_internet else 'off'})")
-    import platform
-    st.caption(f"Python {platform.python_version()} · Streamlit {_pkg_version('streamlit')} · "
-               f"pandas {_pkg_version('pandas')} · yfinance {_pkg_version('yfinance')}")
-    for label, name in (("Changelog", "CHANGELOG.md"), ("README", "README.md")):
-        with st.expander(label):
-            p = _doc_path(name)
-            if p is None:
-                st.caption(f"{name} wasn't found next to the app folder.")
-                continue
-            with st.container(height=420, border=False):
-                _txt = p.read_text(encoding="utf-8", errors="replace")
-                st.markdown(re.sub(r"\A\s*# [^\n]*\n", "", _txt))  # the tab already names the file
+    file("Readme", "README.md")
 
 
 @st.dialog("Settings", width=1000, on_dismiss=_close_settings)
@@ -1994,6 +2150,13 @@ def _watch_folder() -> None:
     r = autoimport.check_all()
     if r:
         _report_import(r)
+        st.rerun(scope="app")
+
+
+def _update_note() -> None:
+    """Drawn again by itself while the check at the start runs, so the rest of the page isn't."""
+    if (_release() or {}).get("newer") and st.button("Update available", type="tertiary", key="update_note", help="See what's new and install it",
+                                                     on_click=_open_settings_link, args=("settings-about",)):
         st.rerun(scope="app")
 
 
@@ -2078,15 +2241,17 @@ with st.sidebar:
         if _refresh_msg:
             st.caption(_refresh_msg)
     _watch_folder()
+    if use_internet and _flag("check_updates"):
+        updates.check_at_start(str(APP_DIR.parent), app_version()[0])
     # Disclaimer, then a divider and the footer, pinned to the bottom of the sidebar (see .st-key-sb_bottom)
     with st.container(key="sb_bottom"):
         st.caption("This app suggests trades only. It never connects to a broker or places orders.")
         with st.container(key="sb_footer"):
-            _ver, _rel = app_version()
-            with st.container(key="sidebar_version"):
+            _ver = app_version()[0]
+            with st.container(key="sidebar_version", horizontal=True):
                 st.button(f"Portfolio Manager {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
-                          help="About this version", key="version_about",
-                          on_click=lambda: st.session_state.update(settings_open=True, settings_section="About"))
+                          help="About this version", key="version_about", on_click=_open_settings_link, args=("settings-about",))
+                st.fragment(_update_note, run_every=2 if updates.checking() else None)()
             st.button("Settings", key="open_settings", type="tertiary", icon=":material/settings:", help="Settings",
                       on_click=lambda: st.session_state.update(settings_open=True))
             st.button("Quit", key="quit_btn", type="tertiary", icon=":material/power_settings_new:",

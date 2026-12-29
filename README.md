@@ -13,13 +13,29 @@ If the app is already open, starting it again just opens it in your browser. If 
 
 Nothing is installed on the PC. Python and every library live in the `python` folder. Your accounts, holdings, targets and settings are saved in `data\portfolio.db`: back up or copy that one file to keep your data.
 
-**Updating:** unzip the app update into this folder and let it replace the files it contains. Keep the `data` folder. (Before 1.9.0 the app was called Portfolio Rebalancer: after updating, you can delete the old `Portfolio Rebalancer.bat`.) The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`.
+The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`. (Before 1.9.0 the app was called Portfolio Rebalancer: you can delete the old `Portfolio Rebalancer.bat`.)
 
 If Windows SmartScreen warns about the .bat file, choose "More info" then "Run anyway".
 
+## Updating
+
+Choose **Check for updates** in ⚙️ Settings > About. It shows the newest release and what's new since yours. The app asks GitHub only when you choose it, unless you turn on *Check when the app starts*, which shows "Update available" beside the version in the sidebar. Nothing about your accounts is sent, and nothing is ever installed by itself. Both need *internet lookups* to be on in Settings > Market data.
+
+**Install update** downloads the new version, checks that it arrived intact, backs up your data, replaces the program files and starts the app again. Your data stays as it is. If the new version doesn't start, the old one is put back. Keep the black window open meanwhile. Each profile's backup is in `backups` as `portfolio-before-<version>-<date>.db`; the newest 5 are kept, and your other backups are left alone.
+
+Now and then a version also needs a newer Python. The download is then larger, and a new black window finishes the update while the old one closes. If the update is cut off, for example by a power loss, the next start puts the old version back.
+
+To update by hand, or from a version before 1.15.0:
+
+1. Quit the app.
+2. Delete the `app` folder, and `update-unfinished.txt` if it's there. Keep the `data` folder.
+3. Unzip the app update from the [Releases page](https://github.com/cdeboda/portfolio-manager/releases) into this folder and let it replace the files it contains.
+
+If the app still doesn't start, unzip the newest full zip somewhere else and replace the `app` and `python` folders with the ones in it.
+
 ## Setting it up from GitHub
 
-The repository leaves out the bundled Python (it's large). Either download the ready-to-run full zip from the repository's Releases page, or, after downloading the code, double-click `Setup.bat` in the main folder. It downloads the same Python and libraries the full zip uses into a `python` folder (a few minutes, internet needed; nothing is installed on the PC). Then start the app with `Portfolio Manager.bat`.
+The repository leaves out the bundled Python (it's large). Either download the ready-to-run full zip from the repository's [Releases page](https://github.com/cdeboda/portfolio-manager/releases), or, after downloading the code, double-click `Setup.bat` in the main folder. It downloads the same Python and libraries the full zip uses into a `python` folder (a few minutes, internet needed; nothing is installed on the PC). Then start the app with `Portfolio Manager.bat`.
 
 ## Run it from source (optional)
 
@@ -69,7 +85,7 @@ The **Getting started** steps above the tabs walk you through this and check eac
 - **Crypto coins** (BTC, ETH, SOL, ADA, BNB, DOGE, XRP, SGB, ONE and ~30 more) are built in: Suggest groups puts them in Crypto, prices come from Yahoo's coin quotes (SOL-USD, not the SOL stock), and Sectors counts them as Crypto. Other coins can share a ticker with a stock (AMP is both): when Yahoo's price is more than 5 times above or below yours, the app checks the coin of that name, and keeps your price and says so if neither fits. In an account that otherwise holds only crypto (at least three other coins), the coin is preferred even when the stock's price is close too.
 - **Sectors** (its own tab, same account choice as the Rebalance tab) shows what your holdings add up to by sector (as bars or a pie chart), looking through funds to their own sector mix. New tickers are looked up on Yahoo Finance automatically; *Refresh sector data* in Settings re-checks everything (including tickers showing as Unknown). Data is saved in the data folder, and Settings can refresh it automatically when it's older than a set number of days. View only.
 - **Ignore small holdings:** in Settings, set *Ignore holdings worth less than ($)*. Holdings below it with no target (or 0%) are left out of balances, drift and trades (never sold) and listed in a note under the account. Holdings with a target always count.
-- **⚙️ Settings** (at the bottom of the sidebar, above Quit): Accounts, Import (CSV file and automatic import), Groups, rebalancing defaults (drift threshold, minimum trade, minimum holding size, default mode), market data (internet lookups, refresh options), Appearance (theme, theme color, text size), Profiles (separate sets of accounts), Backup (automatic backups, download and restore your data), and About (version, what's new, changelog).
+- **⚙️ Settings** (at the bottom of the sidebar, above Quit): Accounts, Import (CSV file and automatic import), Groups, rebalancing defaults (drift threshold, minimum trade, minimum holding size, default mode), market data (internet lookups, refresh options), Appearance (theme, theme color, text size), Profiles (separate sets of accounts), Backup (automatic backups, download and restore your data), and About (version, check for and install updates, what's new, changelog, where your files are, this readme).
 - **Automatic import** (⚙️ Settings > Import): save your CSVs into `data\imports` (or another folder chosen there; files right in the data folder are read too). It's checked when the app opens and about once a minute while it's open. There are two kinds of file, each with its own switch and file name to look for:
   - **Holdings** ("holdings" in the name, like `holdings.csv`): the newest one is imported if it changed. Each account in the file has its holdings replaced; other accounts are left alone, and you're told when one that was in the file last time is missing. Rows that match no account (and no remembered name) wait in ⚙️ Settings > Accounts, where you can sort them into accounts or delete them; they aren't counted until then.
   - **Activity** ("activity" in the name, like `activity.csv`): every new or changed one is read, and only entries you don't have yet are added, so files can overlap. Columns, in any order: `date,account,last_4,type,symbol,shares,price,amount,realized_gain,note,id`. `date`, `type`, `amount` and either `account` or `last_4` are required. `type` is deposit, withdrawal, transfer_in, transfer_out, dividend, interest, buy, sell or fee; amounts are positive; a buy or sell needs `symbol`, and may leave `amount` out if it has `shares` and `price`; `realized_gain` is for sells, negative for a loss, and blank if it isn't known; `id` is the broker's transaction number, if there is one. Entries you edited or deleted stay that way, and *Undo the last import* takes out what the last file added. A deposit, withdrawal or transfer with the same amount as one you have, up to 5 days apart, may be the same money with a new date, so the Activity tab asks you before it counts. It asks about a buy or sell too, when the ticker and shares also match. When there are several, you can answer them all at once. If it's the same sell and only the new row has a realized gain, yours gets it. A broker's own transaction file isn't read yet.
@@ -85,5 +101,7 @@ The **Getting started** steps above the tabs walk you through this and check eac
 pip install pytest
 python -m pytest -q
 ```
+
+`tools/update_check.py` tries *Install update* on a pretend install with made-up releases, including ones that fail. `app/PYTHON.txt` says which Python the app needs; `tools/release.py zips` says what to put there when it no longer matches.
 
 This is a planning tool, not tax or investment advice. Check gains, lots and holding periods in your brokerage before selling in a taxable account.

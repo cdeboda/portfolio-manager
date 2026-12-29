@@ -1,16 +1,15 @@
-"""Run by "Portfolio Manager.bat" before the app: is its port free? Exit code FREE, OPEN or BUSY.
+"""Is the app's port free? run.py asks this before it starts the app.
 
 Without this, the app stops with a technical message when the port is taken. A port that's only taken for a moment
-is waited for. Any other exit code means the check itself failed, and the launcher starts the app as usual."""
+is waited for."""
 from __future__ import annotations
 
 import socket
 import sys
 import time
 import urllib.request
-import webbrowser
 
-FREE, OPEN, BUSY = 0, 10, 11
+FREE, OPEN, BUSY = "free", "open", "busy"
 
 
 def is_free(port: int) -> bool:
@@ -34,7 +33,7 @@ def answers(port: int) -> bool:
         return False
 
 
-def check(port: int, wait: float = 10, running_after: float = 3, pause: float = 0.5) -> int:
+def check(port: int, wait: float = 10, running_after: float = 3, pause: float = 0.5) -> str:
     """FREE as soon as the port is, OPEN when the app still answers after `running_after` seconds (one that was just
     quit stops within that time), or BUSY after `wait` seconds."""
     start, told = time.monotonic(), False
@@ -50,15 +49,3 @@ def check(port: int, wait: float = 10, running_after: float = 3, pause: float = 
         time.sleep(pause)
     return FREE
 
-
-if __name__ == "__main__":
-    number = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    result = check(number)
-    if result == OPEN:
-        print("Portfolio Manager is already running. Opening it in your browser.")
-        webbrowser.open(f"http://localhost:{number}")
-    elif result == BUSY:
-        print(f"\nPortfolio Manager can't start: another program is using port {number}, which the app needs.\n"
-              "Close this window and start the app again in a minute. If that doesn't help, restart your PC.\n"
-              "Your data isn't affected.\n")
-    sys.exit(result)

@@ -2,6 +2,11 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Settings > About: *Check for updates* shows the newest release and what's new since yours, and *Install update* downloads it, backs up your data and starts the app again. If the new version doesn't start, the old one is put back.
+- **New:** Settings > About: *Check when the app starts* (off until you turn it on) shows "Update available" beside the version in the sidebar.
+- **Changed:** Settings > About: the version is at the top, then what's new, your files and market data, with the readme under Help. *Copy details* has the versions and folders to copy.
+
 ## 1.14.2 (Dec 29)
 - **Changed:** Activity import: when several entries may repeat ones you have, answer them all at once.
 - **Fixed:** Activity import: when a sell comes back with a new date, answering that it's the same one now fills in its realized gain if yours has none.
