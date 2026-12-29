@@ -2693,9 +2693,17 @@ with tab_hold:
 # ---------------- activity ----------------
 def _ask_repeats(names: dict[int, str]) -> None:
     """Imported entries that may repeat one that's here: the same amount, a few days apart."""
-    for r in activity.repeats():
-        if int(r["account_id"]) not in names:
-            continue
+    ask = [r for r in activity.repeats() if int(r["account_id"]) in names]
+    twins = [int(r["id"]) for r in ask if r["like"]]
+    if len(twins) > 1:
+        with st.container(border=True, key="act_repeat_all"):
+            st.markdown(f"**{len(twins)} entries** in the file look like ones you have, with the date moved by up to {activity.REPEAT_DAYS} days. "
+                        "They don't count until you answer, together here or one by one below.")
+            with st.container(horizontal=True):
+                st.button(f"Same ones, leave all {len(twins)} out", key="rep_same_all", on_click=activity.answer_repeats, args=(twins, True))
+                st.button(f"Add all {len(twins)} too", key="rep_add_all", on_click=activity.answer_repeats, args=(twins, False))
+    most = 5  # one by one; the next ones follow as these are answered
+    for r in ask[:most]:
         what, d, trade = activity.TYPES[r["type"]].lower(), pd.Timestamp(r["day"]), r["type"] in activity.TRADES
         if trade:
             what += f" of {r['shares']:.12g} {md_text(r['symbol'])}" if r["shares"] else f" of {md_text(r['symbol'])}"
@@ -2708,8 +2716,10 @@ def _ask_repeats(names: dict[int, str]) -> None:
         with st.container(border=True, key=f"act_repeat_{r['id']}"):
             st.markdown(text)
             with st.container(horizontal=True):
-                st.button("Same one, leave it out" if r["like"] else "Leave it out", key=f"rep_same_{r['id']}", on_click=activity.answer_repeat, args=(int(r["id"]), True))
-                st.button("Add it too" if r["like"] else "Add it", key=f"rep_add_{r['id']}", on_click=activity.answer_repeat, args=(int(r["id"]), False))
+                st.button("Same one, leave it out" if r["like"] else "Leave it out", key=f"rep_same_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], True))
+                st.button("Add it too" if r["like"] else "Add it", key=f"rep_add_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], False))
+    if len(ask) > most:
+        st.caption(f"And {len(ask) - most} more, which show here as you answer these.")
 
 
 def _activity_tab() -> None:

@@ -329,12 +329,12 @@ def test_a_deposit_whose_date_moved_is_asked_about(app):
     assert ask["day"] == "2026-01-08" and ask["like"]["day"] == "2026-01-05"
     autoimport.check_activity(force=True)
     assert len(activity.repeats()) == 1  # reading it again doesn't ask twice
-    activity.answer_repeat(ask["id"], same=True)
+    activity.answer_repeats([ask["id"]], same=True)
     assert not activity.repeats() and "no new activity" in autoimport.check_activity(force=True)["message"] and amounts() == [5, 2000]
     # another one, that is new money
     write(f, "2026-01-09,Brokerage,,deposit,,2000,,\n", later=10)
     autoimport.check_activity()
-    activity.answer_repeat(activity.repeats()[0]["id"], same=False)
+    activity.answer_repeats([activity.repeats()[0]["id"]], same=False)
     assert amounts() == [5, 2000, 2000]
     assert activity.undo_import(activity.last_import()["added_batch"]) == 1 and amounts() == [5, 2000]
 
@@ -571,7 +571,7 @@ def test_a_trade_with_a_moved_date_asks_first(app):
     ask = activity.repeats()
     assert [(r["symbol"], r["shares"], r["day"], r["like"]["day"]) for r in ask] == [("VTI", 2.0, "2026-01-06", "2026-01-05")]
     assert len(activity.entries()) == 6 and activity.realized(activity.entries(), 2026) == (None, 4)  # it doesn't count yet
-    activity.answer_repeat(ask[0]["id"], True)
+    activity.answer_repeats([ask[0]["id"]], True)
     f.touch()
     autoimport.check_activity(force=True)
     assert len(activity.entries()) == 6 and activity.repeats() == []
@@ -589,3 +589,23 @@ def test_totals_of_every_year(app):
     e = activity.entries()
     assert activity.realized(e, None) == (3.0, 1) and activity.realized(e, 2025) == (5.0, 0)
     assert activity.totals(e, None)["fee"] == 5 and activity.totals(e, 2026)["fee"] == 0
+
+
+def test_the_same_sell_with_a_moved_date_gives_its_gain(app):
+    f = app / "imports" / "activity.csv"
+    trades(f, "2026-01-05,Brokerage,sell,VTI,2,100,200,,\n2026-01-08,Brokerage,sell,VTI,2,100,200,,\n2026-01-08,Brokerage,sell,BND,1,70,70,9,\n"
+              "2026-01-08,Brokerage,buy,QQQ,1,70,70,,\n")
+    autoimport.check_activity()
+    trades(f, "2026-01-06,Brokerage,sell,VTI,2,100,200,11,\n2026-01-09,Brokerage,sell,VTI,2,100,200,-22,\n2026-01-09,Brokerage,sell,BND,1,70,70,3,\n"
+              "2026-01-09,Brokerage,buy,QQQ,1,70,70,,\n", later=10)
+    autoimport.check_activity()
+    ask = [r["id"] for r in activity.repeats()]
+    assert len(ask) == 4 and activity.realized(activity.entries(), None) == (9.0, 2)
+    activity.answer_repeats(ask, True)
+    e = activity.entries()
+    got = {(d, s): g for d, s, g in zip(e["day"], e["symbol"], e["gain"])}
+    assert len(e) == 4 and activity.repeats() == []
+    assert got[("2026-01-05", "VTI")] == 11 and got[("2026-01-08", "VTI")] == -22
+    assert got[("2026-01-08", "BND")] == 9  # one that's there isn't changed
+    activity.answer_repeats(ask, False)  # already answered
+    assert len(activity.entries()) == 4

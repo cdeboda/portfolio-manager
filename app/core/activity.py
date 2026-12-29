@@ -502,16 +502,30 @@ def repeats() -> list[dict]:
     with db.connect() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 2 ORDER BY day, id")]
         shown = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 0")]
+    by: dict[tuple, list[dict]] = {}
+    for x in shown:
+        by.setdefault((x["account_id"], x["type"], round(x["amount"] * 100)), []).append(x)
     for r in rows:
-        like = [x for x in shown if _alike(x, r)]
+        like = [x for x in by.get((r["account_id"], r["type"], round(r["amount"] * 100)), []) if _alike(x, r)]
         r["like"] = min(like, key=lambda x: _days_apart(x["day"], r["day"])) if like else None
     return rows
 
 
-def answer_repeat(entry_id: int, same: bool) -> None:
-    """The same one: keep the entry hidden, so the file doesn't bring it back. Otherwise it counts like any other."""
+def answer_repeats(entry_ids: list[int], same: bool) -> None:
+    """The same ones: keep the entries hidden, so the file doesn't bring them back, and give a sell's realized gain to the
+    saved one if that has none. Otherwise they count like any other."""
     with db.connect() as c:
-        c.execute("UPDATE activity SET hidden = ? WHERE id = ? AND hidden = 2", (1 if same else 0, entry_id))
+        for i in entry_ids:
+            r = c.execute("SELECT * FROM activity WHERE id = ? AND hidden = 2", (int(i),)).fetchone()
+            if r is None:  # answered already, in another tab
+                continue
+            if same and r["type"] == "sell" and r["gain"] is not None:
+                like = [x for x in c.execute("SELECT * FROM activity WHERE hidden = 0 AND type = 'sell' AND gain IS NULL AND account_id = ?",
+                                             (r["account_id"],)) if _alike(x, r)]
+                if like:
+                    twin = min(like, key=lambda x: _days_apart(x["day"], r["day"]))
+                    c.execute("UPDATE activity SET gain = ? WHERE id = ?", (r["gain"], twin["id"]))
+            c.execute("UPDATE activity SET hidden = ? WHERE id = ?", (1 if same else 0, r["id"]))
 
 
 def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True) -> str:
