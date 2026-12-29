@@ -174,12 +174,27 @@ def _has_return(holdings: pd.DataFrame) -> pd.Series:
     return holdings["shares"].notna() & (holdings["price"] > 0) & holdings["avg_cost"].notna()
 
 
-def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> list[str]:
-    """Each holding's gain on what was paid plus its recorded `dividends`, like "+$1,234.50 (+12.3%)". Empty without a
-    price or an average cost. A reinvested dividend is already in the average cost, so adding it here counts it once."""
-    div = dividends or {}
-    return [_return_text(n * (price - cost) + div.get(sym, 0.0), n * cost) if ok else "" for sym, n, price, cost, ok in
-            zip(holdings["symbol"], holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings))]
+def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> pd.DataFrame:
+    """Each holding's gain on what was paid plus its recorded `dividends`: columns gain (dollars) and pct (of what was
+    paid), to sort by, and gain_text and pct_text, like "+$1,234.50" and "+12.3%". Blank without a price or an average
+    cost. A reinvested dividend is already in the average cost, so adding it here counts it once."""
+    div, rows = dividends or {}, []
+    for sym, n, price, cost, ok in zip(holdings["symbol"], holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings)):
+        gain, paid = (round(n * (price - cost) + div.get(sym, 0.0), 2), n * cost) if ok else (None, 0)
+        dollars, _, pct = _return_text(gain, paid).partition(" ") if ok else ("", "", "")
+        rows.append((gain, gain / paid if paid > 0 else None, dollars, pct.strip("()")))
+    out = pd.DataFrame(rows, columns=["gain", "pct", "gain_text", "pct_text"], index=holdings.index)
+    return out.astype({"gain": float, "pct": float})
+
+
+HOLDING_SORTS = {"Value": "value", "Symbol": "symbol", "Shares": "shares", "Price": "price", "Avg cost": "avg_cost",
+                 "Dividends": "dividends", "Total return": "gain", "Return %": "pct"}
+
+
+def sort_holdings(h: pd.DataFrame, by: str = "Value", largest_first: bool = True) -> pd.DataFrame:
+    """Sort by one of HOLDING_SORTS. Rows without that number go last either way; equal ones have the biggest value first."""
+    h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")
+    return h.sort_values(HOLDING_SORTS[by], ascending=not largest_first, kind="stable", na_position="last").drop(columns="_v")
 
 
 def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None) -> tuple[str, list[str], float]:

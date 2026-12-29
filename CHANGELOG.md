@@ -5,6 +5,8 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **Changed:** Savings goals: the amount to go is under the right end of the bar, on the same line as the monthly amount.
 - **Changed:** Savings goals: the ⚙️ in the header opens the goals table in Settings > Accounts.
+- **Changed:** Holdings: choose what to sort by, highest or lowest first.
+- **Changed:** Holdings: Total return is split into two columns, dollars and percent.
 
 ## 1.13.3 (Dec 28)
 - **Changed:** Starting the app while it's already open brings it up in your browser. If another program is using its port, the app waits up to 10 seconds, then says so in plain words.

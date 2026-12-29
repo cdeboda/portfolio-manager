@@ -1359,14 +1359,23 @@ def test_a_split_sale_stays_at_or_above_the_minimum():
 
 
 def test_total_return():
-    from core.summary import account_return, total_return
+    from core.summary import account_return, sort_holdings, total_return
     h = pd.DataFrame([dict(shares=10, price=110, avg_cost=100), dict(shares=10, price=90, avg_cost=100),
                       dict(shares=1, price=5, avg_cost=5), dict(shares=2, price=50, avg_cost=0),
                       dict(shares=1, price=0, avg_cost=5), dict(shares=1, price=5, avg_cost=None)])
     h["symbol"] = list("ABCDEF")
     assert account_return(h) == ("+$100.00 (+5.0%)", ["E", "F"], 0) and account_return(h.iloc[4:]) == ("", ["E", "F"], 0)
-    assert account_return(h, {"A": 20, "E": 5})[::2] == ("+$120.00 (+6.0%)", 20) and total_return(h, {"A": 20})[0] == "+$120.00 (+12.0%)"
-    assert total_return(h) == ["+$100.00 (+10.0%)", "−$100.00 (−10.0%)", "$0.00 (0.0%)", "+$100.00", "", ""]
+    assert account_return(h, {"A": 20, "E": 5})[::2] == ("+$120.00 (+6.0%)", 20)
+    assert list(total_return(h, {"A": 20}).iloc[0]) == [120, 0.12, "+$120.00", "+12.0%"]
+    r = total_return(h)
+    assert list(r["gain_text"]) == ["+$100.00", "−$100.00", "$0.00", "+$100.00", "", ""]
+    assert list(r["pct_text"]) == ["+10.0%", "−10.0%", "0.0%", "", "", ""]
+    h = h.assign(value=h["shares"] * h["price"]).join(r)
+    order = lambda *a: "".join(sort_holdings(h, *a)["symbol"])  # noqa: E731
+    assert order() == "ABDCFE" and order("Symbol", False) == "ABCDEF"
+    assert order("Total return") == "ADCBFE" and order("Total return", False) == "BCADFE"  # blanks last both ways
+    assert order("Return %") == "ACBDFE" and order("Return %", False) == "BCADFE"
+    assert list(sort_holdings(h.iloc[:0])["symbol"]) == []
 
 
 def test_profiles_are_separate(tmp_path, monkeypatch):

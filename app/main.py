@@ -638,14 +638,14 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
     `check(edited)` returns a reason the table can't be saved yet (e.g. a new row with no name), or None.
     `save(edited)` writes it and returns a short message. After saving the editor starts fresh from the database.
     With `confirm_deletes`, removing rows waits for a confirm click (used for accounts, which take holdings with them).
-    `faded` is a read-only column to fade, so it doesn't look like one to fill in. `colored` is a read-only column and
+    `faded` is a read-only column to fade, so it doesn't look like one to fill in. `colored` is a list of read-only columns and
     a function that gives the style for each of its values.
     """
     ver_key = f"{key_base}__ver"
     key = f"{key_base}__{st.session_state.get(ver_key, 0)}"
     shown = data.style.set_properties(subset=[faded], color=faded_color()) if faded else data
     if colored:
-        shown = data.style.map(colored[1], subset=[colored[0]])
+        shown = data.style.map(colored[1], subset=colored[0])
     edited = st.data_editor(shown, key=key, **kwargs)
     state = st.session_state.get(key) or {}
     if not (state.get("edited_rows") or state.get("added_rows") or state.get("deleted_rows")):
@@ -2519,10 +2519,9 @@ with tab_hold:
         st.caption("To import a CSV, use [⚙️ Settings > Import](?go=settings-import). A row with symbol CASH sets the account's uninvested cash (shown in [⚙️ Settings > Accounts](?go=settings-accounts)) "
                    "instead of becoming a holding.")
         h = db.holdings_df(acct_id)
-        h = h.assign(_v=h["value"].fillna(0)).sort_values("_v", ascending=False, kind="stable")  # biggest first
         _divs = activity.dividends(acct_id)
         h["dividends"] = [_divs.get(x, 0.0) for x in h["symbol"]]
-        h["return"] = summary.total_return(h, _divs)
+        h = h.join(summary.total_return(h, _divs))
         h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
         if len(h):
             _ret, _left_out, _div = summary.account_return(h, _divs)
@@ -2535,7 +2534,20 @@ with tab_hold:
                 if _left_out:
                     _line += amount_note(f" (without {', '.join(_left_out[:5])}{' and more' if len(_left_out) > 5 else ''}: no price or average cost)")
             st.markdown(_line, unsafe_allow_html=True)
-        h = h[["symbol", "shares", "price", "avg_cost", "value", *(["dividends"] if any(h["dividends"]) else []), "return"]].reset_index(drop=True)
+        _has_divs = any(h["dividends"])
+        _by, _big_first = "Value", True
+        if len(h) > 1:  # the table can't sort by its headers, as rows can be added to it
+            _sorts = [x for x in summary.HOLDING_SORTS if x != "Dividends" or _has_divs]
+            if st.session_state.get("hold_sort", _by) not in _sorts:
+                st.session_state["hold_sort"] = _by  # sorted by dividends, and this account has none
+            with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
+                st.markdown("Sort by", width="content")
+                _by = st.selectbox("Sort by", _sorts, key="hold_sort", label_visibility="collapsed", width=160)
+                _ways = ["A to Z", "Z to A"] if _by == "Symbol" else ["Highest first", "Lowest first"]
+                _way = st.selectbox("Order", _ways, key=f"hold_way_{'text' if _by == 'Symbol' else 'number'}", label_visibility="collapsed", width=160)
+            _big_first = _way in ("Highest first", "Z to A")
+        h = summary.sort_holdings(h, _by, _big_first)
+        h = h[["symbol", "shares", "price", "avg_cost", "value", *(["dividends"] if _has_divs else []), "gain_text", "pct_text"]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
         def _check_holdings(e: pd.DataFrame) -> str | None:
             e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -2546,7 +2558,7 @@ with tab_hold:
             return _listed_twice(e["symbol"])
 
         autosave_editor(
-            h, f"hold_edit_{acct_id}",
+            h, f"hold_edit_{acct_id}_{_by}_{_big_first}",  # edits are kept by row number, so another order needs a new table
             save=lambda e: f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}.",
             check=_check_holdings,
             num_rows="dynamic",
@@ -2562,13 +2574,15 @@ with tab_hold:
                                                        help="Shares × price. Updates after each change."),
                 "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
                                                            "this ticker in this account. They're included in Total return."),
-                "return": st.column_config.TextColumn(
+                "gain_text": st.column_config.TextColumn(
                     "Total return", alignment="right",
-                    help="Value now minus what you paid (shares × average cost), plus the dividends on the Activity tab, and that as a "
-                         "percent of what you paid. Blank without a price or an average cost. Shares already sold aren't counted."),
+                    help="Value now minus what you paid (shares × average cost), plus the dividends on the Activity tab. "
+                         "Blank without a price or an average cost. Shares already sold aren't counted."),
+                "pct_text": st.column_config.TextColumn(
+                    "Return %", alignment="right", help="Total return as a percent of what you paid (shares × average cost)."),
             },
-            colored=("return", lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
-            disabled=["value", "dividends", "return"],
+            colored=(["gain_text", "pct_text"], lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else ""),
+            disabled=["value", "dividends", "gain_text", "pct_text"],
         )
         st.caption("Changes save automatically. To update prices, use **Refresh prices** in the sidebar.")
 
