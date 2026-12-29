@@ -7,6 +7,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **Changed:** Savings goals: the ⚙️ in the header opens the goals table in Settings > Accounts.
 - **Changed:** Holdings: a Name column with each ticker's name. Names that aren't built in are looked up on Yahoo Finance once and saved.
 - **Changed:** Holdings: choose what to sort by, highest or lowest first.
+- **Changed:** Holdings: a Columns menu above the table shows or hides columns, and is remembered.
 - **Changed:** Holdings: Total return is split into two columns, dollars and percent.
 - **Changed:** Holdings shows every row without scrolling inside the table, and Activity shows 20 rows instead of 10.
 

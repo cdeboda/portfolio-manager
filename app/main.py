@@ -165,6 +165,9 @@ def _sticky_tabs_css() -> None:
     .st-key-profile_rows a.profile-link { display: inline-block; padding: 0.4rem 0.9rem; border: 1px solid rgba(128, 128, 128, 0.35); }
     a.profile-link:hover { background: rgba(128, 128, 128, 0.16); }
     .st-key-settings_links { display: none !important; }
+    /* Holdings: the table's own toolbar opens left of the Columns menu, not over it, and without its own column button */
+    [class*="st-key-hold_edit_"] [data-testid="stElementToolbar"] { right: 8.5rem; }
+    [class*="st-key-hold_edit_"] [data-testid="stElementToolbarButton"]:has([aria-label="Show/hide columns"]) { display: none; }
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
     /* Rebalance: each account's status sits at the right end of its heading bar */
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
@@ -672,6 +675,20 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
     st.session_state["saved_toast"] = save(edited)
     _reset()
     st.rerun()
+
+
+# The columns of the Holdings table that can be hidden
+HOLDING_COLUMNS = {"name": "Name", "price": "Price", "avg_cost": "Avg cost", "value": "Value", "dividends": "Dividends",
+                   "gain_text": "Total return", "pct_text": "Return %"}
+
+
+def hidden_columns() -> list[str]:
+    return [c for c in (db.get_setting("holdings_hidden", "") or "").split(",") if c in HOLDING_COLUMNS]
+
+
+def _save_column(col: str) -> None:
+    hidden = [c for c in hidden_columns() if c != col]
+    db.set_setting("holdings_hidden", ",".join(hidden if st.session_state[f"hold_col_{col}"] else [*hidden, col]))
 
 
 def rows_height(rows: int, most: int) -> int | str:
@@ -2554,16 +2571,24 @@ with tab_hold:
             st.markdown(_line, unsafe_allow_html=True)
         _has_divs = any(h["dividends"])
         _by, _big_first = "Value", True
-        if len(h) > 1:  # the table can't sort by its headers, as rows can be added to it
-            _sorts = [x for x in summary.HOLDING_SORTS if x != "Dividends" or _has_divs]
-            if st.session_state.get("hold_sort", _by) not in _sorts:
-                st.session_state["hold_sort"] = _by  # sorted by dividends, and this account has none
-            with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
+        _hidden = hidden_columns()
+        with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
+            if len(h) > 1:  # the table can't sort by its headers, as rows can be added to it
+                _sorts = [x for x in summary.HOLDING_SORTS if x != "Dividends" or _has_divs]
+                if st.session_state.get("hold_sort", _by) not in _sorts:
+                    st.session_state["hold_sort"] = _by  # sorted by dividends, and this account has none
                 st.markdown("Sort by", width="content")
                 _by = st.selectbox("Sort by", _sorts, key="hold_sort", label_visibility="collapsed", width=160)
-                _ways = ["A to Z", "Z to A"] if _by in ("Symbol", "Name") else ["Highest first", "Lowest first"]
-                _way = st.selectbox("Order", _ways, key=f"hold_way_{'text' if _by in ('Symbol', 'Name') else 'number'}", label_visibility="collapsed", width=160)
-            _big_first = _way in ("Highest first", "Z to A")
+                _is_text = _by in ("Symbol", "Name")
+                _way = st.selectbox("Order", ["A to Z", "Z to A"] if _is_text else ["Highest first", "Lowest first"],
+                                    key=f"hold_way_{'text' if _is_text else 'number'}", label_visibility="collapsed", width=160)
+                _big_first = _way in ("Highest first", "Z to A")
+            with st.container(horizontal=True, horizontal_alignment="right", width="stretch"), \
+                    st.popover("Columns", icon=":material/view_column:", width="content", key="hold_cols"):
+                for _c, _label in HOLDING_COLUMNS.items():
+                    if _c != "dividends" or _has_divs:
+                        st.checkbox(_label, value=_c not in _hidden, key=f"hold_col_{_c}", on_change=_save_column, args=(_c,))
+                st.caption("Symbol and Shares always show. Hidden columns keep their values.")
         h = summary.sort_holdings(h, _by, _big_first)
         h = h[["symbol", "name", "shares", "price", "avg_cost", "value", *(["dividends"] if _has_divs else []), "gain_text", "pct_text"]].reset_index(drop=True)
         _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
@@ -2578,6 +2603,7 @@ with tab_hold:
         autosave_editor(
             h, f"hold_edit_{acct_id}_{_by}_{_big_first}",  # edits are kept by row number, so another order needs a new table
             height="content",
+            column_order=[c for c in h.columns if c not in _hidden],  # hidden ones stay in the data, so saving keeps them
             save=lambda e: f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}.",
             check=_check_holdings,
             num_rows="dynamic",
