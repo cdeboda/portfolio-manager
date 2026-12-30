@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.15.4 (Dec 29)
 - **Changed:** The page shown while an update installs has a moving bar and the time so far. You see it from the next update on.
 
 ## 1.15.3 (Dec 29)
