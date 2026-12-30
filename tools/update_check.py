@@ -302,7 +302,9 @@ def case(name, files, change, version, damaged=False, hold=None, cut=False, stop
                     page.wait_for_timeout(5000)  # the open page reloads itself first
                     page.goto(f"http://localhost:{port}")
                 else:  # the page comes back by itself
-                    page.get_by_text("is installed. What's new" if version == target else "The update couldn't be installed").wait_for(timeout=400000)
+                    works, undone = page.get_by_text("is installed. What's new"), page.get_by_text("The update couldn't be installed")
+                    works.or_(undone).first.wait_for(timeout=400000)
+                    need(works.count() == (version == target), "The update was undone" if version == target else "The update wasn't undone")
                 shown_version(page, version)
                 wait_for(lambda: not (install / UNFINISHED).exists(), 20, "The mark of an unfinished update is still there")
                 done("update")
