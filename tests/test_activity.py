@@ -232,6 +232,33 @@ def test_moving_holdings_to_the_imports_folder_doesnt_import_again(app):
     assert autoimport.check() is None
 
 
+def test_a_holdings_file_in_use_is_tried_again(app, monkeypatch):
+    (app / "holdings.csv").write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
+    with monkeypatch.context() as m:
+        def locked(self):
+            raise PermissionError(13, "in use")
+        m.setattr("pathlib.Path.read_bytes", locked)
+        assert autoimport.check() is None
+        assert "can't be opened right now" in autoimport.check(force=True)["message"]
+        (app / "activity.csv").write_text("date,account,type,amount\n2026-01-05,Brokerage,deposit,5\n")
+        assert "can't be opened right now" in autoimport.check_activity(force=True)["message"]
+    assert autoimport.check()["ok"] and autoimport.check_activity()["ok"] and autoimport.check_all() is None
+
+
+def test_a_restore_isnt_undone_by_the_import_folder(app):
+    (app / "holdings.csv").write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="BND", shares=1, price=70.0, avg_cost=None)]))
+    backup = db.backup_bytes()
+    (app / "activity.csv").write_text("date,account,type,amount\n2026-01-05,Brokerage,deposit,5\n")
+    assert autoimport.check_all()["ok"] and len(activity.entries()) == 1
+    assert not autoimport.leave_current_files()
+    db.restore_from_bytes(backup)
+    assert autoimport.leave_current_files() and autoimport.check_all() is None
+    assert list(db.holdings_df()["symbol"]) == ["BND"] and activity.entries().empty and not activity.last_import()["summary"]
+    assert autoimport.check(force=True)["ok"] and autoimport.check_activity(force=True)["ok"]  # Import now
+    assert list(db.holdings_df()["symbol"]) == ["VTI"] and len(activity.entries()) == 1
+
+
 def test_an_older_backup_restores(app, tmp_path):
     with db.connect() as c:  # as made by a version without activity
         for t in ("updated_cash", "updated_holding", "added_holding", "deleted_holding"):

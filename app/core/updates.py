@@ -175,7 +175,8 @@ def _quiet(text: str, share: float) -> None:
 
 def _get_zip(version: str, kind: str, sha: str, size: int, told) -> dict[str, bytes]:
     """The files of a release's zip, after checking it."""
-    text = f"Downloading version {version}" + (" with a newer Python" if kind == "full" else "")
+    # Only the first download says whether there's a second one
+    text = "Download 2 of 2, a newer Python" if kind == "full" else f"Downloading version {version}"
     unit, letters = (1e6, "MB") if size >= 1e6 else (1e3, "KB")
 
     def arrived(done: int) -> None:

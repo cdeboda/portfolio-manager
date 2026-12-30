@@ -15,6 +15,7 @@ from .prices import mark_prices_updated
 
 DEFAULT_PATTERN = "holdings"
 ACTIVITY_PATTERN = "activity"
+IN_USE = "%s can't be opened right now. Another program may be using it, such as Excel or OneDrive. Try again in a minute."
 
 
 def data_folder() -> str:
@@ -296,6 +297,28 @@ def check_all() -> dict | None:
             "warnings": [w for r in found for w in r["warnings"]]}
 
 
+def leave_current_files() -> bool:
+    """After a restore: don't import the files that are in the folder now, as they would replace what was just restored.
+    They're read again when they change, or with Import now. Returns whether there were any."""
+    cfg, left = settings(), False
+    files = [("holdings", f) for f in [newest_holdings(cfg)] if f and cfg["enabled"]]
+    if cfg["activity_enabled"]:
+        files += [("activity", f) for f in matching_files(cfg["folders"], cfg["activity_pattern"])]
+    for kind, f in files:
+        try:
+            mtime, key = f.stat().st_mtime, file_key(f)
+        except OSError:
+            continue
+        if kind == "holdings" and not same_file(last_import(), f, mtime):
+            db.set_setting("auto_import_file", key)
+            db.set_setting("auto_import_mtime", repr(mtime))
+            left = True
+        elif kind == "activity" and not activity.already_read(key, mtime):
+            activity.leave_file(key, mtime)
+            left = True
+    return left
+
+
 def check_activity(force: bool = False) -> dict | None:
     """Import every activity CSV that is new or changed, oldest first. Unlike holdings, each one only adds entries.
 
@@ -315,8 +338,10 @@ def check_activity(force: bool = False) -> dict | None:
             if activity.already_read(key, mtime) and not (force and f == files[0]):
                 continue
             data = f.read_bytes()
-        except OSError:
-            continue  # moved or still being written: tried again in a minute
+        except OSError:  # moved or still being written: tried again in a minute
+            if force and f == files[0]:
+                done.append({"file": str(f), "ok": False, "warnings": [], "message": IN_USE % f.name})
+            continue
         if cfg["pattern"].lower() in f.name.lower() and not activity.is_activity(data):
             continue  # a holdings file with "activity" in its name
         no = _shared(f, "activity", force)
@@ -354,10 +379,13 @@ def check(force: bool = False) -> dict | None:
     no = _shared(f, "holdings", force)
     if no is not None:  # it could be the other person's file
         return no or None
-    mtime = f.stat().st_mtime
-    prev = last_import()
-    if not force and same_file(prev, f, mtime):
-        return None
+    try:
+        mtime = f.stat().st_mtime
+        if not force and same_file(last_import(), f, mtime):
+            return None
+        data = f.read_bytes()
+    except OSError:  # in use, as by OneDrive, or just moved: tried again in a minute
+        return {"file": str(f), "ok": False, "warnings": [], "message": IN_USE % f.name} if force else None
     # Record the attempt first so a file that can't be read isn't retried every minute.
     db.set_setting("auto_import_file", file_key(f))
     db.set_setting("auto_import_mtime", repr(mtime))
@@ -365,7 +393,7 @@ def check(force: bool = False) -> dict | None:
     saved = datetime.fromtimestamp(mtime)
     when = f"{saved:%b} {saved.day}, {saved.hour % 12 or 12}:{saved:%M} {saved:%p}"
     try:
-        parsed, warns = parse_holdings_csv(f.read_bytes())
+        parsed, warns = parse_holdings_csv(data)
     except Exception as e:  # noqa: BLE001
         msg = f"Couldn't read {f.name}: {e} Nothing was changed."
         db.set_setting("auto_import_summary", msg)

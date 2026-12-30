@@ -109,7 +109,7 @@ def test_progress_is_told(install, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(updates, "_fetch", fetch)
     said = []
     files = updates.download(root, "2.0.0", "2.1.0", lambda *a: said.append(a))
-    assert [t for t, _ in said if "with a newer" in t] == [f"Downloading version 2.1.0 with a newer Python: {n} of 2 MB ({p}%)" for n, p in ((0, 0), (1, 49), (2, 100))]
+    assert [t for t, _ in said if "a newer" in t] == [f"Download 2 of 2, a newer Python: {n} of 2 MB ({p}%)" for n, p in ((0, 0), (1, 49), (2, 100))]
     assert said[0] == ("Downloading version 2.1.0: 0 of 1 KB (0%)", 0) and said[-1] == ("Checking the download", 1)
     monkeypatch.setattr(updates, "_temp", lambda: str(tmp_path))
     said.clear()

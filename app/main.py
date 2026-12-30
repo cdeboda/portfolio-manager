@@ -323,10 +323,11 @@ const k = d.createElement("script"); k.textContent = "try { window.close(); } ca
     st.stop()
 
 if st.session_state.get("installing"):  # Install update was chosen, and the new files are ready for run.py
-    _new = st.session_state["installing"]
+    _new, _python = st.session_state["installing"]
+    _wait = ("This version has a newer Python, so it can take a few minutes. A new black window takes over and shows the progress: keep it open. "
+             if _python else "This usually takes less than a minute. Keep the black window open: it shows the progress. ") + "This page then opens again by itself."
     st.subheader(f"Installing version {_new}")
-    st.write("This takes a minute or two, and this page then opens again by itself. Keep the black window open: "
-             "it shows the progress. If this version has a newer Python, a new black window takes over.")
+    st.write(_wait)
     st.iframe("""<script>
 const d = window.parent.document;
 // It runs in the page itself, because this frame is gone once the app has stopped
@@ -349,8 +350,7 @@ k.textContent = `(() => {
     + "<div aria-hidden='true' class='pm-bar'><i></i></div>"
     + "<div aria-hidden='true' style='opacity:.75;font-variant-numeric:tabular-nums'>0:00</div>";
   const text = o.querySelector("p");
-  text.textContent = "This takes a minute or two, and this page then opens again by itself. Keep the black window open: "
-    + "it shows the progress. If this version has a newer Python, a new black window takes over.";
+  text.textContent = "WAIT";
   document.body.appendChild(o);
   const begin = Date.now(), [bar, time] = o.querySelectorAll("div");
   const tick = setInterval(() => {  // the app can't say how far it is while it's stopped, so only the time
@@ -379,7 +379,7 @@ k.textContent = `(() => {
   setTimeout(look, 700);
 })();`;
 d.body.appendChild(k);
-</script>""".replace("NEW", _new).replace("COLOR", _primary_color()), height=1)
+</script>""".replace("NEW", _new).replace("WAIT", _wait).replace("COLOR", _primary_color()), height=1)
     quit_app.stop_soon(1.5, updates.INSTALL)
     st.stop()
 
@@ -1972,7 +1972,10 @@ def _settings_data() -> None:
             else:
                 for k in [k for k in st.session_state if k.startswith(("cfg_", "dep_", "tb_"))]:
                     del st.session_state[k]
-                st.session_state["flash"] = ("success", f"Restored. Your previous data was saved as {kept}.")
+                left = autoimport.leave_current_files()
+                st.session_state["flash"] = ("success", f"Restored. Your previous data was saved as {kept}." + (
+                    " The files in your import folder weren't imported again, as that would replace what was restored. To import them, use Import now in "
+                    "[Settings > Import](?go=settings-import)." if left else ""))
                 _close_settings()
                 st.rerun()
 
@@ -2013,7 +2016,7 @@ def _install_update(r: dict, bar) -> None:
         st.session_state["update_error"] = f"Your data couldn't be backed up ({e}), so nothing was installed."
         st.rerun(scope="fragment")
     _close_settings()
-    st.session_state["installing"] = r["newest"]
+    st.session_state["installing"] = (r["newest"], any(n.startswith("python/") for n in files))
     st.rerun(scope="app")
 
 

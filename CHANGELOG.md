@@ -4,6 +4,10 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **Changed:** The savings goal bars are always blue, as red or green could look like a loss or a gain. The update bars keep the theme color.
+- **Changed:** When an update has a newer Python, the second download says "Download 2 of 2". The installing page says how long it usually takes. You see both from the next update on.
+- **Fixed:** After restoring a backup, automatic import could read the files in the import folder again and replace what was just restored. They're now left alone until they change or you choose Import now.
+- **Fixed:** Restoring a damaged backup showed an error page. It now says the backup is damaged and that nothing was changed.
+- **Fixed:** A holdings file that was in use by another program, such as Excel or OneDrive, was skipped until it was saved again. It's now tried again a minute later.
 
 ## 1.15.6 (Dec 29)
 - **Fixed:** Cancel didn't stop an update once the download had started. The progress bar now takes the place of the buttons, and Esc stops the update.

@@ -505,6 +505,10 @@ def test_backup_and_restore(tmp_path, monkeypatch):
     import pytest
     with pytest.raises(ValueError):
         _db.restore_from_bytes(b"not a database")
+    for damaged in (snap[:len(snap) // 2], snap[:8192] + b"U" * (len(snap) - 8192), snap[:-4096] + b"U" * 4096):
+        with pytest.raises(ValueError, match="damaged"):
+            _db.restore_from_bytes(damaged)
+    assert _db.get_setting("drift_threshold") == "7"
 
 
 def test_sector_fetch_retries_instead_of_saving_empty(tmp_path, monkeypatch):

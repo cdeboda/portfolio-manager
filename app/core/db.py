@@ -722,8 +722,13 @@ def restore_from_bytes(data: bytes) -> str:
         c = sqlite3.connect(tmp)
         try:
             tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            whole = c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        except sqlite3.DatabaseError:
+            whole = False
         finally:
             c.close()
+        if not whole:
+            raise ValueError("That backup is damaged, so nothing was changed. Try another one.")
         if not {"accounts", "holdings", "settings"} <= tables:
             raise ValueError("That file isn't a backup from this app.")
         path = db_path()

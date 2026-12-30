@@ -566,6 +566,14 @@ def already_read(file: str, mtime: float) -> bool:
         return bool(r) and abs(r["mtime"] - mtime) <= 2.0 and (not r["unknown"] or r["accounts"] == _accounts_now(c))
 
 
+def leave_file(file: str, mtime: float) -> None:
+    """Remember a file as seen without reading it, so that it's read by itself only when it changes."""
+    with db.connect() as c:
+        now = datetime.now()
+        c.execute("INSERT OR REPLACE INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
+                  (f"{now.isoformat()} {file}", f"{now:%Y-%m-%d}", file, mtime, "", 0, _accounts_now(c), 0))
+
+
 def last_import() -> dict | None:
     """The latest import, with how many of its entries are still here (`entries`)."""
     with db.connect() as c:
