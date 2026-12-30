@@ -724,7 +724,7 @@ def dividend_box(order: list[tuple[int, str]]) -> None:
             y=alt.Y("amount:Q", title=None, axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
         marks = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=min(28, 280 // len(bars)), tooltip=hover)
         # currentColor takes the page's text color, as in sector_chart
-        labels = base.mark_text(dy=-8, color="currentColor", opacity=0.75).encode(text="text:N")
+        labels = base.mark_text(dy=-8, color="currentColor", opacity=0.75, tooltip=hover).encode(text="text:N")
         left.altair_chart((marks + labels).properties(height=240), width="stretch")
         right.dataframe(
             payers, hide_index=True, width="stretch", height=rows_height(len(payers), 6),
