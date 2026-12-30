@@ -42,7 +42,7 @@ from . import winhttp
 
 PROJECT = "cdeboda/portfolio-manager"
 NEWEST = f"https://api.github.com/repos/{PROJECT}/releases/latest"
-RECENT = f"https://api.github.com/repos/{PROJECT}/releases"
+RECENT = f"https://api.github.com/repos/{PROJECT}/releases?per_page=100"  # so that the last full zip is among them
 # The links are made here, so an answer from GitHub can't send anyone to another website.
 PAGE = "https://github.com/%s/releases/tag/v%s"
 DOWNLOAD = "https://github.com/%s/releases/download/v%s/%s"

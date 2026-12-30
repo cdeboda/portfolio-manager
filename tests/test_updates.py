@@ -39,7 +39,7 @@ def install(tmp_path, monkeypatch):
     updates._write({"app/main.py": b"old", "app/gone.py": b"x", "app/PYTHON.txt": b"3.13 a\r\n", "data/portfolio.db": b"mine"}, str(root))
     monkeypatch.setenv(updates.HANDOVER, str(tmp_path / "wanted"))
     web = {}
-    monkeypatch.setattr(updates, "_fetch", lambda url, *a: web[url.split("/")[-1]])
+    monkeypatch.setattr(updates, "_fetch", lambda url, *a: web[url.split("/")[-1].split("?")[0]])
 
     def publish(releases, **files):
         web.update(releases=json.dumps(releases).encode(), latest=json.dumps(releases[0]).encode(), **files)

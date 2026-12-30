@@ -74,7 +74,7 @@ def get(url, headers, limit, seconds=60):
                        or lib.WinHttpOpen(agent, NAMED_PROXY_OR_NONE, None, None, 0))
         _need(lib.WinHttpSetTimeouts(session, *[seconds * 1000] * 4))
         server = keep(lib.WinHttpConnect(session, parts.hostname, parts.port or 443, 0))
-        request = keep(lib.WinHttpOpenRequest(server, "GET", parts.path, None, None, None, SECURE))
+        request = keep(lib.WinHttpOpenRequest(server, "GET", parts.path + ("?" + parts.query if parts.query else ""), None, None, None, SECURE))
         lines = "".join("%s: %s\r\n" % item for item in headers.items() if item[0] != "User-Agent")
         _need(lib.WinHttpSendRequest(request, lines or None, len(lines), None, 0, 0, 0))
         _need(lib.WinHttpReceiveResponse(request, None))

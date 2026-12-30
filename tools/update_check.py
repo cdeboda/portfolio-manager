@@ -39,7 +39,7 @@ UNFINISHED = "update-unfinished.txt"
 PRETEND = '''
 
 def _fetch(url, kind, limit, seconds):  # added by tools/update_check.py, in this copy only
-    with open(os.path.join(%r, url.split("/")[-1]), "rb") as handle:
+    with open(os.path.join(%r, url.split("/")[-1].split("?")[0]), "rb") as handle:
         return handle.read(limit)
 '''
 CUT = '''
