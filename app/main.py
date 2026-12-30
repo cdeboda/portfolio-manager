@@ -189,7 +189,7 @@ def _sticky_tabs_css() -> None:
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
     .amt { font-weight: 600; }
     .dim { opacity: 0.6; }
-    .st-key-div_row [data-testid="stColumn"] { min-width: 17rem; }  /* the table goes below the chart in a narrow window */
+    .st-key-div_row [data-testid="stColumn"] { min-width: 14rem; }  /* the table goes below the chart in a narrow window */
     /* side by side, or in a narrow box the amount to go right under the bar and the rest below it */
     .goal-line { display: flex; flex-wrap: wrap-reverse; align-items: baseline; gap: 0 1.5rem; }
     .goal-line > .goal-note { flex: 1 1 12rem; }
@@ -672,6 +672,57 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
             st.caption(f"{len(waiting)} entr{'y is' if len(waiting) == 1 else 'ies are'} waiting for the account's next import or edit before counting here.")
         if not with_flows and activity.repeats():
             st.caption("An imported entry may repeat one you have. Answer on the [Activity tab](?go=tab-activity) so the graph is right.")
+
+
+def dividend_box(order: list[tuple[int, str]]) -> None:
+    """Overview: dividends by month or year, and which tickers paid them, of every account or one (`order` as in value_history_box)."""
+    names = dict(order)
+    acts = activity.entries()
+    acts = acts[(acts["type"] == "dividend") & acts["account_id"].isin(names)]
+    if acts.empty:
+        return
+    import altair as alt
+
+    with st.expander("Dividend income", key="div_box"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            by = st.segmented_control("Show dividends by", ["Months", "Years"], default="Months", key="div_by", required=True,
+                                      label_visibility="collapsed") or "Months"
+            st.space("stretch")
+            recent = "Last 12 months"
+            if by == "Months":
+                years = [recent, *sorted({int(d[:4]) for d in acts["day"]} | {pd.Timestamp.now().year}, reverse=True)]
+                if st.session_state.get("div_year", recent) not in years:
+                    st.session_state["div_year"] = recent
+                picked = st.selectbox("Year", years, key="div_year", label_visibility="collapsed", width=170)
+            if st.session_state.get("div_acct", ALL) not in [ALL, *names.values()]:
+                st.session_state["div_acct"] = ALL  # renamed or removed
+            who = st.selectbox("Account", [ALL, *names.values()], key="div_acct", label_visibility="collapsed", width=220,
+                               help="Show the dividends of every account, or just one. Only this chart changes.")
+        if who != ALL:
+            acts = acts[acts["account_id"] == next(i for i, nm in names.items() if nm == who)]
+        year = picked if by == "Months" and picked != recent else None
+        bars, payers = activity.dividend_income(acts, by, year)
+        span = "All years" if by == "Years" else str(year or recent)
+        if payers.empty:
+            st.caption(f"{span}: no dividends" + ("." if who == ALL else f" in {md_text(who)}."))
+            return
+        st.markdown(amount_note(f"{span}: Dividends {{{{{money(payers['amount'].sum())}}}}}"), unsafe_allow_html=True)
+        with st.container(key="div_row"):
+            left, right = st.columns([5, 2])
+        base = alt.Chart(bars.assign(text=bars["amount"].map(lambda v: f"${v:,.0f}" if v >= 0.5 else ""))).encode(
+            x=alt.X("label:N", sort=list(bars["label"]), title=None, axis=alt.Axis(labelAngle=0, ticks=False, labelOverlap=True)),
+            y=alt.Y("amount:Q", title=None, axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)),
+            tooltip=[alt.Tooltip("label:N", title="Year" if by == "Years" else "Month"), alt.Tooltip("amount:Q", title="Dividends", format="$,.2f")])
+        marks = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=min(28, 280 // len(bars)))
+        # currentColor takes the page's text color, as in sector_chart
+        labels = base.mark_text(dy=-8, color="currentColor", opacity=0.75).encode(text="text:N")
+        left.altair_chart((marks + labels).properties(height=240), width="stretch")
+        right.dataframe(
+            payers, hide_index=True, width="stretch", height=rows_height(len(payers), 6),
+            column_config={"symbol": st.column_config.TextColumn("Top payers"),
+                           "amount": st.column_config.NumberColumn("Dividends", format="dollar"),
+                           "share": st.column_config.NumberColumn("Share", format="%.1f%%", help="How much of these dividends the ticker paid.")})
+        st.caption("The dividends on the [Activity tab](?go=tab-activity), by date. Interest isn't included.")
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
@@ -2764,6 +2815,7 @@ with tab_over:
     if len(accounts):
         _order = [(r["id"], r["name"]) for r in summary.account_summary(accounts, holdings)["rows"]]
         value_history_box(_order)
+        dividend_box(_order)
 
     # Savings goals, beside All accounts. Values come from the All accounts summary so both boxes agree.
     if len(goal_accts):
@@ -2960,39 +3012,6 @@ def _ask_repeats(names: dict[int, str]) -> None:
         st.caption(f"And {len(ask) - most} more, which show here as you answer these.")
 
 
-def _dividend_box(acts: pd.DataFrame, year: int | None) -> None:
-    """Activity: dividends by month or year, and which tickers paid them, for the account and year chosen above."""
-    if not (acts["type"] == "dividend").any():
-        return
-    import altair as alt
-
-    with st.expander("Dividend income", key="div_box"):
-        by = st.segmented_control("Show dividends by", ["Months", "Years"], default="Months", key="div_by", required=True,
-                                  label_visibility="collapsed") or "Months"
-        bars, payers = activity.dividend_income(acts, by, year)
-        span = "All years" if by == "Years" else str(year or "Last 12 months")
-        if payers.empty:
-            st.caption(f"{span}: no dividends.")
-            return
-        st.markdown(amount_note(f"{span}: Dividends {{{{{money(payers['amount'].sum())}}}}}"), unsafe_allow_html=True)
-        with st.container(key="div_row"):
-            left, right = st.columns([5, 2])
-        base = alt.Chart(bars.assign(text=bars["amount"].map(lambda v: f"${v:,.0f}" if v >= 0.5 else ""))).encode(
-            x=alt.X("label:N", sort=list(bars["label"]), title=None, axis=alt.Axis(labelAngle=0, ticks=False, labelOverlap=True)),
-            y=alt.Y("amount:Q", title=None, axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)),
-            tooltip=[alt.Tooltip("label:N", title="Year" if by == "Years" else "Month"), alt.Tooltip("amount:Q", title="Dividends", format="$,.2f")])
-        marks = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=min(28, 280 // len(bars)))
-        # currentColor takes the page's text color, as in sector_chart
-        labels = base.mark_text(dy=-8, color="currentColor", opacity=0.75).encode(text="text:N")
-        left.altair_chart((marks + labels).properties(height=240), width="stretch")
-        right.dataframe(
-            payers, hide_index=True, width="stretch", height=rows_height(len(payers), 6),
-            column_config={"symbol": st.column_config.TextColumn("Top payers"),
-                           "amount": st.column_config.NumberColumn("Dividends", format="dollar"),
-                           "share": st.column_config.NumberColumn("Share", format="%.1f%%", help="How much of these dividends the ticker paid.")})
-        st.caption("Dividends on this tab, by the date they have here. Interest isn't included.")
-
-
 def _activity_tab() -> None:
     options = [ALL, *_all_names]
     if st.session_state.get("act_acct") not in options:
@@ -3046,7 +3065,6 @@ def _activity_tab() -> None:
         if unknown:
             text += amount_note(f" · {unknown} sell{'s' if unknown > 1 else ''} with no realized gain")
         st.markdown(text.replace("$", r"\$").replace(r"\\$", r"\$"), unsafe_allow_html=True)
-    _dividend_box(acts, year)
 
     n = st.session_state.get("act_add_n", 0)  # a new number after adding one empties the form
     with st.expander("Add an entry", key="act_add_box", expanded=acts.empty), st.form(f"act_add_{n}", border=False):
