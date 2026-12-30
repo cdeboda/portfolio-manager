@@ -444,8 +444,9 @@ def _apply_appearance() -> None:
 
 
 _apply_appearance()
-# Bars in the theme color. Streamlit makes them blue
-st.html(f'<style>[data-testid="stProgress"] [role="progressbar"] > div > div {{ background-color: {_primary_color()} !important; }}</style>')
+# The update bar has the theme color. Savings goals are always blue, as red and green mean a loss and a gain in this app
+st.html("<style>" + "".join(f'.st-key-{box} [data-testid="stProgress"] [role="progressbar"] > div > div {{ background-color: {color} !important; }}'
+                            for box, color in (("update_ask", _primary_color()), ("dsec_goals", "#1c83e1"))) + "</style>")
 
 MONEY = st.column_config.NumberColumn(format="dollar")
 PCT = st.column_config.NumberColumn(format="%.1f%%")
