@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.16.2 (Dec 30)
 - **Changed:** Value over time is always open again, as before 1.16.0. Dividend income still opens and closes with a click on its title.
 
 ## 1.16.1 (Dec 29)
