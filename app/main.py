@@ -444,8 +444,8 @@ def _apply_appearance() -> None:
 
 
 _apply_appearance()
-# Bars in the theme color. Streamlit makes them blue
-st.html(f'<style>[data-testid="stProgress"] [role="progressbar"] > div > div {{ background-color: {_primary_color()} !important; }}</style>')
+# The update bar in the theme color. Savings goals keep Streamlit's own: blue with the Default color, else the theme color
+st.html(f'<style>.st-key-update_ask [data-testid="stProgress"] [role="progressbar"] > div > div {{ background-color: {_primary_color()} !important; }}</style>')
 
 MONEY = st.column_config.NumberColumn(format="dollar")
 PCT = st.column_config.NumberColumn(format="%.1f%%")
