@@ -233,10 +233,10 @@ def _sticky_tabs_css() -> None:
     .st-key-update_ask::before { content: ""; position: fixed; inset: -200vmax; z-index: -1; }  /* nothing behind it can be clicked */
     .st-key-sidebar_version { flex-wrap: wrap; gap: .1rem .6rem; }
     .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
-    .st-key-update_note button { opacity: 1; }
-    .st-key-update_note button p { font-weight: 600; }
     .st-key-sidebar_version button p { font-size: 0.75rem; }
     .st-key-sidebar_version button:hover { opacity: 0.9; text-decoration: underline; }
+    /* "Update available" is a small outlined button, as in RFP Builder */
+    .st-key-sidebar_version .st-key-update_note button { opacity: 1; padding: 0 .5rem; text-decoration: none; }
     /* Settings and Quit sit under the version line, slightly bigger and with the same faded look */
     .st-key-open_settings button, .st-key-quit_btn button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-open_settings button p, .st-key-open_settings button span,
@@ -2165,7 +2165,7 @@ def _watch_folder() -> None:
 
 def _update_note() -> None:
     """Drawn again by itself while the check at the start runs, so the rest of the page isn't."""
-    if (_release() or {}).get("newer") and st.button("Update available", type="tertiary", key="update_note", help="See what's new and install it",
+    if (_release() or {}).get("newer") and st.button("Update available", key="update_note", help="Shows what's new and lets you install it",
                                                      on_click=_open_settings_link, args=("settings-about",)):
         st.rerun(scope="app")
 
@@ -2258,7 +2258,7 @@ with st.sidebar:
         st.caption("This app suggests trades only. It never connects to a broker or places orders.")
         with st.container(key="sb_footer"):
             _ver = app_version()[0]
-            with st.container(key="sidebar_version", horizontal=True):
+            with st.container(key="sidebar_version", horizontal=True, vertical_alignment="center"):
                 st.button(f"Portfolio Manager {'v' + _ver if _ver[:1].isdigit() else _ver}", type="tertiary",
                           help="About this version", key="version_about", on_click=_open_settings_link, args=("settings-about",))
                 st.fragment(_update_note, run_every=2 if updates.checking() else None)()
