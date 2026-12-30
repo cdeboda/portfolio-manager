@@ -67,7 +67,8 @@ if [ ! -x "$PYDIR/python.exe" ]; then
        -exec rm -f {} +
   find "$PYDIR" -name __pycache__ -prune -exec rm -rf {} +
   # Precompile once so the app starts fast (the .bat turns off writing .pyc files on the PC)
-  "$PYTHON" -m compileall -q -b -j 0 --invalidation-mode unchecked-hash -s "$CACHE" "$PYDIR/Lib" > /dev/null || true
+  # From inside the folder, so that the files only name python/Lib/..., never where they were built (also on Windows)
+  ( cd "$CACHE" && "$PYTHON" -m compileall -q -b -j 0 --invalidation-mode unchecked-hash python/Lib > /dev/null || true )
   # Python can run from those compiled files alone (-b puts each one where its source is), so the source goes: 48 MB.
   # An error in a library then shows its file and line, but not the code
   find "$PYDIR/Lib" -name '*.py' -exec sh -c 'for f; do if [ -f "${f}c" ]; then rm -f "$f"; fi; done' _ {} +
