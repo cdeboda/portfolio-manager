@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Settings > About has a "View on GitHub" link beside the build date. It opens the project page in a new browser tab.
+
 ## 1.16.3 (Dec 30)
 - **Changed:** Dividend income: hovering over a bar shows how much each ticker paid that month or year, in dollars and percent.
 

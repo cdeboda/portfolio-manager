@@ -13,7 +13,7 @@ If the app is already open, starting it again just opens it in your browser. If 
 
 Nothing is installed on the PC. Python and every library live in the `python` folder. Your accounts, holdings, targets and settings are saved in `data\portfolio.db`: back up or copy that one file to keep your data.
 
-The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar); the full history is in `CHANGELOG.md`. (Before 1.9.0 the app was called Portfolio Rebalancer: you can delete the old `Portfolio Rebalancer.bat`.)
+The installed version and what's new are in ⚙️ Settings > About (or click the version at the bottom of the sidebar), with a link to the project on GitHub; the full history is in `CHANGELOG.md`. (Before 1.9.0 the app was called Portfolio Rebalancer: you can delete the old `Portfolio Rebalancer.bat`.)
 
 If Windows SmartScreen warns about the .bat file, choose "More info" then "Run anyway".
 

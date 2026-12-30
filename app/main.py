@@ -2125,7 +2125,8 @@ def _about_update() -> None:
     ver, built = app_version()
     with st.container(border=True, key="about_version"):
         c1, c2 = st.columns([3, 1.3], vertical_alignment="center")
-        c1.markdown(f"**Portfolio Manager {ver}**" + (f"  \n:small[:gray[Built {_day(built)}]]" if built else ""))
+        c1.markdown(f"**Portfolio Manager {ver}**  \n" + (f":small[:gray[Built {_day(built)} ·]] " if built else "")
+                    + f":small[[View on GitHub](https://github.com/{updates.PROJECT})]")
         if c2.button("Check for updates", width="stretch", disabled=not use_internet,
                      help="Asks GitHub for the newest release. Nothing about your accounts is sent."):
             for k in ("release", "update_error", "update_confirm"):
