@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import zipfile
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -179,7 +180,7 @@ def test_every_profile_is_backed_up_before_an_update(tmp_path, monkeypatch):
         made = snapshots.before_update("2.0.0", day)
         assert len(made) == 1
         os.utime(backups / made[0], (1e9 + n, 1e9 + n))
-        with sqlite3.connect(backups / made[0]) as c:
+        with closing(sqlite3.connect(backups / made[0])) as c:  # Windows can't delete a file that's open
             assert c.execute("SELECT value FROM settings WHERE key = 'note'").fetchone() == (str(n),)
     names = {p.name for p in backups.iterdir()}
     assert len([n for n in names if n.startswith("portfolio-before-2")]) == 5 and made[0] in names

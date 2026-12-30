@@ -169,7 +169,7 @@ def case(name, files, change, version, damaged=False, hold=None, cut=False):
         windows.append(launch(install, port))
         wait_for(lambda: healthy(port), 90, "The pretend install didn't start")
         with sync_playwright() as pw:
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(channel="chrome" if WINDOWS else None)
             page = browser.new_page()
             page.goto(f"http://localhost:{port}")
             shown_version(page, now)
