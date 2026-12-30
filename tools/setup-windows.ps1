@@ -1,12 +1,12 @@
 # Sets up the bundled Python for Portfolio Manager after downloading the app from GitHub.
 # Run it with "Setup.bat" in the main folder (double-click). It needs internet and takes a few minutes.
-# It makes the same python\ folder as the full Windows zip: Python 3.13 from NuGet plus the exact
+# It makes the same python\ folder as the full Windows zip: Python 3.14 from NuGet plus the exact
 # libraries in tools\requirements-windows.txt. Nothing is installed on the PC itself.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # much faster downloads
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$PyVersion = '3.13.17'                      # keep in step with PY_VERSION in tools/build.sh
+$PyVersion = '3.14.11'                      # keep in step with PY_VERSION in tools/build.sh
 $Root = Split-Path -Parent $PSScriptRoot
 $Py = Join-Path $Root 'python'
 $Tmp = Join-Path $env:TEMP ("pr-setup-" + [guid]::NewGuid().ToString('N'))

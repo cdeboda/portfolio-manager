@@ -93,7 +93,7 @@ The **Getting started** steps above the tabs walk you through this and check eac
 
 ## Building the Windows app
 
-`tools/build.sh` makes both zips in `dist/` from this repository: it downloads the Windows Python from NuGet, installs the exact packages in `tools/requirements-windows.txt`, trims what the app doesn't use, precompiles it, removes the libraries' source (`.py`) that isn't needed after that, and adds the app. Run it on Linux or macOS with Python 3.13. Add `--with-readme` or `--with-bat` to put those files in the update zip when they changed. Your data folder is never included.
+`tools/build.sh` makes both zips in `dist/` from this repository: it downloads the Windows Python from NuGet, installs the exact packages in `tools/requirements-windows.txt`, trims what the app doesn't use, precompiles it, removes the libraries' source (`.py`) that isn't needed after that, and adds the app. Run it on Linux or macOS with Python 3.14. Add `--with-readme` or `--with-bat` to put those files in the update zip when they changed. Your data folder is never included.
 
 ## Tests
 

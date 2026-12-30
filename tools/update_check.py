@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -31,6 +32,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 REPO = Path(__file__).resolve().parent.parent
+PORTS, PORTS_LOCK = set(), threading.Lock()  # the ports the cases use
 WINDOWS = os.name == "nt"
 TOP = "Portfolio Manager/"
 BAT = "Portfolio Manager.bat"
@@ -155,14 +157,24 @@ def shown_version(page, version):
     page.get_by_role("button", name=f"Portfolio Manager v{version}").first.wait_for(timeout=60000)
 
 
+def free_port():
+    """A free port that no other case has: they run side by side, and Windows or Linux can hand out the same one twice."""
+    with PORTS_LOCK:
+        while True:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                port = s.getsockname()[1]
+            if port not in PORTS:
+                PORTS.add(port)
+                return port
+
+
 def case(name, files, change, version, damaged=False, hold=None, cut=False):
     """Install the release that change() makes, then compare. version is the one that must run afterwards."""
     now = files["app/VERSION.txt"].split()[0].decode()
     folder = Path(tempfile.mkdtemp(prefix="pm-update-check-"))
     install, web = folder / "Portfolio Manager", folder / "web"
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     windows, held = [], None
     try:
         old = {**files, "app/core/updates.py": files["app/core/updates.py"] + (PRETEND % str(web) + CUT * cut).encode(), "app/dropped.py": b"x"}

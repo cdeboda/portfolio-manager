@@ -5,12 +5,12 @@
 #   tools/build.sh --with-readme   # also put README.md in the update zip (when it changed)
 #   tools/build.sh --with-bat      # also put the .bat in the update zip (when it changed)
 #
-# Needs: bash, curl, unzip, zip, and Python 3.13 with pip (the same minor version as the bundle, so the
+# Needs: bash, curl, unzip, zip, and Python 3.14 with pip (the same minor version as the bundle, so the
 # precompiled .pyc files match). Runs on Linux or macOS; the result runs on 64-bit Windows.
 # Output goes to dist/. Downloads are cached in .build-cache/. Nothing from data/ is ever copied.
 set -euo pipefail
 
-PY_VERSION="3.13.17"   # Windows Python from NuGet (package "python"); keep the 3.13 line
+PY_VERSION="3.14.11"   # Windows Python from NuGet (package "python"); keep the 3.14 line
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CACHE="$ROOT/.build-cache"
 DIST="$ROOT/dist"
@@ -24,7 +24,7 @@ for a in "$@"; do
   esac
 done
 PYTHON="${PYTHON:-python3}"
-"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 13), "Python 3.13 is needed to precompile the bundle"'
+"$PYTHON" -c 'import sys; assert sys.version_info[:2] == (3, 14), "Python 3.14 is needed to precompile the bundle"'
 
 VERSION="$(sed -n 1p "$ROOT/app/VERSION.txt")"
 echo "Building Portfolio Manager $VERSION"
@@ -40,7 +40,7 @@ if [ ! -x "$PYDIR/python.exe" ]; then
   mv "$CACHE/nupkg/tools" "$PYDIR"; rm -rf "$CACHE/nupkg"
   rm -rf "$PYDIR/include" "$PYDIR/libs"                     # only needed to compile C extensions
   "$PYTHON" -m pip install --quiet --no-deps --only-binary=:all: \
-    --platform win_amd64 --python-version 3.13 --implementation cp \
+    --platform win_amd64 --python-version 3.14 --implementation cp \
     --target "$PYDIR/Lib/site-packages" -r "$ROOT/tools/requirements-windows.txt"
   # Trim what the app never uses: pip and its installer (updates come as zips), Jupyter add-ons
   rm -rf "$PYDIR"/Lib/site-packages/pip "$PYDIR"/Lib/site-packages/pip-*.dist-info "$PYDIR/Lib/ensurepip" \

@@ -1,10 +1,10 @@
-"""Test, package and install a release on Windows. Standard library only; needs git, gh and Python 3.13.
+"""Test, package and install a release on Windows. Standard library only; needs git, gh and Python 3.14.
 
-    py -3.13 tools/release.py setup                      make the test folder (once, or when a requirement changes)
-    py -3.13 tools/release.py test                       unit tests and pyflakes on this checkout
-    py -3.13 tools/release.py start-check --install DIR  start this commit's app on a copy of the data
-    py -3.13 tools/release.py zips        --install DIR  build and check both zips
-    py -3.13 tools/release.py install     --install DIR  back up the data, install, check, undo if anything fails
+    py -3.14 tools/release.py setup                      make the test folder (once, or when a requirement changes)
+    py -3.14 tools/release.py test                       unit tests and pyflakes on this checkout
+    py -3.14 tools/release.py start-check --install DIR  start this commit's app on a copy of the data
+    py -3.14 tools/release.py zips        --install DIR  build and check both zips
+    py -3.14 tools/release.py install     --install DIR  back up the data, install, check, undo if anything fails
 
 DIR is the installed "Portfolio Manager" folder. Files always come from a commit (--commit, default HEAD), never
 from the working folder, so line endings match git exactly. Merging, tagging and publishing are done by hand:
