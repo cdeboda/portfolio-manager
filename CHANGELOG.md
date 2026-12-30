@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.16.0 (Dec 29)
 - **New:** The Rebalance tab shows when each account's holdings were last updated, and warns you when the Activity tab has newer buys or sells, as the suggestions could then be wrong.
 - **New:** Dividend income on the Overview tab: a chart by month or year, for every account or one, with your top payers.
 - **New:** Click the title of Value over time or Dividend income to close or open it. The app remembers how you left them.
