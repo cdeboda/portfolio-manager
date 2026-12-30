@@ -1,8 +1,8 @@
 """Try "Install update" on a pretend install, through the real screen. Nothing goes online.
 
-    python tools/update_check.py --zip FULL_ZIP [--jobs 3] [--only TEXT]      on Windows: every case
+    python tools/update_check.py --zip FULL_ZIP [--jobs 4] [--only TEXT]      on Windows: every case
     python tools/update_check.py --zip FULL_ZIP --python-only                 on Windows: when only the bundled Python changed
-    python tools/update_check.py --source [--jobs 3]                          elsewhere: this checkout, without the launcher
+    python tools/update_check.py --source [--jobs 4]                          elsewhere: this checkout, without the launcher
 
 Needs Playwright (it's in the test folder that tools/release.py makes). FULL_ZIP is the full zip. It's extracted to a
 temporary folder with empty data and started with the launcher on a port of its own. In that copy only, the function that
@@ -252,7 +252,7 @@ def main():
     source = options.add_mutually_exclusive_group(required=True)
     source.add_argument("--zip", type=Path, help="the full zip")
     source.add_argument("--source", action="store_true", help="use this checkout and the Python that runs this")
-    options.add_argument("--jobs", type=int, default=3, help="how many cases run side by side")
+    options.add_argument("--jobs", type=int, default=4, help="how many cases run side by side")
     options.add_argument("--only", default="", help="only the cases with this text in their name")
     options.add_argument("--python-only", action="store_true", help="only the cases that matter when the bundled Python changed, "
                          "and the update code, launcher and startup code didn't")
