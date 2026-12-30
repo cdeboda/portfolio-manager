@@ -8,6 +8,7 @@ import html
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -304,8 +305,8 @@ const k = d.createElement("script"); k.textContent = "try { window.close(); } ca
 if st.session_state.get("installing"):  # Install update was chosen, and the new files are ready for run.py
     _new = st.session_state["installing"]
     st.subheader(f"Installing version {_new}")
-    st.write("This takes a minute or two, and this page then opens again by itself. Keep the black window open. "
-             "If this version has a newer Python, a new black window takes over.")
+    st.write("This takes a minute or two, and this page then opens again by itself. Keep the black window open: "
+             "it shows the progress. If this version has a newer Python, a new black window takes over.")
     st.iframe("""<script>
 const d = window.parent.document;
 // It runs in the page itself, because this frame is gone once the app has stopped
@@ -321,8 +322,8 @@ k.textContent = `(() => {
     + "background:" + getComputedStyle(document.body).backgroundColor + ";color:" + getComputedStyle(document.body).color;
   o.innerHTML = "<h2 style='margin:0'>Installing version NEW</h2><p style='margin:0;opacity:.75;max-width:36rem'></p>";
   const text = o.querySelector("p");
-  text.textContent = "This takes a minute or two, and this page then opens again by itself. Keep the black window open. "
-    + "If this version has a newer Python, a new black window takes over.";
+  text.textContent = "This takes a minute or two, and this page then opens again by itself. Keep the black window open: "
+    + "it shows the progress. If this version has a newer Python, a new black window takes over.";
   document.body.appendChild(o);
   const begin = Date.now();
   let stopped = false;
@@ -1971,13 +1972,19 @@ def _release() -> dict | None:
 
 def _install_update(r: dict) -> None:
     """Download and check the update, back up the data, and leave the rest to run.py."""
+    bar, last = st.progress(0.0, "Asking GitHub"), {"text": "", "time": 0.0}
+
+    def told(text: str, share: float) -> None:
+        now, kind = time.monotonic(), text.split(":")[0]
+        if kind != last["text"] or share >= 1 or now - last["time"] > 0.15:  # a few times a second is enough
+            last.update(text=kind, time=now)
+            bar.progress(share, text)
+
     try:
-        with st.spinner(f"Downloading version {r['newest']}..."):
-            files = updates.download(str(APP_DIR.parent), app_version()[0], r["newest"])
-        with st.spinner("Backing up your data..."):
-            snapshots.before_update(r["newest"])
-        with st.spinner("Preparing the update..."):
-            updates.hand_over(files)
+        files = updates.download(str(APP_DIR.parent), app_version()[0], r["newest"], told)
+        told("Backing up your data", 1)
+        snapshots.before_update(r["newest"])
+        updates.hand_over(files, told)
     except updates.UpdateError as e:
         st.session_state["update_error"] = str(e)
         st.rerun(scope="fragment")

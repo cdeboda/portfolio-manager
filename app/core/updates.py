@@ -72,10 +72,10 @@ def _parts(version: str) -> tuple:
 
 
 # --- asking GitHub -------------------------------------------------------------
-def _fetch(url: str, kind: str, limit: int, seconds: int) -> bytes:
+def _fetch(url: str, kind: str, limit: int, seconds: int, told=lambda size: None) -> bytes:
     try:
         # GitHub refuses requests without a name. The version in use isn't sent.
-        return winhttp.fetch(url, {"User-Agent": "Portfolio-Manager", "Accept": kind}, limit, seconds)
+        return winhttp.fetch(url, {"User-Agent": "Portfolio-Manager", "Accept": kind}, limit, seconds, told)
     except winhttp.NotTrusted:
         raise UpdateError("Windows couldn't confirm that this is the real GitHub website, so nothing was downloaded. "
                           "Antivirus software or a network filter that checks secure websites can cause this. "
@@ -92,12 +92,22 @@ def _version(release: dict) -> str:
     return re.fullmatch(r"v(\d{1,5}\.\d{1,5}\.\d{1,5})", release["tag_name"]).group(1)
 
 
-def _sha(release: dict, kind: str) -> str:
-    """The SHA-256 of a release's app-only or full zip, or "" when it has none."""
+def _zip(release: dict, kind: str) -> dict:
+    """What GitHub says about a release's app-only or full zip."""
     name = ZIPS[kind] % _version(release)
-    digest = next((a.get("digest") for a in release.get("assets") or [] if a.get("name") == name), "")
-    found = re.fullmatch(r"sha256:([0-9a-f]{64})", str(digest or ""))
+    return next((a for a in release.get("assets") or [] if a.get("name") == name), {})
+
+
+def _sha(release: dict, kind: str) -> str:
+    """The zip's SHA-256, or "" when it has none."""
+    found = re.fullmatch(r"sha256:([0-9a-f]{64})", str(_zip(release, kind).get("digest") or ""))
     return found.group(1) if found else ""
+
+
+def _size(release: dict, kind: str) -> int:
+    """The zip's size, only for the progress bar, or 0."""
+    size = _zip(release, kind).get("size")
+    return size if isinstance(size, int) and size > 0 else 0
 
 
 def _ask(url: str, use):
@@ -159,9 +169,22 @@ def found() -> dict | None:
     return _at_start.get("found")
 
 
-def _get_zip(version: str, kind: str, sha: str) -> dict[str, bytes]:
+def _quiet(text: str, share: float) -> None:
+    """For when nobody watches the progress. share goes from 0 to 1."""
+
+
+def _get_zip(version: str, kind: str, sha: str, size: int, told) -> dict[str, bytes]:
     """The files of a release's zip, after checking it."""
-    raw = _fetch(DOWNLOAD % (PROJECT, version, ZIPS[kind] % version), "application/octet-stream", MAX_ZIP, 60)
+    text = f"Downloading version {version}" + (" with a newer Python" if kind == "full" else "")
+    unit, letters = (1e6, "MB") if size >= 1e6 else (1e3, "KB")
+
+    def arrived(done: int) -> None:
+        got = min(done, size)
+        told(text + (f": {got / unit:.0f} of {size / unit:.0f} {letters} ({got * 100 // size}%)" if size else ""), got / size if size else 0)
+
+    arrived(0)
+    raw = _fetch(DOWNLOAD % (PROJECT, version, ZIPS[kind] % version), "application/octet-stream", MAX_ZIP, 60, arrived)
+    told("Checking the download", 1)
     if hashlib.sha256(raw).hexdigest() != sha:
         raise UpdateError("The download is incomplete or was changed on the way, so it wasn't installed. Try again.")
     files = unpack(raw, TOP if kind == "full" else "")
@@ -170,24 +193,25 @@ def _get_zip(version: str, kind: str, sha: str) -> dict[str, bytes]:
     return files
 
 
-def download(root: str, version: str, wanted: str) -> dict[str, bytes]:
-    """{path: content} of the release that was shown, after checking it. python is in it only when it changed."""
+def download(root: str, version: str, wanted: str, told=_quiet) -> dict[str, bytes]:
+    """{path: content} of the release that was shown, after checking it. python is in it only when it changed.
+    told(text, share) is called as it goes on."""
     if cant_install(root):
         raise UpdateError(cant_install(root))
-    newest, sha = _ask(NEWEST, lambda release: (_version(release), _sha(release, "app-only")))
+    newest, sha, size = _ask(NEWEST, lambda release: (_version(release), _sha(release, "app-only"), _size(release, "app-only")))
     if newest != wanted or _parts(newest) <= _parts(version):
         raise UpdateError("The newest release has changed. Choose Check for updates again.")
     if not sha:
         raise UpdateError("This release can't be installed from here. Use the download page.")
-    files = _get_zip(newest, "app-only", sha)
+    files = _get_zip(newest, "app-only", sha, size, told)
     if any(n.startswith("python/") for n in files):
         raise UpdateError(NOT_UPDATE)
     mark = files["app/PYTHON.txt"].split()
     if mark != _read(os.path.join(root, "app", "PYTHON.txt")).split():
         # A release without a full zip uses the same Python as the last one that has it.
-        full = _ask(RECENT, lambda releases: max(((_parts(_version(r)), _version(r), _sha(r, "full")) for r in releases
+        full = _ask(RECENT, lambda releases: max(((_parts(_version(r)), _version(r), _sha(r, "full"), _size(r, "full")) for r in releases
                                                  if _sha(r, "full") and _parts(_version(r)) <= _parts(newest)), default=None))
-        parts = _get_zip(full[1], "full", full[2]) if full else {"app/PYTHON.txt": b""}
+        parts = _get_zip(full[1], "full", *full[2:], told) if full else {"app/PYTHON.txt": b""}
         if parts["app/PYTHON.txt"].split() != mark or "python/python.exe" not in parts:
             raise UpdateError(f"Version {newest} needs a newer Python that isn't in the release. Nothing was changed.")
         files.update({n: c for n, c in parts.items() if n.startswith("python/")})
@@ -218,21 +242,59 @@ def unpack(raw: bytes, top: str) -> dict[str, bytes]:
         raise bad
 
 
-def hand_over(files: dict[str, bytes]) -> None:
+def hand_over(files: dict[str, bytes], told=_quiet) -> None:
     """Save the update where run.py finds it. The app must stop after this, with INSTALL as its exit code."""
-    work = ""
+    work, saved = "", []
+
+    def one() -> None:
+        saved.append(1)
+        told(f"Preparing the update: {len(saved) * 100 // len(files)}%", len(saved) / len(files))
+
     try:
         work = tempfile.mkdtemp(prefix=OLD, dir=_temp())
-        _write(files, os.path.join(work, "new"))
+        _write(files, os.path.join(work, "new"), one)
         with open(os.environ[HANDOVER], "w", encoding="utf-8") as handle:
             handle.write(work)
     except OSError as error:
         if work:
             shutil.rmtree(work, ignore_errors=True)
         raise UpdateError(f"Couldn't save the update in the temporary folder ({error.strerror or error}). Nothing was changed.")
+    except BaseException:  # the page was closed or used meanwhile, so it stops here
+        shutil.rmtree(work, ignore_errors=True)
+        raise
 
 
 # --- swapping the files, in run.py, after the app has stopped ------------------------------
+class _Bar:
+    """A line of text in the black window, and a bar under it that moves with every call. Showing it never stops an update."""
+    def __init__(self, text: str, total: int):
+        self.total, self.done, self.shown = max(total, 1), 0, -1
+        self._print(text + "\n")
+
+    def __call__(self) -> None:
+        self.done = min(self.done + 1, self.total)
+        percent = self.done * 100 // self.total
+        if percent != self.shown:
+            self.shown = percent
+            try:
+                live = sys.stdout.isatty()  # in a file it would be a hundred lines
+            except (AttributeError, ValueError):
+                live = False
+            if live:
+                self._print("\r  [%s] %3d%%" % (("#" * (percent * 40 // 100)).ljust(40, "."), percent) + "\n" * (percent == 100))
+
+    @staticmethod
+    def _print(text: str) -> None:
+        try:
+            print(text, end="", flush=True)
+        except (OSError, ValueError, AttributeError):
+            pass
+
+
+def _no_bar() -> None:
+    pass
+
+
 def _patiently(work, path):
     """Do work(path). A read-only file is made writable, and one held by a virus scanner or OneDrive gets a moment."""
     for wait in (0.1, 0.3, 0.6, 1, 2, 0):
@@ -260,18 +322,27 @@ def _path(root: str, name: str) -> str:
     return os.path.join(root, *name.split("/"))
 
 
-def _installed(root: str, files) -> dict[str, bytes]:
-    """{path: content} of what the files would replace: whole folders of ours, and single files anywhere else."""
+def _replaced(root: str, files) -> set[str]:
+    """The files here that an update replaces: whole folders of ours, and single files anywhere else."""
     names = {n for n in files if n.split("/")[0] not in OURS and os.path.isfile(_path(root, n))}
     for ours in {n.split("/")[0] for n in files} & set(OURS):
         for folder, folders, found in os.walk(os.path.join(root, ours)):
             if ours == "app":  # python comes with its precompiled files
                 folders[:] = [f for f in folders if f != "__pycache__"]
             names.update(os.path.relpath(os.path.join(folder, n), root).replace(os.sep, "/") for n in found)
-    return {n: _patiently(_read, _path(root, n)) for n in names}
+    return names
 
 
-def _write(files: dict[str, bytes], root: str) -> None:
+def _installed(root: str, files, one=_no_bar) -> dict[str, bytes]:
+    """{path: content} of _replaced()."""
+    found = {}
+    for name in _replaced(root, files):
+        found[name] = _patiently(_read, _path(root, name))
+        one()
+    return found
+
+
+def _write(files: dict[str, bytes], root: str, one=_no_bar) -> None:
     for name, content in files.items():
         path = _path(root, name)
 
@@ -281,15 +352,20 @@ def _write(files: dict[str, bytes], root: str) -> None:
 
         os.makedirs(os.path.dirname(path), exist_ok=True)
         _patiently(save, path)
+        one()
 
 
-def _put(files: dict[str, bytes], root: str, remove=()) -> None:
-    """Write the files, and make the folders of ours that they are in exactly like them."""
-    now = _installed(root, files)
-    _write({n: c for n, c in files.items() if now.get(n) != c}, root)
+def _put(files: dict[str, bytes], root: str, remove=(), text: str = "") -> None:
+    """Write the files, and make the folders of ours that they are in exactly like them. The text is shown with a bar."""
+    one = _Bar(text, len(_replaced(root, files)) + 2 * len(files)) if text else _no_bar
+    now = _installed(root, files, one)
+    changed = {n: c for n, c in files.items() if now.get(n) != c}
+    for _ in range(len(files) - len(changed)):
+        one()
+    _write(changed, root, one)
     for name in (now.keys() - files.keys()) | {n for n in remove if os.path.isfile(_path(root, n))}:
         _patiently(os.remove, _path(root, name))
-    if _installed(root, files) != files:
+    if _installed(root, files, one) != files:
         raise OSError("the files in the folder don't match the update")
 
 
@@ -422,11 +498,13 @@ def install(root: str, work: str, port: int) -> int:
     Returns when the app that was started stops, or when another window has taken over.
     """
     signal.signal(signal.SIGINT, lambda *_: None)  # Ctrl+C can't stop this halfway. The app started below still gets it
+    version = _named({"app/VERSION.txt": _read(os.path.join(work, "new", "app", "VERSION.txt"))})
+    print(f"\nInstalling version {version}. Keep this window open.", flush=True)
     files = _tree(os.path.join(work, "new"))
-    print(f"\nInstalling version {_named(files)}. Keep this window open.", flush=True)
     try:
-        old = _installed(root, files)
-        _write(old, os.path.join(work, "old"))  # on disk too, in case this is interrupted
+        one = _Bar("Step 1 of 4: saving a copy of the version you have", 2 * len(_replaced(root, files)))
+        old = _installed(root, files, one)
+        _write(old, os.path.join(work, "old"), one)  # on disk too, in case this is interrupted
         if any(n.startswith("python/") for n in files):
             _other_window(root, work, port)
             print("This version has a newer Python. Another window finishes the update, and this one closes.", flush=True)
@@ -497,9 +575,10 @@ def _swap(root: str, files, old, work: str, port: int) -> int:
         # Windows can't delete a file that is open, so the launcher sees that an update is running.
         _held.append(open(os.path.join(work, "busy"), "wb"))
         _write({UNFINISHED: os.path.basename(work).encode()}, root)
-        _put(files, root)
-        print("Trying the new version on a copy of your data...", flush=True)
+        _put(files, root, text="Step 2 of 4: copying the new files")
+        print("Step 3 of 4: trying the new version on a copy of your data", flush=True)
         _try_page(root, work)
+        print("Step 4 of 4: starting the new version", flush=True)
         process, answers = _start(root, port)
         if not answers:
             raise OSError("the new version didn't start")
@@ -514,7 +593,7 @@ def _go_back(root: str, files, old, work: str, port: int, error: Exception) -> i
     print(f"\nVersion {_named(files)} couldn't be installed: {error}.", flush=True)
     if old is not None:
         try:
-            _put(old, root, files.keys() - old.keys())
+            _put(old, root, files.keys() - old.keys(), "Putting the old files back")
         except Exception as problem:  # noqa: BLE001
             print(f"The old version couldn't be put back either: {problem}.\nIts files are in {os.path.join(work, 'old')}\n"
                   "Your data wasn't changed. Start Portfolio Manager again to try once more.", flush=True)

@@ -3,6 +3,7 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **Changed:** Installing an update shows a progress bar with the percentage for the download, and the black window shows each step, with a bar and percentage for copying the files. You see it from the next update on, as the version you have does the work.
 - **Changed:** "Update available" in the sidebar is a small outlined button beside the version, as in RFP Builder.
 
 ## 1.15.2 (Dec 29)

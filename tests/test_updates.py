@@ -30,7 +30,7 @@ def zipped(files, top=""):
 def release(version, body="- **New:** x", **zips):
     names = {"app": f"Portfolio-Manager-App-Update-{version}.zip", "full": f"Portfolio-Manager-Windows-{version}.zip"}
     return {"tag_name": "v" + version, "body": body, "published_at": "2099-01-01T10:00:00Z", "html_url": "https://elsewhere.example",
-            "assets": [{"name": names[k], "digest": "sha256:" + hashlib.sha256(z).hexdigest()} for k, z in zips.items()]}
+            "assets": [{"name": names[k], "size": len(z), "digest": "sha256:" + hashlib.sha256(z).hexdigest()} for k, z in zips.items()]}
 
 
 @pytest.fixture
@@ -92,6 +92,43 @@ def test_download_checks_what_arrived(install):
     publish([release("2.1.0", app=other)])
     with pytest.raises(updates.UpdateError, match="isn't version 2.1.0"):
         updates.download(root, "2.0.0", "2.1.0")
+
+
+def test_progress_is_told(install, tmp_path, monkeypatch, capsys):
+    root, web, publish = install
+    new = {**FILES, "app/PYTHON.txt": b"3.14 b\n"}
+    small, full = zipped(new), zipped({**new, "python/python.exe": b"3" * 2_000_000}, updates.TOP)
+    web["Portfolio-Manager-App-Update-2.1.0.zip"], web["Portfolio-Manager-Windows-2.1.0.zip"] = small, full
+    publish([release("2.1.0", app=small, full=full)])
+
+    def fetch(url, kind, limit, seconds, told=lambda size: None):
+        raw = web[url.split("/")[-1].split("?")[0]]
+        told(len(raw) // 2)
+        told(len(raw))
+        return raw
+    monkeypatch.setattr(updates, "_fetch", fetch)
+    said = []
+    files = updates.download(root, "2.0.0", "2.1.0", lambda *a: said.append(a))
+    assert [t for t, _ in said if "with a newer" in t] == [f"Downloading version 2.1.0 with a newer Python: {n} of 2 MB ({p}%)" for n, p in ((0, 0), (1, 49), (2, 100))]
+    assert said[0] == ("Downloading version 2.1.0: 0 of 1 KB (0%)", 0) and said[-1] == ("Checking the download", 1)
+    monkeypatch.setattr(updates, "_temp", lambda: str(tmp_path))
+    said.clear()
+    updates.hand_over(files, lambda *a: said.append(a))
+    assert [s for _, s in said] == [(n + 1) / len(files) for n in range(len(files))]
+
+    def closed(*_):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        updates.hand_over(files, closed)
+    assert len(list(tmp_path.glob(updates.OLD + "*"))) == 1  # only the first one is left
+
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True, raising=False)
+    updates._put(files, root, text="Copying")
+    out = capsys.readouterr().out
+    assert out.startswith("Copying\n\r  [") and out.endswith("] 100%\n") and out.count("100%") == 1
+    monkeypatch.setattr("sys.stdout", None)  # a window that can't be written to doesn't stop an update
+    updates._put(FILES, root, text="Copying")
+    assert updates._installed(root, FILES) == FILES
 
 
 def test_a_newer_python_comes_from_the_newest_full_zip(install):

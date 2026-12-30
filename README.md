@@ -21,7 +21,7 @@ If Windows SmartScreen warns about the .bat file, choose "More info" then "Run a
 
 Choose **Check for updates** in ⚙️ Settings > About. It shows the newest release and what's new since yours. The app asks GitHub only when you choose it, unless you turn on *Check when the app starts*, which shows "Update available" beside the version in the sidebar. Nothing about your accounts is sent, and nothing is ever installed by itself. Both need *internet lookups* to be on in Settings > Market data.
 
-**Install update** downloads the new version, checks that it arrived intact, backs up your data, replaces the program files and starts the app again. Your data stays as it is. If the new version doesn't start, the old one is put back. Keep the black window open meanwhile. Each profile's backup is in `backups` as `portfolio-before-<version>-<date>.db`; the newest 5 are kept, and your other backups are left alone.
+**Install update** downloads the new version, checks that it arrived intact, backs up your data, replaces the program files and starts the app again. Your data stays as it is. If the new version doesn't start, the old one is put back. A bar shows the download, and the black window shows each step after that. Keep it open meanwhile. Each profile's backup is in `backups` as `portfolio-before-<version>-<date>.db`; the newest 5 are kept, and your other backups are left alone.
 
 Now and then a version also needs a newer Python. The download is then larger, and a new black window finishes the update while the old one closes. If the update is cut off, for example by a power loss, the next start puts the old version back.
 
