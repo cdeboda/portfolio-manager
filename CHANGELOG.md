@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** The bundled Python is 21 MB smaller (238 MB): map and chart types and file formats the app doesn't use are left out. This update replaces the `python` folder too, so it's a larger download, about 84 MB.
+
 ## 1.15.1 (Dec 29)
 - **Changed:** Activity: *Possible repeats* in the type filter lists entries that are the same as another one, to check for trades that are in twice.
 - **Changed:** Settings > About: *Install update* asks in a popup over Settings.

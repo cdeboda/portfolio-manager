@@ -10,8 +10,3 @@ Ideas saved for later. Nothing here is started until it's asked for.
   - Robinhood's support chat gives it as a CSV, per account and year. Its columns aren't known yet, so it needs a real sample, with personal details removed. Samples used as tests must be made up.
   - It may list each tax lot, so several rows can belong to one sell, and use trade dates where Activity has settlement dates. Match on ticker, shares and dates a few days apart, and ask when it isn't clear.
   - Only empty gains are filled in: what was typed by hand stays.
-
-- **Slim down the full zip** (saved Dec 29, 2026): do it the next time Python or the libraries are updated, as it means rebuilding `python\` and a full test. Measured on 1.14.0: 260 MB unpacked, 91 MB zipped.
-  - Chart and map types the app doesn't use, in Streamlit's `static\js` (Plotly, DeckGl, syntax highlighter): 10 MB, 3 MB zipped. They only load when a screen uses them.
-  - Parquet and dataset parts of pyarrow: up to 12 MB, 4.5 MB zipped. Another library may load them at startup, so check that first.
-  - Keep the precompiled files (`.pyc`, 50 MB): without them every start is slow.

@@ -54,6 +54,13 @@ if [ ! -x "$PYDIR/python.exe" ]; then
   ( cd "$PYDIR/Lib/site-packages" && rm -rf pyarrow/arrow_flight.dll pyarrow/arrow_python_flight.dll pyarrow/_flight.*.pyd \
       pyarrow/arrow_substrait.dll pyarrow/_substrait.*.pyd pyarrow/arrow_s3.dll pyarrow/_s3fs.*.pyd \
       pyarrow/_pyarrow_cpp_tests.*.pyd pyarrow/conftest.py pyarrow/includes PIL/_avif.*.pyd )
+  # ...pyarrow's Parquet files and the parts for datasets and joins: they're only loaded when they're used, and the app
+  # reads CSV files and keeps its data in SQLite
+  ( cd "$PYDIR/Lib/site-packages/pyarrow" && rm -f parquet.dll arrow_dataset.dll arrow_acero.dll arrow_python_parquet_encryption.dll \
+      _parquet.*.pyd _parquet_encryption.*.pyd _dataset.*.pyd _dataset_*.pyd _acero.*.pyd )
+  # ...and Streamlit's scripts for map and chart types the app doesn't have (its charts are Altair ones). To use one, take
+  # its name out here. Keep StreamlitSyntaxHighlighter: Copy details in Settings > About uses it.
+  ( cd "$PYDIR/Lib/site-packages/streamlit/static/static/js" && rm -f PlotlyChart.*.js DeckGlJsonChart.*.js EChartsChart.*.js GraphVizChart.*.js )
   # ...and files only used to compile or type-check the libraries (license files and dist-info stay)
   find "$PYDIR/Lib/site-packages" -path '*.dist-info' -prune -o -type f \
        \( -name '*.lib' -o -name '*.h' -o -name '*.hpp' -o -name '*.pxi' -o -name '*.pxd' -o -name '*.pyx' -o -name '*.pyi' \) \
