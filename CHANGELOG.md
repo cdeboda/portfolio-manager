@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.15.6 (Dec 29)
 - **Fixed:** Cancel didn't stop an update once the download had started. The progress bar now takes the place of the buttons, and Esc stops the update.
 
 ## 1.15.5 (Dec 29)
