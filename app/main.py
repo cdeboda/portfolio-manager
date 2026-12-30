@@ -231,12 +231,13 @@ def _sticky_tabs_css() -> None:
         width: min(30rem, 90%); padding: 1.25rem 1.5rem 1.5rem; background-color: inherit; border-radius: .75rem;
         border: 1px solid rgba(128, 128, 128, .35); box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .5); }
     .st-key-update_ask::before { content: ""; position: fixed; inset: -200vmax; z-index: -1; }  /* nothing behind it can be clicked */
-    .st-key-sidebar_version { flex-wrap: wrap; gap: .1rem .6rem; }
+    .st-key-sidebar_version { flex-wrap: wrap; gap: .2rem .3rem; }
+    .st-key-sidebar_version > :has(.st-key-update_note), .st-key-sidebar_version .st-key-update_note { flex: 0 0 auto; width: auto; }
     .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-sidebar_version button p { font-size: 0.75rem; }
     .st-key-sidebar_version button:hover { opacity: 0.9; text-decoration: underline; }
     /* "Update available" is a small outlined button, as in RFP Builder */
-    .st-key-sidebar_version .st-key-update_note button { opacity: 1; padding: 0 .5rem; text-decoration: none; }
+    .st-key-sidebar_version .st-key-update_note button { opacity: 1; padding: 0 .4rem; text-decoration: none; }
     /* Settings and Quit sit under the version line, slightly bigger and with the same faded look */
     .st-key-open_settings button, .st-key-quit_btn button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-open_settings button p, .st-key-open_settings button span,
