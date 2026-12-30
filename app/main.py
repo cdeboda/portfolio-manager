@@ -294,7 +294,8 @@ THEME_COLORS = {
 
 def _primary_color() -> str:
     """The theme color that is showing now."""
-    dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+    chosen = db.get_setting("theme", "") or "system"  # the browser still names the computer's mode when the page opens
+    dark = (getattr(getattr(st.context, "theme", None), "type", None) if chosen == "system" else chosen) == "dark"
     shades = THEME_COLORS.get(db.get_setting("theme_color", "Default")) or ("#c53948", "#cf4250")
     return shades[1 if dark else 0]
 
