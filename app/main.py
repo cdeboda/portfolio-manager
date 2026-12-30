@@ -313,19 +313,30 @@ const d = window.parent.document;
 const k = d.createElement("script");
 k.textContent = `(() => {
   const s = document.createElement("style");
-  s.textContent = '[data-testid="stDialog"],[role="dialog"]{display:none!important}';
+  s.textContent = '[data-testid="stDialog"],[role="dialog"]{display:none!important}'
+    + '.pm-bar{width:min(24rem,80%);height:.5rem;margin-top:.75rem;border-radius:.25rem;overflow:hidden;background:rgba(128,128,128,.25)}'
+    + '.pm-bar i{display:block;width:30%;height:100%;border-radius:.25rem;background:#1c83e1;animation:pm-move 1.6s ease-in-out infinite alternate}'
+    + '@keyframes pm-move{from{margin-left:0}to{margin-left:70%}}'
+    + '@media (prefers-reduced-motion:reduce){.pm-bar i{width:100%;animation:pm-fade 2s ease-in-out infinite alternate}}'
+    + '@keyframes pm-fade{from{opacity:.35}to{opacity:.8}}';
   document.head.appendChild(s);
   const o = document.createElement("div");
   o.setAttribute("role", "status");
   o.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;"
     + "flex-direction:column;gap:.5rem;font-family:sans-serif;text-align:center;padding:2rem;"
     + "background:" + getComputedStyle(document.body).backgroundColor + ";color:" + getComputedStyle(document.body).color;
-  o.innerHTML = "<h2 style='margin:0'>Installing version NEW</h2><p style='margin:0;opacity:.75;max-width:36rem'></p>";
+  o.innerHTML = "<h2 style='margin:0'>Installing version NEW</h2><p style='margin:0;opacity:.75;max-width:36rem'></p>"
+    + "<div aria-hidden='true' class='pm-bar'><i></i></div>"
+    + "<div aria-hidden='true' style='opacity:.75;font-variant-numeric:tabular-nums'>0:00</div>";
   const text = o.querySelector("p");
   text.textContent = "This takes a minute or two, and this page then opens again by itself. Keep the black window open: "
     + "it shows the progress. If this version has a newer Python, a new black window takes over.";
   document.body.appendChild(o);
-  const begin = Date.now();
+  const begin = Date.now(), [bar, time] = o.querySelectorAll("div");
+  const tick = setInterval(() => {  // the app can't say how far it is while it's stopped, so only the time
+    const seconds = Math.floor((Date.now() - begin) / 1000);
+    time.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }, 500);
   let stopped = false;
   const look = async () => {
     let up = false;
@@ -338,6 +349,9 @@ k.textContent = `(() => {
     }
     if (Date.now() - begin > 900000) {
       text.textContent = "The app hasn't started again. The black window says what happened.";
+      clearInterval(tick);
+      bar.remove();
+      time.remove();
       return;
     }
     setTimeout(look, 700);
