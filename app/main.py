@@ -718,11 +718,11 @@ def dividend_box(order: list[tuple[int, str]]) -> None:
         st.markdown(amount_note(f"{span}: Dividends {{{{{money(payers['amount'].sum())}}}}}"), unsafe_allow_html=True)
         with st.container(key="div_row"):
             left, right = st.columns([5, 2])
-        base = alt.Chart(bars.assign(text=bars["amount"].map(lambda v: f"${v:,.0f}" if v >= 0.5 else ""))).encode(
+        hover = alt.ExprRef(activity.dividend_hover(bars, "Year" if by == "Years" else "Month"))
+        base = alt.Chart(bars[["label", "amount"]].assign(text=bars["amount"].map(lambda v: f"${v:,.0f}" if v >= 0.5 else ""))).encode(
             x=alt.X("label:N", sort=list(bars["label"]), title=None, axis=alt.Axis(labelAngle=0, ticks=False, labelOverlap=True)),
-            y=alt.Y("amount:Q", title=None, axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)),
-            tooltip=[alt.Tooltip("label:N", title="Year" if by == "Years" else "Month"), alt.Tooltip("amount:Q", title="Dividends", format="$,.2f")])
-        marks = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=min(28, 280 // len(bars)))
+            y=alt.Y("amount:Q", title=None, axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
+        marks = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=min(28, 280 // len(bars)), tooltip=hover)
         # currentColor takes the page's text color, as in sector_chart
         labels = base.mark_text(dy=-8, color="currentColor", opacity=0.75).encode(text="text:N")
         left.altair_chart((marks + labels).properties(height=240), width="stretch")

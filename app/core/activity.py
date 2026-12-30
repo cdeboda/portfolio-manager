@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from datetime import date, datetime, timedelta
 
@@ -267,7 +268,8 @@ def newer_trades(days: dict[int, str]) -> dict[int, list[dict]]:
 
 
 def dividend_income(df: pd.DataFrame, by: str, year: int | None = None, today: date | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Dividends for the chart (label, amount) and who paid them (symbol, amount, share in %, biggest first).
+    """Dividends for the chart (label, amount, and paid: {ticker: amount} of that bar) and who paid them all (symbol, amount,
+    share in %), biggest first.
 
     By "Months": the months of `year`, or the last 12 without one. By "Years": every year since the first dividend.
     Months or years without any are there too, as 0."""
@@ -282,11 +284,43 @@ def dividend_income(df: pd.DataFrame, by: str, year: int | None = None, today: d
     size = len(next(iter(labels)))
     d = d[d["day"].str[:size].isin(labels)] if len(d) else d
     sums = d["amount"].astype(float).groupby(d["day"].str[:size]).sum() if len(d) else {}
-    bars = pd.DataFrame({"label": list(labels.values()), "amount": [float(sums.get(k, 0.0)) for k in labels]})
-    payers = (d["amount"].astype(float).groupby(d["symbol"].fillna("No ticker")).sum().sort_values(ascending=False, kind="stable")
-              if len(d) else pd.Series(dtype=float))
+
+    def by_ticker(d: pd.DataFrame) -> pd.Series:
+        return (d["amount"].astype(float).groupby(d["symbol"].fillna("No ticker")).sum().sort_values(ascending=False, kind="stable")
+                if len(d) else pd.Series(dtype=float))
+
+    bars = pd.DataFrame({"label": list(labels.values()), "amount": [float(sums.get(k, 0.0)) for k in labels],
+                         "paid": [dict(by_ticker(d[d["day"].str[:size] == k])) if len(d) else {} for k in labels]})
+    payers = by_ticker(d)
     total = float(payers.sum())
     return bars, pd.DataFrame({"symbol": list(payers.index), "amount": list(payers), "share": [v / total * 100 if total else 0.0 for v in payers]})
+
+
+def dividend_hover(bars: pd.DataFrame, what: str, most: int = 8) -> str:
+    """The chart expression for the hover box of a dividend_income bar: its total, then each ticker with its amount and percent.
+
+    Past `most` lines the smallest are added up as Other. what is "Month" or "Year". An expression, as every bar has its own
+    tickers and a plain tooltip list has the same lines for all of them."""
+    def money(v: float) -> str:
+        return f"{'−' if v < 0 else ''}${abs(v):,.2f}"
+
+    expr = "null"
+    for label, total, paid in zip(bars["label"], bars["amount"], bars["paid"]):
+        if not paid:
+            continue
+        lines = list(paid.items())
+        if len(lines) > most:
+            rest = lines[most - 1:]
+            lines = [*lines[:most - 1], (f"Other ({len(rest)})", sum(v for _, v in rest))]
+        percents = total > 0 and min(paid.values()) >= 0  # with a correction in it they'd make no sense
+
+        def text(v: float) -> str:
+            share = v / total * 100 if percents else 0
+            return money(v) + (f" ({'<1' if 0 < share < 0.5 else f'{share:.0f}'}%)" if percents else "")
+
+        rows = {what: label, "Total": money(total), **{name: text(v) for name, v in lines}}
+        expr = f"datum.label === {json.dumps(label)} ? {json.dumps(rows)} : {expr}"
+    return expr
 
 
 def dividends(account_id: int) -> dict[str, float]:

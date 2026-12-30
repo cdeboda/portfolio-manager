@@ -1,5 +1,7 @@
 """Activity (deposits, withdrawals, transfers, dividends, interest) and the graph without money moved in or out."""
+import json
 import os
+import re
 from datetime import date, timedelta
 
 import pandas as pd
@@ -700,3 +702,23 @@ def test_dividend_income(app):
     assert round(activity.dividend_income(e, "Months", 2025, today)[1]["share"].sum(), 6) == 100
     empty = activity.dividend_income(activity.entries(3), "Years", None, today)
     assert list(empty[0]["label"]) == ["2026"] and empty[1].empty
+
+
+def test_dividend_hover(app):
+    for day, amount, sym in (("2025-03-05", 20, "BND"), ("2025-03-20", 59.8, "VTI"), ("2025-03-21", 0.2, None), ("2025-04-01", 5, "VTI"),
+                             ("2025-05-01", 9, "VTI"), ("2025-05-02", -2, "BND")):
+        activity.add(day, 1, "dividend", amount, sym)
+
+    def boxes(by, **more):
+        bars, _ = activity.dividend_income(activity.entries(), by, 2025 if by == "Months" else None, date(2025, 12, 31))
+        expr = activity.dividend_hover(bars, by[:-1], **more)
+        return {json.loads(a): json.loads(b) for a, b in re.findall(r"datum\.label === (.+?) \? (\{.*?\}) :", expr)}
+
+    got = boxes("Months")
+    assert list(got["Mar"].items()) == [("Month", "Mar"), ("Total", "$80.00"), ("VTI", "$59.80 (75%)"), ("BND", "$20.00 (25%)"),
+                                        ("No ticker", "$0.20 (<1%)")]
+    assert got["Apr"] == {"Month": "Apr", "Total": "$5.00", "VTI": "$5.00 (100%)"}
+    assert "%" not in str(got["May"]) and got["May"]["Total"] == "$7.00"  # a correction
+    assert set(got) == {"Mar", "Apr", "May"}
+    assert boxes("Months", most=2)["Mar"] == {"Month": "Mar", "Total": "$80.00", "VTI": "$59.80 (75%)", "Other (2)": "$20.20 (25%)"}
+    assert boxes("Years")["2025"]["Total"] == "$92.00"
