@@ -56,6 +56,7 @@ TOP = "Portfolio Manager/"  # the folder inside the full zip
 START_SECONDS = 90
 UNFINISHED = "update-unfinished.txt"  # beside the launcher while files are swapped, with the name of the temporary folder
 NOT_UPDATE = "The download isn't a Portfolio Manager update, so it wasn't installed."
+WANTED = "portfolio-manager-update-"  # the temporary file of run.py where the app says what to install
 OLD = "portfolio-manager-old-"  # temporary folders of an update: the new files, and the version that is replaced
 HANDOVER = "PORTFOLIO_UPDATE"  # set by run.py: the file where the app says which temporary folder has the update
 INSTALL = 42  # the app's exit code that asks run.py to install it
@@ -380,7 +381,14 @@ def _temp() -> str:
 
 
 def clean() -> None:
-    """Delete temporary folders of finished updates, and very old ones. One whose Python still runs stays."""
+    """Delete temporary folders of finished updates, and very old ones. One whose Python still runs stays. The small file of
+    a run.py that was force-closed goes too."""
+    for path in glob.glob(os.path.join(glob.escape(_temp()), WANTED + "*")):
+        try:
+            if time.time() - os.path.getmtime(path) > 14 * 86400:
+                os.remove(path)
+        except OSError:
+            pass
     for folder in glob.glob(os.path.join(glob.escape(_temp()), OLD + "*")):
         try:
             finished = os.path.exists(os.path.join(folder, "done")) or time.time() - os.path.getmtime(folder) > 14 * 86400

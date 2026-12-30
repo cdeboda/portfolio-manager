@@ -191,6 +191,7 @@ def case(name, files, change, version, damaged=False, hold=None, cut=False):
                 need(program_files(install) != {**old, "mine.txt": b"mine"}, "Nothing was replaced before the cut")
                 windows.append(launch(install, port))
                 wait_for(lambda: healthy(port), 240, "The app didn't start again")
+                page.wait_for_timeout(5000)  # the open page reloads itself first
                 page.goto(f"http://localhost:{port}")
             else:  # the page comes back by itself
                 page.get_by_text("is installed. What's new" if version == NEXT else "The update couldn't be installed").wait_for(timeout=400000)

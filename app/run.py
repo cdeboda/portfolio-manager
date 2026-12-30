@@ -39,7 +39,7 @@ def main() -> int:
     if show:  # it waits for the app to answer, so the first page is never blank
         quiet = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
         subprocess.Popen([quiet if os.path.exists(quiet) else sys.executable, os.path.join(APP, "core", "open_browser.py"), address])
-    handle, wanted = tempfile.mkstemp(prefix="portfolio-manager-update-")
+    handle, wanted = tempfile.mkstemp(prefix=updates.WANTED, dir=updates._temp())
     os.close(handle)
     try:
         app = subprocess.Popen([sys.executable, "-m", "streamlit", "run", "main.py", "--server.port", str(port)], cwd=APP,

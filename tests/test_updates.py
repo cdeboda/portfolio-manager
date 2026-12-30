@@ -140,8 +140,12 @@ def test_the_update_is_handed_to_run_py(install, tmp_path, monkeypatch):
     updates.clean()
     assert os.path.exists(work)  # not finished yet
     updates._write({"done": b""}, work)
+    left, fresh = tmp_path / (updates.WANTED + "a"), tmp_path / (updates.WANTED + "b")
+    for f in (left, fresh):
+        f.touch()
+    os.utime(left, (1e9, 1e9))  # of an app that was force-closed long ago
     updates.clean()
-    assert not os.path.exists(work)
+    assert not os.path.exists(work) and not left.exists() and fresh.exists()
 
 
 def test_the_check_at_the_start_runs_once_and_is_quiet(monkeypatch):
