@@ -1,6 +1,7 @@
 """Try "Install update" on a pretend install, through the real screen. Nothing goes online.
 
     python tools/update_check.py --zip FULL_ZIP [--jobs 3] [--only TEXT]      on Windows: every case
+    python tools/update_check.py --zip FULL_ZIP --python-only                 on Windows: when only the bundled Python changed
     python tools/update_check.py --source [--jobs 3]                          elsewhere: this checkout, without the launcher
 
 Needs Playwright (it's in the test folder that tools/release.py makes). FULL_ZIP is the full zip. It's extracted to a
@@ -253,6 +254,8 @@ def main():
     source.add_argument("--source", action="store_true", help="use this checkout and the Python that runs this")
     options.add_argument("--jobs", type=int, default=3, help="how many cases run side by side")
     options.add_argument("--only", default="", help="only the cases with this text in their name")
+    options.add_argument("--python-only", action="store_true", help="only the cases that matter when the bundled Python changed, "
+                         "and the update code, launcher and startup code didn't")
     chosen = options.parse_args()
     need(chosen.source or WINDOWS, "--zip needs Windows")
     if chosen.zip:
@@ -279,7 +282,13 @@ def main():
                   ("a file that can't be deleted undoes the update with a newer Python", python, now, {"hold": "app/dropped.py"}),
                   ("an update that is cut off is undone at the next start", {}, now, {"cut": True}),
                   ("an update with a newer Python that is cut off is undone at the next start", python, now, {"cut": True})]
+    if chosen.python_only:
+        some = ("a normal update, with a new launcher and a new folder", "an update with a newer Python", "a Python that doesn't work is undone",
+                "an update with a newer Python that is cut off is undone at the next start")
+        cases = [c for c in cases if c[0] in some]
+        need(len(cases) == (4 if WINDOWS else 2), "A case that --python-only names is gone")
     cases = [c for c in cases if re.search(re.escape(chosen.only), c[0])]
+    began = time.monotonic()
     before = leftovers()
 
     def run(one):
@@ -297,7 +306,7 @@ def main():
     need(not left, f"{len(left)} temporary folders were left without a mark to delete them")
     for p in leftovers() - before:
         shutil.rmtree(p, ignore_errors=True)
-    print(f"{len(cases) - failed} of {len(cases)} cases passed, with {len(files)} program files compared each time")
+    print(f"{len(cases) - failed} of {len(cases)} cases passed, with {len(files)} program files compared each time, in {time.monotonic() - began:.0f} s")
     return 1 if failed else 0
 
 
