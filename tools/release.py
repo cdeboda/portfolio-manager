@@ -40,7 +40,6 @@ TOP = "Portfolio Manager/"  # the folder inside the full zip
 TOP_FILES = ["CHANGELOG.md", "README.md", "Portfolio Manager.bat"]
 APP_PORT = 8765
 KEEP_BACKUPS = 5
-FIRST_SELF_UPDATE = "v1.15.0"
 
 
 class Failed(Exception):
@@ -284,11 +283,6 @@ def cmd_zips(a) -> None:
     base = released_zip(tag, digest)
     mark = python_mark(*(git("cat-file", "blob", f"{a.commit}:tools/{n}") for n in ("build.sh", "requirements-windows.txt")))
     need(files["app/PYTHON.txt"].decode().strip() == mark, f"app/PYTHON.txt must say: {mark}")
-    # The app installs any newer version straight over an old one, so the update zip has every top-level file that changed
-    # since the first version that could do that
-    first = git("tag", "--list", FIRST_SELF_UPDATE, "--merged", a.commit).decode().strip()
-    if first and first != tag:
-        changed += git("diff", "--name-only", first, a.commit).decode().splitlines()
     stamp = time.gmtime(int(git("show", "-s", "--format=%ct", a.commit)))[:6]  # the same commit gives the same zip
 
     def add(z: zipfile.ZipFile, name: str, content: bytes) -> None:
@@ -299,8 +293,7 @@ def cmd_zips(a) -> None:
     update, full = ZIPS / update_name(version), ZIPS / full_name(version)
     with zipfile.ZipFile(update, "w") as z:
         for n, content in files.items():
-            if n.startswith("app/") or n == "CHANGELOG.md" or n in changed:
-                add(z, n, content)
+            add(z, n, content)
     replaced = (TOP + "app/", *(TOP + n for n in TOP_FILES))
     with zipfile.ZipFile(base) as old, zipfile.ZipFile(full, "w") as z:
         for i in old.infolist():
