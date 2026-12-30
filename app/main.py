@@ -280,6 +280,25 @@ if many_profiles and st.query_params.get("profile") != profile_id:
 elif not many_profiles and "profile" in st.query_params:
     del st.query_params["profile"]
 
+# Theme colors: (light mode shade, dark mode shade). "Default" keeps Streamlit's own color.
+THEME_COLORS = {
+    "Default": None,
+    "Blue": ("#1f6feb", "#4c8dff"),
+    "Teal": ("#0e7c86", "#2bb3bf"),
+    "Green": ("#1a7f37", "#3fb950"),
+    "Purple": ("#7c4dcc", "#a07cf0"),
+    "Orange": ("#c2560c", "#f0883e"),
+    "Gray": ("#57606a", "#9aa4ae"),
+}
+
+
+def _primary_color() -> str:
+    """The theme color that is showing now."""
+    dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
+    shades = THEME_COLORS.get(db.get_setting("theme_color", "Default")) or ("#c53948", "#cf4250")
+    return shades[1 if dark else 0]
+
+
 if st.session_state.get("quitting"):  # Quit was clicked: show a stopped page, then stop the app
     st.subheader("Portfolio Manager has stopped")
     st.write("You can close this tab. Your data is saved. To start the app again, open Portfolio Manager.bat.")
@@ -315,7 +334,7 @@ k.textContent = `(() => {
   const s = document.createElement("style");
   s.textContent = '[data-testid="stDialog"],[role="dialog"]{display:none!important}'
     + '.pm-bar{width:min(24rem,80%);height:.5rem;margin-top:.75rem;border-radius:.25rem;overflow:hidden;background:rgba(128,128,128,.25)}'
-    + '.pm-bar i{display:block;width:30%;height:100%;border-radius:.25rem;background:#1c83e1;animation:pm-move 1.6s ease-in-out infinite alternate}'
+    + '.pm-bar i{display:block;width:30%;height:100%;border-radius:.25rem;background:COLOR;animation:pm-move 1.6s ease-in-out infinite alternate}'
     + '@keyframes pm-move{from{margin-left:0}to{margin-left:70%}}'
     + '@media (prefers-reduced-motion:reduce){.pm-bar i{width:100%;animation:pm-fade 2s ease-in-out infinite alternate}}'
     + '@keyframes pm-fade{from{opacity:.35}to{opacity:.8}}';
@@ -359,7 +378,7 @@ k.textContent = `(() => {
   setTimeout(look, 700);
 })();`;
 d.body.appendChild(k);
-</script>""".replace("NEW", _new), height=1)
+</script>""".replace("NEW", _new).replace("COLOR", _primary_color()), height=1)
     quit_app.stop_soon(1.5, updates.INSTALL)
     st.stop()
 
@@ -374,16 +393,6 @@ if "updated" in st.query_params:  # the page opened again after an update
 FONT_SIZES = {"Small": 14, "Default": 16, "Large": 18, "Extra large": 20}
 
 
-# Theme colors: (light mode shade, dark mode shade). "Default" keeps Streamlit's own color.
-THEME_COLORS = {
-    "Default": None,
-    "Blue": ("#1f6feb", "#4c8dff"),
-    "Teal": ("#0e7c86", "#2bb3bf"),
-    "Green": ("#1a7f37", "#3fb950"),
-    "Purple": ("#7c4dcc", "#a07cf0"),
-    "Orange": ("#c2560c", "#f0883e"),
-    "Gray": ("#57606a", "#9aa4ae"),
-}
 THEMES = {"Use system default": "system", "Light": "light", "Dark": "dark"}
 
 
@@ -434,6 +443,8 @@ def _apply_appearance() -> None:
 
 
 _apply_appearance()
+# Bars in the theme color. Streamlit makes them blue
+st.html(f'<style>[data-testid="stProgress"] [role="progressbar"] > div > div {{ background-color: {_primary_color()} !important; }}</style>')
 
 MONEY = st.column_config.NumberColumn(format="dollar")
 PCT = st.column_config.NumberColumn(format="%.1f%%")
@@ -981,12 +992,6 @@ if st.query_params.get("go") in TAB_LINKS:  # the same fallback for links to a m
 def _hl_clear(target: str) -> None:
     if st.session_state.get("settings_hl") == target:
         del st.session_state["settings_hl"]
-
-
-def _primary_color() -> str:
-    dark = getattr(getattr(st.context, "theme", None), "type", None) == "dark"
-    shades = THEME_COLORS.get(db.get_setting("theme_color", "Default")) or ("#c53948", "#cf4250")
-    return shades[1 if dark else 0]
 
 
 def _hl(target: str):

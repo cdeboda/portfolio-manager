@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Bars use the theme color you choose in Appearance: savings goals, the update download and the page shown while an update installs.
+
 ## 1.15.4 (Dec 29)
 - **Changed:** The page shown while an update installs has a moving bar and the time so far. You see it from the next update on.
 
