@@ -3,6 +3,11 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **Changed:** Activity: *Possible repeats* in the type filter lists entries that are the same as another one, to check for trades that are in twice.
+- **Changed:** Settings > About: *Install update* asks in a popup over Settings.
+- **Changed:** Refresh prices: when Yahoo can't be reached, it says so after a few tries instead of trying every ticker.
+- **Fixed:** Account names with characters such as `$`, `*` or `<` now show as typed.
+- **Fixed:** Updates: when the temporary folder can't be used, the message now says so instead of blaming the backup.
 - **Fixed:** Updates: the empty temporary file left when the app is force-closed is now cleaned up at a later start.
 
 ## 1.15.0 (Dec 29)

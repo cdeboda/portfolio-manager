@@ -148,6 +148,12 @@ def test_the_update_is_handed_to_run_py(install, tmp_path, monkeypatch):
     assert not os.path.exists(work) and not left.exists() and fresh.exists()
 
 
+def test_a_temporary_folder_that_cannot_be_used_is_named(install, monkeypatch):
+    monkeypatch.setattr(updates, "_temp", lambda: "/nowhere/at/all")
+    with pytest.raises(updates.UpdateError, match="temporary folder"):
+        updates.hand_over(FILES)
+
+
 def test_the_check_at_the_start_runs_once_and_is_quiet(monkeypatch):
     calls = []
     monkeypatch.setattr(updates, "_at_start", {})

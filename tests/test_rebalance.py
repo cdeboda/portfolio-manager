@@ -356,6 +356,26 @@ def test_refresh_prices(tmp_path, monkeypatch):
     assert bad["updated"] == 0 and bad["error"]
 
 
+def test_prices_give_up_soon_when_yahoo_cannot_be_reached(tmp_path, monkeypatch):
+    from core import prices
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.replace_holdings(1, pd.DataFrame([{"symbol": f"T{i}", "shares": 1, "price": 5} for i in range(20)]))
+    asked, single = [], {}
+    monkeypatch.setattr(prices, "yf_setup", lambda: object())
+    monkeypatch.setattr(prices, "_batch_last_close", lambda yf, ids: {})
+    monkeypatch.setattr(prices, "_fetch_last_price", lambda yf, s: asked.append(s) or single.get(s))
+    res = prices.refresh_prices()
+    assert len(asked) == 3 and res["error"] and len(res["failed"]) == 20
+    single["T1"] = 6.0  # only the batch fails: every ticker is still looked up
+    asked.clear()
+    res = prices.refresh_prices()
+    assert len(asked) == 20 and res["updated"] == 1
+    monkeypatch.setattr(prices, "_batch_last_close", lambda yf, ids: {"T0": 5.5})
+    asked.clear()
+    assert prices.refresh_prices()["updated"] == 2 and len(asked) == 19
+
+
 def test_cash_needed_reaches_targets_without_selling():
     cur = pd.Series({"US Stocks": 7000.0, "Bonds": 3000.0})
     t = {"US Stocks": 50, "Bonds": 50}

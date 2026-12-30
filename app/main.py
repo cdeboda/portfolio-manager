@@ -4,6 +4,7 @@ Run:  streamlit run main.py
 """
 from __future__ import annotations
 
+import html
 import os
 import re
 import sqlite3
@@ -65,7 +66,6 @@ def md_text(text: str) -> str:
 def profile_link(pid: str, text: str) -> str:
     """A link that opens a profile in this tab. It loads the page again, so nothing typed or picked in one profile
     (Cash to add, a table being edited) can carry over to the other."""
-    import html
     return f'<a class="profile-link" href="?profile={pid}" target="_self">{html.escape(text).replace("$", "&#36;")}</a>'
 
 
@@ -225,6 +225,12 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer { gap: .2rem; }
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
     .st-key-about_version hr { margin: 0; }
+    /* The question before an update: a popup over Settings, in the dialog's own background color */
+    [role="dialog"]:has(.st-key-update_ask), [role="dialog"] *:has(.st-key-update_ask) { background-color: inherit; }
+    .st-key-update_ask { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1000;
+        width: min(30rem, 90%); padding: 1.25rem 1.5rem 1.5rem; background-color: inherit; border-radius: .75rem;
+        border: 1px solid rgba(128, 128, 128, .35); box-shadow: 0 0 0 200vmax rgba(0, 0, 0, .5); }
+    .st-key-update_ask::before { content: ""; position: fixed; inset: -200vmax; z-index: -1; }  /* nothing behind it can be clicked */
     .st-key-sidebar_version { flex-wrap: wrap; gap: .1rem .6rem; }
     .st-key-sidebar_version button { min-height: 0; padding: 0; opacity: 0.55; }
     .st-key-update_note button { opacity: 1; }
@@ -245,7 +251,6 @@ def tab_heading(text: str, account: str | None = None, select=None):
     With `select` (a function that draws the tab's account dropdown), the dropdown is pinned in the sticky
     header next to the title and its value is returned.
     """
-    import html
     import re as _re
     sub = f' <span class="tab-sub">· {html.escape(account)}</span>' if account else ""
     if select is None:
@@ -425,7 +430,6 @@ def money(x: float) -> str:
 
 def amount_note(text: str) -> str:
     """A caption (as HTML) with faded words and its dollar amounts, written {{$1.00}}, standing out."""
-    import html
     text = html.escape(text, quote=False).replace("$", r"\$")
     text = re.sub(r"\{\{(.*?)\}\}", r"</span><b class='amt'>\1</b><span class='dim'>", text)
     return f"<span class='dim'>{text}</span>"
@@ -573,7 +577,6 @@ def colored_change(text: str) -> str:
 
 def value_history_box(order: list[tuple[int, str]]) -> None:
     """Overview: total value over time, of every account or one (`order` = (id, name) as All accounts lists them)."""
-    import html
     import altair as alt
 
     with st.container(border=True, key="dsec_hist"):
@@ -642,7 +645,7 @@ def value_history_box(order: list[tuple[int, str]]) -> None:
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
-    st.caption(f"What your holdings in {scope_label} add up to by sector. Funds are split by their own sector mix; "
+    st.caption(f"What your holdings in {md_text(scope_label)} add up to by sector. Funds are split by their own sector mix; "
                "bonds, cash equivalents, crypto and commodities are their own rows. View only: no targets or trades.")
     h = holdings[holdings["account_id"].isin(accts["id"])]
     if h.empty or h["value"].sum() <= 0:
@@ -909,6 +912,7 @@ def _save_cfg(key: str, kind: str = "str") -> None:
 
 def _close_settings() -> None:
     st.session_state["settings_open"] = False
+    st.session_state.pop("update_confirm", None)
     st.session_state.pop("settings_hl", None)
 
 
@@ -1061,7 +1065,7 @@ def setup_steps() -> list[dict]:
              later_text="Once your holdings are in, give each ticker a group in [⚙️ Settings > Groups](?go=settings-groups). "
                         "Suggest groups can do most of it."),
         dict(key="targets", label="Set targets", done=bool(len(active)) and not no_targets, optional=False,
-             next="Set target percentages that add up to 100% for " + (", ".join(no_targets) or "each account")
+             next="Set target percentages that add up to 100% for " + (", ".join(md_text(x) for x in no_targets) or "each account")
                   + " on the [Targets tab](?go=tab-targets).",
              done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](?go=tab-targets).",
              later_text="Set target percentages that add up to 100% for each account on the [Targets tab](?go=tab-targets)."),
@@ -1984,6 +1988,21 @@ def _install_update(r: dict) -> None:
     st.rerun(scope="app")
 
 
+def _ask_install(r: dict, ver: str) -> None:
+    """The question in a popup over Settings. Streamlit can't open a second dialog, so this is a box that CSS lifts out."""
+    with st.container(key="update_ask"):
+        st.markdown(f"#### Install version {r['newest']}?")
+        st.markdown(f"The app downloads it from GitHub, backs up your data and starts again. Your data stays as it is. If the new version "
+                    f"doesn't start, {ver} is put back.")
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            st.button("Cancel", key="update_cancel", on_click=lambda: st.session_state.pop("update_confirm", None))
+            go = st.button("Install", type="primary", key="update_go")
+        if go:
+            for k in ("update_confirm", "update_error"):
+                st.session_state.pop(k, None)
+            _install_update(r)
+
+
 def _about_update() -> None:
     """The box with the version, "Check for updates" and "Install update"."""
     ver, built = app_version()
@@ -2017,22 +2036,13 @@ def _about_update() -> None:
         if r["notes"].strip():
             with st.expander(f"What's new since {ver}" if r["versions"] > 1 else f"What's new in {r['newest']}"):
                 st.markdown(r["notes"])
-        if st.session_state.get("update_confirm"):
-            st.markdown(f"Install version {r['newest']}? The app downloads it from GitHub, backs up your data and starts again. Your data "
-                        f"stays as it is. If the new version doesn't start, {ver} is put back.")
-            with st.container(horizontal=True):
-                go = st.button("Install", type="primary", key="update_go")
-                st.button("Cancel", key="update_cancel", on_click=lambda: st.session_state.pop("update_confirm", None))
-            if go:
-                st.session_state.pop("update_confirm", None)
-                st.session_state.pop("update_error", None)
-                _install_update(r)
-            return
         with st.container(horizontal=True, vertical_alignment="center"):
             if not r["why_not"]:
                 st.button("Install update", type="primary", disabled=not use_internet,
                           on_click=lambda: st.session_state.update(update_confirm=True))
             st.link_button("Open the download page", r["page"], type="tertiary", icon=":material/open_in_new:")
+        if st.session_state.get("update_confirm"):
+            _ask_install(r, ver)
         if r["why_not"]:
             st.caption(f"It can't be installed from here. {r['why_not']} The steps are under Updating in the readme below.")
 
@@ -2207,7 +2217,7 @@ with st.sidebar:
         with st.container(key=f"cashbox_{a.id}"):  # account name + clickable available cash on one line, box below
             has_amount = bool(st.session_state.get(f"dep_{a.id}"))
             n_col, c_col = st.columns([1, 2] if has_amount else [1, 1], vertical_alignment="center", gap="small")
-            n_col.markdown(f'<div class="cash-acct">{a.name} ($)</div>', unsafe_allow_html=True)
+            n_col.markdown(f'<div class="cash-acct">{html.escape(a.name)} ($)</div>', unsafe_allow_html=True)
             links = c_col.container(horizontal=True, horizontal_alignment="right", gap="small", key=f"cashlinks_{a.id}")
             links.button(
                 f"{money(float(a.cash or 0))} available", key=f"usecash_{a.id}", type="tertiary",
@@ -2218,7 +2228,7 @@ with st.sidebar:
                 links.button("Clear", key=f"clearcash_{a.id}", type="tertiary", on_click=_set_cash_to_add,
                              args=(a.id, 0.0), help="Sets the box below back to 0.")
             deposits[a.id] = st.number_input(
-                f"{a.name} ($)", min_value=0.0, step=100.0, key=f"dep_{a.id}", label_visibility="collapsed",
+                f"{md_text(a.name)} ($)", min_value=0.0, step=100.0, key=f"dep_{a.id}", label_visibility="collapsed",
             )
 
     st.divider()
@@ -2544,7 +2554,7 @@ with tab_dash:
             elif tg and value > 0:
                 n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
                 state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:green[On target]]"
-            st.subheader(f"{a.name} · {tax}{state}", anchor=False)
+            st.subheader(f"{md_text(a.name)} · {tax}{state}", anchor=False)
             add = float(deposits.get(a.id, 0.0))
             cash_note = f"Invested {{{{{money(value)}}}}} · Uninvested cash {{{{{money(float(a.cash or 0))}}}}} (not counted)"
             if add:
@@ -2643,7 +2653,7 @@ with tab_over:
         if _off:
             _pick = "" if st.session_state.get("dash_acct", ALL) == ALL else " (choose All accounts there)"
             _are = "1 account is" if len(_off) == 1 else f"{len(_off)} accounts are"
-            st.warning(f"{_are} out of balance: {', '.join(_off)}. "
+            st.warning(f"{_are} out of balance: {', '.join(md_text(x) for x in _off)}. "
                        f"See the suggested trades on the [Rebalance tab](?go=tab-rebalance){_pick}.")
         elif any(v["tg"] and float(v["cur"].sum()) > 0 and not v["no_price"] for v in per_acct.values()):
             st.caption(f"Every account with targets is within ±{threshold:g} pts. Trades are on the "
@@ -2909,13 +2919,14 @@ def _activity_tab() -> None:
     kind_pick, year_pick = "All types", "All years"
     kind_options = ["All types", *activity.TYPES]
     kind_options.insert(kind_options.index("sell") + 1, "no_gain")  # to find the ones to fill in
+    kind_options.append("repeats")
     if len(acts):
         for key, all_, options in (("act_type_pick", kind_pick, kind_options), ("act_year_pick", year_pick, ["All years", *years])):
             if st.session_state.get(key, all_) not in options:
                 st.session_state[key] = all_  # that year's last entry is gone, or another account was picked
         c1, c2, _ = st.columns([1.3, 1, 2])
         kind_pick = c1.selectbox("Show type", kind_options, key="act_type_pick", label_visibility="collapsed",
-                                 format_func=lambda k: "Sells with no realized gain" if k == "no_gain" else activity.TYPES.get(k, k))
+                                 format_func=lambda k: {"no_gain": "Sells with no realized gain", "repeats": "Possible repeats", **activity.TYPES}.get(k, k))
         year_pick = c2.selectbox("Show year", ["All years", *years], key="act_year_pick", label_visibility="collapsed")
     year = None if year_pick == "All years" else year_pick
     t = activity.totals(acts, year)
@@ -2980,6 +2991,13 @@ def _activity_tab() -> None:
             st.caption("Every sell has its realized gain.")
         else:
             st.caption("Type each sell's realized gain, negative for a loss. It leaves this list once it's saved.")
+    elif kind_pick == "repeats":
+        acts = activity.same_entries(acts)
+        if acts.empty:
+            st.caption("No entry is the same as another one.")
+        else:
+            st.caption("These have the same date, account, type, ticker, amount and shares as another entry. Check them with your broker: keep "
+                       "them if they really happened twice, or delete the extra one.")
     elif kind_pick != "All types":
         acts = acts[acts["type"] == kind_pick]
     if year_pick != "All years":
@@ -2987,7 +3005,7 @@ def _activity_tab() -> None:
     acts = acts.reset_index(drop=True)  # only what's shown is saved, so entries that are filtered out can't be lost
     flows = acts["type"].isin(list(activity.FLOWS))
     trade_cols = ["shares", "gain"] if kind_pick in (*activity.TRADES, "no_gain") or acts["type"].isin(activity.TRADES).any() else []
-    flow_cols = ["counts", "status"] if kind_pick == "All types" or kind_pick in activity.FLOWS else []
+    flow_cols = ["counts", "status"] if kind_pick in ("All types", *activity.FLOWS) else []
     shown = pd.DataFrame({
         "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),
         "amount": acts["amount"].astype(float), "symbol": acts["symbol"], "note": acts["note"],
@@ -3089,7 +3107,7 @@ with tab_targets:
         labels = e["Group"] if target_by == "group" else e["Ticker"].astype(str).str.strip().str.upper()
         tg = dict(zip(labels, e["Target %"].fillna(0)))
         (db.save_targets if target_by == "group" else db.save_ticker_targets)(scope, tg)
-        return f"Targets saved for {scope_label}."
+        return f"Targets saved for {md_text(scope_label)}."
 
     pct_col = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.5, format="%.1f")
     # Read-only Current %: today's mix in this account (or all accounts for Combined targets).
@@ -3131,7 +3149,7 @@ with tab_targets:
     total = float(t_edit["Target %"].fillna(0).sum())
     st.caption(f"Total: {total:.1f}%. Changes save automatically once the total is 100%.")
     if copy_from != "(no)":
-        if st.button(f"Use {copy_from}'s targets for {scope_label}", type="primary",
+        if st.button(f"Use {md_text(copy_from)}'s targets for {md_text(scope_label)}", type="primary",
                      disabled=(total > 0 and abs(total - 100) > 0.01)):
             st.toast(_save_targets(t_edit), icon="✅")
             st.session_state.pop("copy_from_sel", None)

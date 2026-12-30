@@ -220,13 +220,15 @@ def unpack(raw: bytes, top: str) -> dict[str, bytes]:
 
 def hand_over(files: dict[str, bytes]) -> None:
     """Save the update where run.py finds it. The app must stop after this, with INSTALL as its exit code."""
-    work = tempfile.mkdtemp(prefix=OLD, dir=_temp())
+    work = ""
     try:
+        work = tempfile.mkdtemp(prefix=OLD, dir=_temp())
         _write(files, os.path.join(work, "new"))
         with open(os.environ[HANDOVER], "w", encoding="utf-8") as handle:
             handle.write(work)
     except OSError as error:
-        shutil.rmtree(work, ignore_errors=True)
+        if work:
+            shutil.rmtree(work, ignore_errors=True)
         raise UpdateError(f"Couldn't save the update in the temporary folder ({error.strerror or error}). Nothing was changed.")
 
 

@@ -208,6 +208,15 @@ def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, 
                    shares if kind in TRADES else None, gain if kind == "sell" else None))
 
 
+def same_entries(acts: pd.DataFrame) -> pd.DataFrame:
+    """Entries that are the same as another one in every way that counts, side by side. Equal rows in one file are all kept,
+    as they can be real (two equal buys on one day), so these are only shown."""
+    same = acts.assign(symbol=acts["symbol"].fillna(""), amount=acts["amount"].astype(float).round(2), shares=acts["shares"].astype(float).round(6))
+    cols = ["day", "account_id", "type", "symbol", "amount", "shares"]
+    same = same[same.duplicated(cols, keep=False)].sort_values([*cols, "id"], ascending=[False] + [True] * len(cols))
+    return acts.loc[same.index]
+
+
 def totals(df: pd.DataFrame, year: int | None) -> dict[str, float]:
     """{type: total} for one year, or all of them (None)."""
     y = df[df["day"].str.startswith(f"{year}-")] if len(df) and year else df

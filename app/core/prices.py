@@ -60,6 +60,22 @@ def _batch_last_close(yf, symbols: list[str]) -> dict[str, float]:
     return {str(k): float(v) for k, v in last.items() if pd.notna(v) and v > 0}
 
 
+def _one_by_one(yf, stop_early: bool):
+    """The lookup for tickers the batch had no price for. When it had none at all, Yahoo probably can't be reached: then the
+    first few decide, instead of waiting for every ticker."""
+    tried, found = 0, False
+
+    def fetch(symbol: str) -> float | None:
+        nonlocal tried, found
+        if stop_early and not found and tried >= 3:
+            return None
+        tried += 1
+        price = _fetch_last_price(yf, symbol)
+        found = found or bool(price)
+        return price
+    return fetch
+
+
 def refresh_prices(fetch=None) -> dict:
     """Update every held ticker's price. Returns {'updated', 'total', 'failed', 'error', 'kept', 'coins'}.
 
@@ -89,7 +105,7 @@ def refresh_prices(fetch=None) -> dict:
             return {"updated": 0, "total": len(syms), "failed": syms, "kept": [], "coins": [],
                     "error": "The Yahoo Finance library is missing. Download the full app zip again to get it."}
         quotes = _batch_last_close(yf, all_ids) if all_ids else {}
-        fetch = lambda s: _fetch_last_price(yf, s)  # noqa: E731
+        fetch = _one_by_one(yf, stop_early=not quotes)
     prices, kept, coins = {}, [], []
     for s in syms:
         for c in cands[s]:

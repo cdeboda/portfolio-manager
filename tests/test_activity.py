@@ -609,3 +609,19 @@ def test_the_same_sell_with_a_moved_date_gives_its_gain(app):
     assert got[("2026-01-08", "BND")] == 9  # one that's there isn't changed
     activity.answer_repeats(ask, False)  # already answered
     assert len(activity.entries()) == 4
+
+
+def test_same_entries_are_found_and_deleting_one_empties_the_list(app):
+    for shares in (1, 1, 2):
+        activity.add("2026-01-05", 1, "buy", 50, "VTI", shares=shares)
+    activity.add("2026-01-05", 2, "buy", 50, "VTI", shares=1)
+    for amount in (0.01, 0.01, 0.02):
+        activity.add("2026-01-06", 1, "interest", amount)
+    e = activity.entries()
+    same = activity.same_entries(e)
+    assert list(same["type"]) == ["interest", "interest", "buy", "buy"] and set(same["amount"]) == {0.01, 50}
+    acts = same[same["type"] == "buy"]
+    activity.save(acts[activity.COLUMNS], acts[activity.COLUMNS].iloc[1:])
+    left = activity.entries()
+    assert len(left) == len(e) - 1 and list(activity.same_entries(left)["type"]) == ["interest", "interest"]
+    assert activity.same_entries(left.iloc[:0]).empty
