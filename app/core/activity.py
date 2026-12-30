@@ -255,6 +255,40 @@ def recent_trades(days: int = 30, today: date | None = None) -> list[dict]:
                                            "AND symbol IS NOT NULL AND day >= ? ORDER BY day", (since,))]
 
 
+def newer_trades(days: dict[int, str]) -> dict[int, list[dict]]:
+    """{account id: its buys and sells dated after its day in `days`, oldest first}: its shares may not include them yet."""
+    out: dict[int, list[dict]] = {}
+    with db.connect() as c:
+        for r in c.execute("SELECT account_id, type, symbol, day FROM activity WHERE hidden = 0 AND type IN ('buy', 'sell') "
+                           "AND day > ? ORDER BY day, id", (min(days.values(), default="9999"),)):
+            if r["day"] > days.get(r["account_id"], "9999"):
+                out.setdefault(r["account_id"], []).append(dict(r))
+    return out
+
+
+def dividend_income(df: pd.DataFrame, by: str, year: int | None = None, today: date | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Dividends for the chart (label, amount) and who paid them (symbol, amount, share in %, biggest first).
+
+    By "Months": the months of `year`, or the last 12 without one. By "Years": every year since the first dividend.
+    Months or years without any are there too, as 0."""
+    now = today or date.today()
+    d = df[df["type"] == "dividend"] if len(df) else df
+    if by == "Years":
+        first = min([int(x[:4]) for x in d["day"]] + [now.year])
+        labels = {str(y): str(y) for y in range(first, now.year + 1)}
+    else:
+        last = pd.Period(f"{year}-12" if year else f"{now:%Y-%m}", "M")
+        labels = {str(last - i): f"{last - i:%b}" if year else f"{last - i:%b %Y}" for i in range(11, -1, -1)}
+    size = len(next(iter(labels)))
+    d = d[d["day"].str[:size].isin(labels)] if len(d) else d
+    sums = d["amount"].astype(float).groupby(d["day"].str[:size]).sum() if len(d) else {}
+    bars = pd.DataFrame({"label": list(labels.values()), "amount": [float(sums.get(k, 0.0)) for k in labels]})
+    payers = (d["amount"].astype(float).groupby(d["symbol"].fillna("No ticker")).sum().sort_values(ascending=False, kind="stable")
+              if len(d) else pd.Series(dtype=float))
+    total = float(payers.sum())
+    return bars, pd.DataFrame({"symbol": list(payers.index), "amount": list(payers), "share": [v / total * 100 if total else 0.0 for v in payers]})
+
+
 def dividends(account_id: int) -> dict[str, float]:
     """{ticker: dividends recorded in this account}"""
     with db.connect() as c:

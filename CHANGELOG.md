@@ -3,6 +3,8 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **New:** The Rebalance tab shows when each account's holdings were last updated, and warns you when the Activity tab has newer buys or sells, as the suggestions could then be wrong.
+- **New:** Dividend income on the Activity tab: a chart by month or year, with your top payers. It follows the account and year chosen there.
 - **Changed:** The savings goal bars are always blue, as red or green could look like a loss or a gain. The update bars keep the theme color.
 - **Changed:** When an update has a newer Python, the second download says "Download 2 of 2". The installing page says how long it usually takes. You see both from the next update on.
 - **Fixed:** After restoring a backup, automatic import could read the files in the import folder again and replace what was just restored. They're now left alone until they change or you choose Import now.

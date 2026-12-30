@@ -652,3 +652,51 @@ def test_same_entries_are_found_and_deleting_one_empties_the_list(app):
     left = activity.entries()
     assert len(left) == len(e) - 1 and list(activity.same_entries(left)["type"]) == ["interest", "interest"]
     assert activity.same_entries(left.iloc[:0]).empty
+
+
+def test_trades_newer_than_the_holdings(app):
+    h = pd.DataFrame([dict(symbol="VTI", shares=10, price=100, avg_cost=90)])
+    db.replace_holdings(1, h)
+    assert db.holdings_days()[1] == TODAY
+
+    def held(day):
+        db.set_setting("holdings_day:1", day)
+        return db.holdings_days()
+
+    activity.add("2026-01-05", 1, "buy", 100, "VTI", shares=1)
+    activity.add("2026-01-07", 1, "sell", 50, "BND", shares=1)
+    activity.add("2026-01-08", 1, "dividend", 5, "VTI")  # not a trade
+    activity.add("2026-01-09", 2, "buy", 100, "VTI", shares=1)  # an account never updated has nothing to compare with
+    days = {1: held("2026-01-05")[1]}
+    assert {k: [(t["type"], t["symbol"]) for t in v] for k, v in activity.newer_trades(days).items()} == {1: [("sell", "BND")]}
+    assert len(activity.newer_trades({1: "2026-01-04"})[1]) == 2 and activity.newer_trades({1: "2026-01-07"}) == {} == activity.newer_trades({})
+
+    # a new price, average cost or cash doesn't make the shares newer; an import does, also with the same shares
+    db.replace_holdings(1, h.assign(price=120, avg_cost=95))
+    activity.add("2026-01-06", 1, "deposit", 10, move_cash=True)
+    assert db.holdings_days()[1] == "2026-01-05"
+    db.replace_holdings(1, h, fill_missing=True)
+    assert db.holdings_days()[1] == TODAY
+    held("2026-01-05")
+    db.replace_holdings(1, h.assign(shares=11))
+    assert db.holdings_days()[1] == TODAY
+
+
+def test_dividend_income(app):
+    for day, kind, amount, sym in (("2024-12-30", "dividend", 10, "VTI"), ("2025-03-05", "dividend", 20, "BND"), ("2025-03-20", "dividend", 5, "VTI"),
+                                   ("2025-12-31", "dividend", 40, "VTI"), ("2026-02-01", "dividend", 60, None), ("2026-02-02", "interest", 99, None)):
+        activity.add(day, 1, kind, amount, sym)
+    e, today = activity.entries(), date(2026, 2, 15)
+
+    def got(by, year=None):
+        bars, payers = activity.dividend_income(e, by, year, today)
+        return {k: v for k, v in zip(bars["label"], bars["amount"]) if v}, len(bars), dict(zip(payers["symbol"], payers["amount"]))
+
+    # Mar 2025 to Feb 2026 without a year, so Dec 2024 is out
+    assert got("Months") == ({"Mar 2025": 25, "Dec 2025": 40, "Feb 2026": 60}, 12, {"No ticker": 60, "VTI": 45, "BND": 20})
+    assert got("Months", 2025) == ({"Mar": 25, "Dec": 40}, 12, {"VTI": 45, "BND": 20})
+    assert got("Months", 2023) == ({}, 12, {})
+    assert got("Years") == ({"2024": 10, "2025": 65, "2026": 60}, 3, {"No ticker": 60, "VTI": 55, "BND": 20})
+    assert round(activity.dividend_income(e, "Months", 2025, today)[1]["share"].sum(), 6) == 100
+    empty = activity.dividend_income(activity.entries(3), "Years", None, today)
+    assert list(empty[0]["label"]) == ["2026"] and empty[1].empty

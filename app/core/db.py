@@ -396,6 +396,20 @@ def holdings_df(account_id: int | None = None) -> pd.DataFrame:
     return df
 
 
+def _note_holdings(c, account_id: int) -> None:
+    """Remember that an account's shares were imported or changed today (account_updates also counts cash)."""
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, date('now', 'localtime'))", (f"holdings_day:{account_id}",))
+
+
+def holdings_days() -> dict[int, str]:
+    """{account id: the day its shares were last imported or changed}. Until that's known, the last day anything in it was."""
+    with connect() as c:
+        days = {int(r["account_id"]): r["d"] for r in c.execute("SELECT account_id, MAX(day) AS d FROM account_updates GROUP BY account_id")}
+        for r in c.execute("SELECT key, value FROM settings WHERE key LIKE 'holdings_day:%'"):
+            days[int(r["key"].split(":")[1])] = r["value"]
+    return days
+
+
 def replace_holdings(account_id: int, df: pd.DataFrame, fill_missing: bool = False) -> int:
     """Replace every holding in one account with the rows in df (symbol, shares, price, avg_cost).
 
@@ -408,6 +422,9 @@ def replace_holdings(account_id: int, df: pd.DataFrame, fill_missing: bool = Fal
             rows = [_fill_from_saved(c, account_id, r) for r in rows]
         if cash is not None:
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
+        had = {r["symbol"]: r["shares"] for r in c.execute("SELECT symbol, shares FROM holdings WHERE account_id = ?", (account_id,))}
+        if fill_missing or had != {r[0]: r[1] for r in rows}:  # an import, or an edit of more than prices and costs
+            _note_holdings(c, account_id)
         c.execute("DELETE FROM holdings WHERE account_id = ?", (account_id,))
         c.executemany(
             "INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)",
@@ -444,6 +461,8 @@ def upsert_holdings(account_id: int, df: pd.DataFrame) -> int:
                avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)""",
             [(account_id, *r) for r in rows],
         )
+        if rows:
+            _note_holdings(c, account_id)
     return len(rows)
 
 
@@ -858,6 +877,8 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
                    ON CONFLICT(account_id, symbol) DO UPDATE SET shares=excluded.shares, price=excluded.price,
                    avg_cost=COALESCE(excluded.avg_cost, holdings.avg_cost)"""
             c.executemany(sql, [(aid, *r) for r in rows])
+            if rows:
+                _note_holdings(c, aid)
             moved += len(ids)
             c.executemany("DELETE FROM pending_holdings WHERE id = ?", [(int(i),) for i in ids])
         if by_acct:  # these accounts now hold rows from the latest import too
