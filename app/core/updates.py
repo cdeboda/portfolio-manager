@@ -49,6 +49,7 @@ DOWNLOAD = "https://github.com/%s/releases/download/v%s/%s"
 ZIPS = {"app-only": "Portfolio-Manager-App-Update-%s.zip", "full": "Portfolio-Manager-Windows-%s.zip"}
 MAX_ANSWER, MAX_ZIP, MAX_FILES = 5_000_000, 200_000_000, 700_000_000
 OURS = ("app", "python")  # an update makes these folders exactly like the release
+CHANGES = ("- **New:**", "- **Changed:**", "- **Fixed:**")
 NEVER = ("data", "backups")
 NEEDED = {"app/main.py", "app/run.py", "app/VERSION.txt", "app/PYTHON.txt"}
 TOP = "Portfolio Manager/"  # the folder inside the full zip
@@ -124,7 +125,7 @@ def check(root: str, version: str) -> dict:
         release, newest = found[0][1], _version(found[0][1])
         newer = [r for parts, r in found if parts > _parts(version)]
         # Only the list of changes. A release also says things for people who read it on GitHub.
-        notes = {_version(r): "\n".join(x for x in str(r.get("body") or "").splitlines() if x.startswith("- ")) for r in newer}
+        notes = {_version(r): "\n".join(x for x in str(r.get("body") or "").splitlines() if x.startswith(CHANGES)) for r in newer}
         why = cant_install(root) or ("" if _sha(release, "app-only") else "This release has no zip that the app can install.")
         return {"newest": newest, "newer": bool(newer), "date": str(release.get("published_at") or "")[:10],
                 "notes": "\n".join("#### %s\n%s" % item for item in notes.items()) if len(notes) > 1 else notes.get(newest, ""),

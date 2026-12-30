@@ -51,7 +51,7 @@ def install(tmp_path, monkeypatch):
 def test_check_compares_numbers_and_collects_what_is_new(install):
     root, web, publish = install
     zips = dict(app=zipped(FILES))
-    publish([release("2.10.0", "- **New:** ten\nFull zip: elsewhere", **zips), release("2.9.0", "- **Fixed:** nine", **zips), release("2.8.0", **zips)])
+    publish([release("2.10.0", "- **New:** ten\n- **Updating:** by hand", **zips), release("2.9.0", "- **Fixed:** nine", **zips), release("2.8.0", **zips)])
     r = updates.check(root, "2.8.0")
     assert (r["newest"], r["newer"], r["versions"], r["date"], r["why_not"]) == ("2.10.0", True, 2, "2099-01-01", "")
     assert r["notes"] == "#### 2.10.0\n- **New:** ten\n#### 2.9.0\n- **Fixed:** nine"
