@@ -172,19 +172,21 @@ def _sticky_tabs_css() -> None:
     /* Holdings: the table's own toolbar opens left of the Columns menu, not over it, and without its own column button */
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbar"] { right: 8.5rem; }
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbarButton"]:has([aria-label="Show/hide columns"]) { display: none; }
-    .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
+    .st-key-fold_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the account picker */
     /* Rebalance: each account's status sits at the right end of its heading bar */
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > span { white-space: nowrap; }
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: center; width: 100%; }  /* the links to their settings, at the right */
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a { font-size: 0.7em; text-decoration: none; opacity: 0.7; }
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a:hover { opacity: 1; }
-    .st-key-dsec_hist [data-testid="stHeading"] h3 .stMarkdownColoredText { font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; }  /* account shown, faded like the tab headings */
+    /* Overview: the boxes that fold have titles like the other boxes' headings */
+    [class*="st-key-fold_"] summary [data-testid="stMarkdownContainer"] p { font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
+    .st-key-fold_hist summary p::after { font-weight: 400; font-size: 0.72em; opacity: 0.65; }  /* account shown, faded like the tab headings */
     /* Changes in value: increases green, decreases red (mixed with the text color so they read well in light and dark) */
     .chg-up { color: color-mix(in srgb, #16a34a 70%, currentColor) !important; }
     .chg-down { color: color-mix(in srgb, #ef4444 70%, currentColor) !important; }
     /* faded lines with a change in them: fade the text, not the whole line, so the colored change stays clear */
-    [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
+    :is([class*="st-key-dsec_"], .st-key-fold_hist) [data-testid="stCaptionContainer"]:has(> p > .chg-up, > p > .chg-down) { opacity: 1; color: color-mix(in srgb, currentColor 60%, transparent); }
     /* savings goals and Rebalance: the amounts keep the full text color, the words around them are faded */
     [class*="st-key-dsec_"] [data-testid="stCaptionContainer"]:has(.amt) { opacity: 1; color: inherit; }
     .amt { font-weight: 600; }
@@ -605,16 +607,25 @@ def colored_change(text: str) -> str:
     return f"<span class='{cls}'>{text.replace('<', '&lt;')}</span>"
 
 
+def fold_box(label: str, key: str, start_open: bool):
+    """Overview: a box that opens and closes with a click on its title. How it was left is remembered (setting "<key>_open")."""
+    if key not in st.session_state:
+        st.session_state[key] = _flag(f"{key}_open", "1" if start_open else "0")
+    return st.expander(label, key=key, on_change=lambda: db.set_setting(f"{key}_open", "1" if st.session_state[key] else "0"))
+
+
 def value_history_box(order: list[tuple[int, str]]) -> None:
     """Overview: total value over time, of every account or one (`order` = (id, name) as All accounts lists them)."""
     import altair as alt
 
-    with st.container(border=True, key="dsec_hist"):
-        names = dict(order)
-        if st.session_state.get("hist_acct") not in [ALL, *names.values()]:
-            st.session_state.pop("hist_acct", None)
-        _shown = st.session_state.get("hist_acct", ALL)
-        st.subheader(f"Value over time :gray[· {_shown.replace(']', '\\]')}]")  # the account shown, faded like the tab headings
+    names = dict(order)
+    if st.session_state.get("hist_acct") not in [ALL, *names.values()]:
+        st.session_state.pop("hist_acct", None)
+    _shown = st.session_state.get("hist_acct", ALL)
+    # The account shown, after the title. Not in the title itself: Streamlit takes a new title for a new box, and closes it.
+    _css = "".join(ch if ch.isalnum() and ch.isascii() else f"\\{ord(ch):x} " for ch in f" · {_shown}")
+    st.html(f"<style>.st-key-fold_hist summary p::after {{ content: '{_css}'; }}</style>")
+    with fold_box("Value over time", "fold_hist", True):
         hist = db.history_df()
         days = hist["day"].nunique() if len(hist) else 0
         if days < 2:
@@ -683,7 +694,7 @@ def dividend_box(order: list[tuple[int, str]]) -> None:
         return
     import altair as alt
 
-    with st.expander("Dividend income", key="div_box"):
+    with fold_box("Dividend income", "fold_div", False):
         with st.container(horizontal=True, vertical_alignment="center"):
             by = st.segmented_control("Show dividends by", ["Months", "Years"], default="Months", key="div_by", required=True,
                                       label_visibility="collapsed") or "Months"
