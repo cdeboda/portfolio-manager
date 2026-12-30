@@ -31,7 +31,7 @@ To update by hand, or from a version before 1.15.0:
 2. Delete the `app` folder, and `update-unfinished.txt` if it's there. Keep the `data` folder.
 3. Unzip the app update from the [Releases page](https://github.com/cdeboda/portfolio-manager/releases) into this folder and let it replace the files it contains.
 
-If the app still doesn't start, unzip the newest full zip somewhere else and replace the `app` and `python` folders with the ones in it.
+If the app still doesn't start, unzip the newest full zip somewhere else and replace the `app` and `python` folders with the ones in it. Delete the old folders first: files left from an older version could be used instead of the new ones.
 
 ## Setting it up from GitHub
 
@@ -93,7 +93,7 @@ The **Getting started** steps above the tabs walk you through this and check eac
 
 ## Building the Windows app
 
-`tools/build.sh` makes both zips in `dist/` from this repository: it downloads the Windows Python from NuGet, installs the exact packages in `tools/requirements-windows.txt`, trims what the app doesn't use, precompiles it, and adds the app. Run it on Linux or macOS with Python 3.13. Add `--with-readme` or `--with-bat` to put those files in the update zip when they changed. Your data folder is never included.
+`tools/build.sh` makes both zips in `dist/` from this repository: it downloads the Windows Python from NuGet, installs the exact packages in `tools/requirements-windows.txt`, trims what the app doesn't use, precompiles it, removes the libraries' source (`.py`) that isn't needed after that, and adds the app. Run it on Linux or macOS with Python 3.13. Add `--with-readme` or `--with-bat` to put those files in the update zip when they changed. Your data folder is never included.
 
 ## Tests
 

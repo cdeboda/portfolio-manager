@@ -278,9 +278,11 @@ def cmd_zips(a) -> None:
     tag, digest = last_full(a.commit, version)
     changed = git("diff", "--name-only", tag, a.commit).decode().splitlines()
     rebuild = {"tools/build.sh", "tools/requirements-windows.txt"} & set(changed)
-    need(not rebuild, f"{', '.join(sorted(rebuild))} changed since {tag}: build the full zip with tools/build.sh")
+    need(a.built or not rebuild, f"{', '.join(sorted(rebuild))} changed since {tag}: make a full zip with tools/build.sh, "
+                                 "give it with --built, and publish the full zip this makes too")
     ZIPS.mkdir(parents=True, exist_ok=True)
-    base = released_zip(tag, digest)
+    base = a.built or released_zip(tag, digest)
+    source = "the zip from tools/build.sh" if a.built else tag
     mark = python_mark(*(git("cat-file", "blob", f"{a.commit}:tools/{n}") for n in ("build.sh", "requirements-windows.txt")))
     need(files["app/PYTHON.txt"].decode().strip() == mark, f"app/PYTHON.txt must say: {mark}")
     stamp = time.gmtime(int(git("show", "-s", "--format=%ct", a.commit)))[:6]  # the same commit gives the same zip
@@ -307,7 +309,7 @@ def cmd_zips(a) -> None:
     with zipfile.ZipFile(base) as o, zipfile.ZipFile(full) as f, zipfile.ZipFile(update) as u:
         def python_files(z):
             return sorted((i.filename, i.file_size, i.CRC) for i in z.infolist() if i.filename.startswith(TOP + "python/"))
-        need(python_files(o) and python_files(o) == python_files(f), "python\\ differs from the last release")
+        need(python_files(o) and python_files(o) == python_files(f), f"python\\ differs from {source}")
         others = {n: f.read(n) for n in f.namelist() if not n.startswith(TOP + "python/")}
         updates = {n: u.read(n) for n in u.namelist()}
         need(len(set(f.namelist())) == len(f.namelist()), "The full zip has a file twice")
@@ -316,10 +318,10 @@ def cmd_zips(a) -> None:
         need(all(files.get(n) == c for n, c in updates.items()), "The update zip doesn't match the commit")
         before = {n: o.read(n) for n in o.namelist() if not n.startswith(TOP + "python/")}
         kept = {n: c for n, c in before.items() if not n.startswith(TOP + "app/") or n in others}
-        need({**kept, **{TOP + n: c for n, c in updates.items()}} == others, f"{tag} plus the update zip isn't the full zip")
+        need({**kept, **{TOP + n: c for n, c in updates.items()}} == others, f"{source} plus the update zip isn't the full zip")
         problems = personal_data({**others, **{"update zip " + n: c for n, c in updates.items()}}, a.install)
         need(not problems, "Personal data check:\n  " + "\n  ".join(problems))
-        print(f"Zips for {version} ({git('rev-parse', a.commit).decode().strip()}), python\\ the same as {tag}, no personal data found")
+        print(f"Zips for {version} ({git('rev-parse', a.commit).decode().strip()}), python\\ the same as {source}, no personal data found")
         print("Update zip has app\\ and " + ", ".join(n for n in updates if not n.startswith("app/")))
     for p in (update, full):
         print(f"{p.name}  {p.stat().st_size:,} bytes  sha256 {sha256(p)}")
@@ -471,6 +473,8 @@ def main() -> int:
         if name not in ("setup", "test"):
             p.add_argument("--install", type=lambda x: Path(x).resolve(), required=True, help="the installed Portfolio Manager folder")
             p.add_argument("--commit", default="HEAD")
+        if name == "zips":
+            p.add_argument("--built", type=lambda x: Path(x).resolve(), help="a full zip from tools/build.sh, when python\\ changed")
     a = parser.parse_args()
     try:
         if "install" in a:
