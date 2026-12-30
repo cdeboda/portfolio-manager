@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## 1.15.5 (Dec 29)
 - **Changed:** Bars use the theme color you choose in Appearance: savings goals, the update download and the page shown while an update installs.
+- **Fixed:** Cancel didn't stop an update once the download had started. The progress bar now takes the place of the buttons, and Esc stops the update.
 
 ## 1.15.4 (Dec 29)
 - **Changed:** The page shown while an update installs has a moving bar and the time so far. You see it from the next update on.

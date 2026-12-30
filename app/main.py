@@ -1990,9 +1990,9 @@ def _release() -> dict | None:
     return st.session_state.get("release") or updates.found()
 
 
-def _install_update(r: dict) -> None:
-    """Download and check the update, back up the data, and leave the rest to run.py."""
-    bar, last = st.progress(0.0, "Asking GitHub"), {"text": "", "time": 0.0}
+def _install_update(r: dict, bar) -> None:
+    """Download and check the update, back up the data, and leave the rest to run.py. bar shows how far it is."""
+    last = {"text": "", "time": 0.0}
 
     def told(text: str, share: float) -> None:
         now, kind = time.monotonic(), text.split(":")[0]
@@ -2019,16 +2019,24 @@ def _install_update(r: dict) -> None:
 def _ask_install(r: dict, ver: str) -> None:
     """The question in a popup over Settings. Streamlit can't open a second dialog, so this is a box that CSS lifts out."""
     with st.container(key="update_ask"):
-        st.markdown(f"#### Install version {r['newest']}?")
-        st.markdown(f"The app downloads it from GitHub, backs up your data and starts again. Your data stays as it is. If the new version "
-                    f"doesn't start, {ver} is put back.")
-        with st.container(horizontal=True, horizontal_alignment="right"):
-            st.button("Cancel", key="update_cancel", on_click=lambda: st.session_state.pop("update_confirm", None))
-            go = st.button("Install", type="primary", key="update_go")
+        box = st.empty()
+        with box.container():
+            st.markdown(f"#### Install version {r['newest']}?")
+            st.markdown(f"The app downloads it from GitHub, backs up your data and starts again. Your data stays as it is. If the new version "
+                        f"doesn't start, {ver} is put back.")
+            with st.container(horizontal=True, horizontal_alignment="right"):
+                st.button("Cancel", key="update_cancel", on_click=lambda: st.session_state.pop("update_confirm", None))
+                go = st.button("Install", type="primary", key="update_go")
         if go:
             for k in ("update_confirm", "update_error"):
                 st.session_state.pop(k, None)
-            _install_update(r)
+            # The buttons go away: Streamlit runs a click in a dialog only after this has finished, so Cancel couldn't stop it.
+            # Closing Settings does.
+            with box.container():
+                st.markdown(f"#### Getting version {r['newest']}")
+                st.markdown("Keep this page open. If you press Esc, it stops and nothing is installed.")
+                bar = st.progress(0.0, "Asking GitHub")
+            _install_update(r, bar)
 
 
 def _about_update() -> None:
