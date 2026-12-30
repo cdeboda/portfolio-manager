@@ -102,6 +102,6 @@ pip install pytest
 python -m pytest -q
 ```
 
-`tools/update_check.py` tries *Install update* on a pretend install with made-up releases, including ones that fail. `app/PYTHON.txt` says which Python the app needs; `tools/release.py zips` says what to put there when it no longer matches.
+`tools/update_check.py` tries *Install update* on a pretend install. It always tries the update from the last release to this version. When the bundled Python or anything about updating changed, it adds made-up releases, including ones that fail. `app/PYTHON.txt` says which Python the app needs; `tools/release.py zips` says what to put there when it no longer matches.
 
 This is a planning tool, not tax or investment advice. Check gains, lots and holding periods in your brokerage before selling in a taxable account.

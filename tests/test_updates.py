@@ -240,3 +240,30 @@ def test_python_txt_matches_the_bundled_python():
     spec.loader.exec_module(tool)
     mark = tool.python_mark(*((REPO / "tools" / n).read_bytes() for n in ("build.sh", "requirements-windows.txt")))
     assert (REPO / "app" / "PYTHON.txt").read_text().strip() == mark
+
+
+def test_update_check_picks_what_to_try(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    import update_check as tool
+    files = {p.relative_to(REPO).as_posix(): p.read_bytes() for p in (REPO / "app").rglob("*") if p.is_file() and "__pycache__" not in p.parts}
+    files[tool.BAT] = (REPO / tool.BAT).read_bytes()
+    main = files["app/main.py"]
+
+    def pick(**change):
+        return tool.kind_of_change(files, {**files, **change})
+
+    assert pick() == "real"
+    assert pick(**{"app/main.py": main + b"\nx = 1\n", "app/core/sectors.py": b"x", "app/VERSION.txt": b"9.9.9"}) == "real"
+    assert pick(**{n: c.replace(b"\r\n", b"\n") for n, c in files.items()}) == "real"  # only the line endings differ
+    assert pick(**{"app/PYTHON.txt": b"3.99 x"}) == "python"
+    assert pick(**{"app/PYTHON.txt": b"3.99 x", "app/run.py": b"x"}) == "all"
+    assert tool.UPDATER <= files.keys()  # a renamed file would never count as changed
+    for name in tool.UPDATER:
+        assert pick(**{name: files[name] + b"#"}) == "all", name
+    for text in (b"Getting version", b"Installing version", b"is installed. What's new is in", b"-200vmax", b"Asking GitHub",
+                 b"Check when the app starts"):
+        assert text in main and pick(**{"app/main.py": main.replace(text, b"Other words")}) == "all", text
+    names = {getattr(part, "name", "") for part in tool.ast.parse(main).body}
+    assert tool.SCREENS <= names
+    for word in tool.SCREEN_WORDS:
+        assert word.encode() in main
