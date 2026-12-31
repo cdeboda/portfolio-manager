@@ -198,6 +198,12 @@ def _sticky_tabs_css() -> None:
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
     [data-testid="stLayoutWrapper"]:has(> .st-key-settings_links),
     [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) { display: none; }
+    @media (max-width: 1100px) {  /* a narrow window: less empty space at the sides */
+        [data-testid="stMainBlockContainer"] { padding-left: 2rem; padding-right: 2rem; }
+    }
+    /* A big amount gets smaller in a narrow box, so it isn't cut off */
+    [data-testid="stMetric"] { container-type: inline-size; }
+    [data-testid="stMetricValue"] { font-size: min(2.25rem, 15cqw); }
     /* Getting started steps above the tabs */
     .st-key-getting_started { border: 1px solid rgba(128, 128, 128, .3); border-radius: .7rem;
         padding: .6rem .9rem .2rem; margin-bottom: .4rem; }
@@ -209,6 +215,8 @@ def _sticky_tabs_css() -> None:
     [class*="st-key-gstep_"][class*="_on_"] button { outline: 2px solid currentColor; outline-offset: -1px; opacity: 1; }
     [class*="st-key-gstep_"][class*="_on_"] button p { font-weight: 600; }
     .st-key-gs_steps { flex-wrap: wrap; row-gap: .35rem; }
+    [data-testid="stColumn"]:has(.st-key-gs_hide) { flex: 0 0 auto; width: auto; min-width: max-content; }
+    [data-testid="stColumn"]:has(.st-key-gs_hide) * { overflow: visible; text-overflow: clip; }
     .st-key-gs_back button { min-height: 0; padding: 0; font-size: .85rem; }
     /* Sidebar footer (disclaimer + version) sits at the bottom of the sidebar, or right after the rest if it scrolls */
     [data-testid="stSidebarContent"] { display: flex; flex-direction: column; }
@@ -880,7 +888,7 @@ def _trade_row_style(row: pd.Series) -> list[str]:
             else f"background-color: {bg}" for col in row.index]
 
 
-def show_trades(trades: pd.DataFrame, show_gain: bool = True) -> None:
+def show_trades(trades: pd.DataFrame, show_gain: bool = True, whole_shares: bool = False) -> None:
     """One account's trades, with buys tinted green and sells tinted red. Est. gain is hidden where it can't apply.
 
     The account and its tax type are in the heading above, so those columns are only in the CSV download."""
@@ -890,7 +898,7 @@ def show_trades(trades: pd.DataFrame, show_gain: bool = True) -> None:
     def _signed(x: float) -> str:
         return f"{'−' if x < 0 else ''}${abs(x):,.2f}"
 
-    fmt = {"Amount ($)": _signed, "Price": summary.price_text, "Est. gain ($)": _signed, "Est. shares": summary.shares_text}
+    fmt = {"Amount ($)": _signed, "Price": summary.price_text, "Est. gain ($)": _signed, "Est. shares": lambda x: summary.shares_text(x, whole_shares)}
     styled = (
         t.style.apply(_trade_row_style, axis=1)
         .format({k: v for k, v in fmt.items() if k in t.columns}, na_rep="")
@@ -1167,6 +1175,10 @@ def _settings_nav_css() -> None:
         background: rgba(128, 128, 128, 0.22); font-weight: 600;
     }
     .st-key-settings_nav { border-right: 1px solid rgba(128, 128, 128, 0.28); padding-right: 0.75rem; min-height: 100%; }
+    @media (max-width: 1050px) and (min-width: 641px) {  /* a narrow window: the list only takes the room it needs */
+        [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-settings_nav) { gap: 1rem; }
+        [data-testid="stColumn"]:has(.st-key-settings_nav) { flex: 0 0 auto; width: 8.5rem; min-width: 0; }
+    }
     </style>""", unsafe_allow_html=True)
     rules = "".join(
         f'.st-key-settings_nav [role="radiogroup"] > :nth-child({SETTINGS_SECTIONS.index(n) + 1}) '
@@ -2707,7 +2719,7 @@ with tab_dash:
             if any(a.name in (w["seller"], w["buyer"]) for w in wash) or any(a.name == w["account"] for w in wash_placed):
                 st.caption(WASH_LIMITS)
             if len(trades):
-                show_trades(trades, show_gain=a.tax_type == "taxable")  # gains only matter in taxable accounts
+                show_trades(trades, show_gain=a.tax_type == "taxable", whole_shares=bool(a.whole_shares))  # gains only matter in taxable accounts
                 buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
                 sells = abs(trades.loc[trades["Amount ($)"] < 0, "Amount ($)"].sum())
                 st.caption(amount_note(f"Buys {{{{{money(buys)}}}}} · Sells {{{{{money(sells)}}}}}"), unsafe_allow_html=True)

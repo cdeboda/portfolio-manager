@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** In an account with Whole shares on, suggested trades show 7 shares, not 7.0000.
+- **Fixed:** In a narrow window, Cash in Settings > Accounts could be out of view, and big totals and the "Hide" button in Getting started were cut short.
+
 ## 1.19.0 (Dec 31)
 - **New:** Traditional IRA is a tax type, beside Taxable and Roth. Its trades are labeled Traditional, with no tax on sales, and a wash sale that ends in one gets the stronger warning.
 - **New:** Whole shares, a setting for each account in Settings > Accounts: suggested trades are in whole shares, for brokers without fractional ones.

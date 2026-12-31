@@ -1620,6 +1620,7 @@ def test_prices_under_a_dollar_show_their_digits():
     from core import summary
     assert [summary.price_text(x) for x in (1234.5, 1, 0.5, 0.0045, 0.00451234, 0)] == ["$1,234.50", "$1.00", "$0.50", "$0.0045", "$0.004512", "$0.00"]
     assert [summary.shares_text(x) for x in (2, 1234.5, 0.0011111)] == ["2.0000", "1,234.5000", "0.0011111"]
+    assert [summary.shares_text(x, whole_shares=True) for x in (1200, 0.0011111)] == ["1,200", "0.0011111"]
     h = lambda p, c=None: pd.DataFrame([dict(price=p, avg_cost=c)])
     assert summary.small_prices(h(0.0045)) and summary.small_prices(h(5.0, 0.123)) and not summary.small_prices(h(0.29, 0.57))
     assert not summary.small_prices(h(12.3456)) and not summary.small_prices(h(None))

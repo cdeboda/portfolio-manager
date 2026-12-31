@@ -190,8 +190,10 @@ def typed_prices(edited: pd.Series, before: pd.Series) -> pd.Series:
     return pd.Series([number(i, x) for i, x in edited.items()], index=edited.index, dtype=float)
 
 
-def shares_text(x: float) -> str:
-    """A share count with 4 decimals, or more when it has them, as a coin's can."""
+def shares_text(x: float, whole_shares: bool = False) -> str:
+    """A share count with 4 decimals, or more when it has them, as a coin's can. None for a whole one with `whole_shares`."""
+    if whole_shares and x == round(x):
+        return f"{x:,.0f}"
     whole, _, rest = f"{x:,.10f}".partition(".")
     return f"{whole}.{rest.rstrip('0').ljust(4, '0')}"
 
