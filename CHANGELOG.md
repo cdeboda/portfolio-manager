@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.
+- **Fixed:** After adding an activity file in Settings > Import, the message saying what was added could disappear before you saw it.
+
 ## 1.20.0 (Dec 31)
 - **New:** Activity asks "Was it a deposit?" when an import brings in or takes out money that its trades, cash and your entries don't explain, and adds the entry for you.
 - **New:** Value over time fills in the days you didn't open the app, using past prices from Yahoo Finance.

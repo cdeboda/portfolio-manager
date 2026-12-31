@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import activity, autoimport, catchup, db, profiles, sectors, snapshots, summary
+from core import activity, autoimport, catchup, db, profiles, rebuild, sectors, snapshots, summary
 from core import quit as quit_app
 from core import updates
 from core.db import COMBINED_SCOPE
@@ -1685,7 +1685,7 @@ def _settings_import_file() -> None:
     with st.container(horizontal=True):
         st.download_button("Holdings template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
         st.download_button("Activity template", activity.TEMPLATE, file_name="activity_template.csv", mime="text/csv")
-    if "import_msg" in st.session_state:
+    if "import_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
         st.success(st.session_state.pop("import_msg"))
     up = _hl("import").file_uploader("CSV file", type=["csv"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
     how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
@@ -1768,6 +1768,110 @@ def _settings_import() -> None:
     _settings_import_file()
     st.divider()
     _settings_autoimport()
+    st.divider()
+    _settings_rebuild()
+
+
+def _entry_text(r: dict, keys=("day", "amount", "shares", "gain")) -> str:
+    """These columns of an entry in one line, for a table."""
+    def show(k: str, v) -> str:
+        if k == "day":
+            return f"{pd.Timestamp(v):%b} {pd.Timestamp(v).day}, {pd.Timestamp(v).year}"
+        if k in ("amount", "gain"):
+            return ("−" if v < 0 else "") + money(abs(v)) + (" gain" if k == "gain" else "")
+        return f"{v:.12g} shares" if k == "shares" else str(v)
+    return " · ".join(show(k, r[k]) if r[k] is not None else f"no {'realized gain' if k == 'gain' else k}" for k in keys)
+
+
+def _settings_rebuild() -> None:
+    """Make Activity match a file, after showing what would change (see core/rebuild.py)."""
+    st.subheader("Rebuild activity from a file")
+    st.caption("For when an earlier import had mistakes, such as wrong dates. It compares Activity with the file, shows what would change, and does "
+               "nothing until you confirm. Your data is backed up first. Holdings, targets, settings and the saved days of Value over time stay as they are.")
+    if "rebuild_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
+        st.success(st.session_state.pop("rebuild_msg"))
+    cfg, n = autoimport.settings(), st.session_state.get("rebuild_n", 0)
+    newest = next(iter(autoimport.matching_files(cfg["folders"], cfg["activity_pattern"])), None)
+    if newest and st.button(f"Compare with {newest.name}", key="rebuild_newest", help="The newest activity file in the folder above."):
+        st.session_state["rebuild_file"] = str(newest)
+    up = st.file_uploader("Or choose an activity file", type=["csv"], key=f"rebuild_upload_{n}")
+    try:
+        if up is not None:
+            data, name, key, mtime = up.getvalue(), up.name, f"upload: {up.name}", pd.Timestamp.now().timestamp()
+        elif st.session_state.get("rebuild_file"):
+            path = Path(st.session_state["rebuild_file"])
+            mtime, data, name, key = path.stat().st_mtime, path.read_bytes(), path.name, autoimport.file_key(path)
+        else:
+            return
+        parsed, warns = activity.parse(data)
+    except Exception as e:  # noqa: BLE001
+        st.error(f"Could not read that file: {e}")
+        return
+    p = rebuild.plan(parsed)
+    for w in warns + p.warnings:
+        st.warning(w)
+    if len(p.unknown):
+        st.warning(f"{len(p.unknown)} row(s) name an account you don't have, so they're left out.")
+    names = dict(zip(accounts["id"].astype(int), accounts["name"]))
+    same = p.same + len(p.gains)
+    st.markdown(f"**{md_text(name)}:** {same} entr{'y' if same == 1 else 'ies'} already match{'es' if same == 1 else ''}.")
+
+    def table(rows: list[dict], what: str, picks: dict, config: dict) -> pd.DataFrame:
+        """A table of entries where only the columns in `picks` can be changed."""
+        df = pd.DataFrame([{**picks_row, "Account": names.get(r["account_id"], ""), "Type": activity.TYPES[r["type"]], "Ticker": r["symbol"] or "", **rest}
+                           for r, picks_row, rest in rows])
+        at = hash(tuple((r["account_id"], r["type"], r["day"], r["amount"], r.get("id")) for r, _, _ in rows))  # ticks go by place: other rows, new table
+        return st.data_editor(df, key=f"rebuild_{what}_{n}_{at}", hide_index=True, width="stretch", disabled=[c for c in df.columns if c not in picks],
+                              column_config=config)
+
+    choices, remove, restore = [], set(), set()
+    if p.new:
+        with st.expander(f"{len(p.new)} to add: only the file has {'it' if len(p.new) == 1 else 'them'}", key="rebuild_new"):
+            st.dataframe(pd.DataFrame([{"Account": names.get(r["account_id"], ""), "Type": activity.TYPES[r["type"]], "Ticker": r["symbol"] or "",
+                                        "Entry": _entry_text(r, [k for k in ("day", "amount", "shares", "gain") if r[k] is not None]), "Note": r["note"] or ""}
+                                       for r in p.new]), hide_index=True, width="stretch")
+    if p.gains:
+        st.markdown(f"**{len(p.gains)}** sell{'s get' if len(p.gains) > 1 else ' gets'} the realized gain the file has.")
+    if p.changed:
+        st.markdown(f"**{len(p.changed)} different in the file.** Choose which to keep. What the file leaves blank stays as you have it.")
+        rows = []
+        for x in p.changed:
+            keys = [k for k in ("day", "amount", "symbol", "shares", "gain", "note") if k in x["changes"] or k in ("day", "amount")]
+            rows.append((x["mine"], {"Keep": x["choice"]}, {"Yours": _entry_text(x["mine"], keys), "File": _entry_text({**x["mine"], **x["changes"]}, keys),
+                                                            "From": "Typed in" if rebuild.typed(x["mine"]) else "Imported"}))
+        ed = table(rows, "changed", {"Keep": 1}, {"Keep": st.column_config.SelectboxColumn(
+            "Keep", options=[rebuild.MINE, rebuild.FILE, rebuild.BOTH], required=True,
+            help="Imported entries start on the file's version. Ones you typed in or edited, and ones you already answered, start on yours.")})
+        choices = ed["Keep"].tolist()
+    if p.missing:
+        st.markdown(f"**{len(p.missing)} not in the file.** They stay unless you tick them.")
+        ed = table([(x, {"Remove": False}, {"Entry": _entry_text(x, [k for k in ("day", "amount", "shares") if x[k] is not None]),
+                                            "Similar in the file": _entry_text(x["similar"], ("day", "amount")) if x["similar"] else "",
+                                            "From": "Typed in" if rebuild.typed(x) else "Imported", "Note": x["note"] or ""}) for x in p.missing],
+                   "missing", {"Remove": 1}, {"Similar in the file": st.column_config.TextColumn(
+                       "Similar in the file", help="An entry that would be added, for the same account and type and a close date. If it's the same money, tick Remove.")})
+        remove = {p.missing[i]["id"] for i, tick in enumerate(ed["Remove"]) if tick}
+    if p.hidden:
+        st.markdown(f"**{len(p.hidden)} you deleted or left out** {'is' if len(p.hidden) == 1 else 'are'} in the file. They stay out unless you tick them.")
+        ed = table([(x["row"], {"Bring back": False}, {"Entry": _entry_text(x["row"], [k for k in ("day", "amount", "shares") if x["row"][k] is not None]),
+                                                       "Note": x["row"]["note"] or ""}) for x in p.hidden], "hidden", {"Bring back": 1}, {})
+        restore = {i for i, tick in enumerate(ed["Bring back"]) if tick}
+    if not (p.new or p.gains or p.changed or remove or restore):
+        st.info("Nothing to change." if p.missing or p.hidden else "Activity already matches this file.")
+        return
+    adds, uses = len(p.new) + len(restore) + choices.count(rebuild.BOTH), choices.count(rebuild.FILE)
+    st.caption(f"This adds {adds}, changes {uses + len(p.gains)} and removes {len(remove)}. *Undo the last import*, above, takes it back.")
+    if st.button("Back up and rebuild", type="primary", key="rebuild_go"):
+        try:
+            backup = snapshots.before_rebuild()
+        except (OSError, sqlite3.Error) as e:
+            st.error(f"Nothing was changed, as the backup couldn't be saved: {e}")
+            return
+        st.session_state["rebuild_msg"] = rebuild.apply(p, name, key, mtime, choices, remove, restore) + f" Backup: {backup}"
+        st.session_state.pop("rebuild_file", None)
+        st.session_state["rebuild_n"] = n + 1  # clears the file box
+        st.session_state["settings_changed"] = True
+        st.rerun()
 
 
 def _settings_autoimport() -> None:

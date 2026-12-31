@@ -598,6 +598,14 @@ def _repeats(p: pd.DataFrame, new: list, left: list[dict]) -> pd.Series:
     return out
 
 
+def match_accounts(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Parsed rows as (the ones in your accounts, with account_id; the ones naming an account you don't have; warnings)."""
+    ids, warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
+    warns = [w for w in warns if "kept with no account" not in w]  # that's for holdings; here they're left out
+    p = parsed.assign(account_id=pd.Series(list(ids), index=parsed.index, dtype=object))
+    return p[p["account_id"].notna()], p[p["account_id"].isna()], warns
+
+
 def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """Split parsed rows into (new ones, with account_id; ones naming an account you don't have; warnings).
 
@@ -608,10 +616,7 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     The new ones have a `repeats` column: the id of the saved entry they may repeat (see _repeats), or None."""
     if parsed.empty:
         return parsed.assign(account_id=[], repeats=[]), parsed, []
-    ids, warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
-    warns = [w for w in warns if "kept with no account" not in w]  # that's for holdings; here they're left out
-    p = parsed.assign(account_id=pd.Series(list(ids), index=parsed.index, dtype=object))
-    unknown = p[p["account_id"].isna()]
+    p, unknown, warns = match_accounts(parsed)
     with db.connect() as c:
         have = [dict(r) for r in c.execute("SELECT id, day, account_id, type, symbol, amount, file_key, ref, hidden, shares, gain FROM activity")]
     refs = {(int(r["account_id"]), r["ref"]) for r in have if r["ref"]}
@@ -624,7 +629,7 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
         if saved["type"] == "sell" and saved["gain"] is None and not saved["hidden"] and _num(r["gain"]) is not None and r["gain"] <= saved["amount"]:
             gains.append((int(saved["id"]), float(r["gain"])))
 
-    for i, r in p[p["account_id"].notna()].iterrows():
+    for i, r in p.iterrows():
         same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), [])
         if not same and r["type"] in FLOWS and _num(r["shares"]):  # saved before 1.17.0, without its number of coins
             same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
@@ -734,8 +739,15 @@ def _filled(c, batch: str) -> list[list]:
     return json.loads(r["value"]) if r else []
 
 
-def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True) -> str:
-    """Save rows from match() as one import (which can be undone), and return the import's id."""
+def _rebuilt(c, batch: str) -> list[dict]:
+    """What a rebuild changed in saved entries (`was` and `now`) or deleted (`row`), for undo_import."""
+    r = c.execute("SELECT value FROM settings WHERE key = ?", (f"rebuilt:{batch}",)).fetchone()
+    return json.loads(r["value"]) if r else []
+
+
+def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True, then=None) -> str:
+    """Save rows from match() as one import (which can be undone), and return the import's id. `then(connection, id)` makes
+    other changes in the same go: they're all saved or none (see rebuild.py)."""
     now = datetime.now()
     batch, today = now.isoformat(timespec="microseconds"), f"{now:%Y-%m-%d}"
     with db.connect() as c:
@@ -747,6 +759,8 @@ def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", u
                        2 if pd.notna(r.get("repeats")) else 0, _num(r.get("shares")), _num(r.get("gain"))))
         for i, g in new.attrs.get("gains", []):
             _fill_gain(c, batch, i, g)
+        if then:
+            then(c, batch)
         c.execute("INSERT INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
                   (batch, today, file, mtime, summary, unknown, _accounts_now(c), int(read)))
     return batch
@@ -780,15 +794,26 @@ def last_import() -> dict | None:
             return None
         added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL AND (hidden != 1 OR undo IS NOT NULL) GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
         gains = c.execute("SELECT MAX(substr(key, 7)) AS b FROM settings WHERE key LIKE 'gains:%'").fetchone()["b"]
-        batch = max([x for x in (added and added["batch"], gains) if x], default=None)
-        n = (added["n"] if added and added["batch"] == batch else 0) + (len(_filled(c, batch)) if batch else 0)
+        rebuilt = max((r["key"][8:] for r in c.execute("SELECT key FROM settings WHERE key LIKE 'rebuilt:%' AND value != '[]'")), default=None)
+        batch = max([x for x in (added and added["batch"], gains, rebuilt) if x], default=None)
+        n = (added["n"] if added and added["batch"] == batch else 0) + (len(_filled(c, batch)) + len(_rebuilt(c, batch)) if batch else 0)
     return {**dict(r), "added_batch": batch, "added": n}
 
 
 def undo_import(batch: str) -> int:
     """Take out everything one import added, and put back what it replaced in saved entries (see replace_repeats), except
-    what was changed again since. The file isn't read again until it changes."""
+    what was changed again since. The same for what a rebuild changed or removed. The file isn't read again until it changes."""
     with db.connect() as c:
+        for x in reversed(_rebuilt(c, batch)):
+            if "row" in x:
+                row = {k: v for k, v in x["row"].items() if k != "id" or not c.execute("SELECT 1 FROM activity WHERE id = ?", (v,)).fetchone()}  # its number can be taken
+                c.execute(f"INSERT INTO activity({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+                continue
+            saved = c.execute("SELECT * FROM activity WHERE id = ?", (x["id"],)).fetchone()
+            for k, v in x["was"].items():
+                if saved is not None and saved[k] == x["now"][k]:
+                    c.execute(f"UPDATE activity SET {k} = ? WHERE id = ?", (v, x["id"]))
+        c.execute("DELETE FROM settings WHERE key = ?", (f"rebuilt:{batch}",))
         for r in c.execute("SELECT undo FROM activity WHERE batch = ? AND undo IS NOT NULL ORDER BY id DESC", (batch,)).fetchall():
             u = json.loads(r["undo"])
             saved = c.execute("SELECT * FROM activity WHERE id = ?", (u["id"],)).fetchone()

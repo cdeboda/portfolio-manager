@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from . import db, profiles
@@ -134,3 +134,22 @@ def before_update(version: str, today: date | None = None) -> list[str]:
             except OSError:
                 pass  # in use: tried again next time
     return made
+
+
+def before_rebuild() -> str:
+    """Back up this profile before its activity is rebuilt, and return the file's name. The newest 5 of these are kept.
+    Raises OSError if it can't be saved."""
+    pid, folder = profiles.current(), Path(default_folder())
+    folder.mkdir(exist_ok=True)
+    prefix = "portfolio-before-rebuild-" if pid == profiles.MAIN else f"portfolio-{pid}-before-rebuild-"
+    target = folder / f"{prefix}{datetime.now():%Y-%m-%d-%H%M%S}.db"
+    part = target.with_suffix(".tmp")
+    part.write_bytes(db.backup_bytes())
+    os.replace(part, target)
+    name = re.compile(re.escape(prefix) + r"\d{4}-\d{2}-\d{2}-\d{6}\.db")
+    for old in sorted((p for p in folder.iterdir() if name.fullmatch(p.name)), reverse=True)[BEFORE_UPDATE_KEEP:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass  # in use: tried again next time
+    return target.name
