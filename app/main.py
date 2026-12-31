@@ -2470,7 +2470,7 @@ const setup = () => {
     const t = e.target.closest && e.target.closest('a[href^="?go=tab-"]');
     if (t) {  // jump to a main tab, e.g. ?go=tab-targets
       const name = t.getAttribute("href").slice(8).toLowerCase();
-      const tab = [...d.querySelectorAll('.st-key-main_tabs [role=tab]')].find(x => x.innerText.trim().toLowerCase() === name);
+      const tab = [...d.querySelectorAll('.st-key-main_tabs [role=tab]')].find(x => x.textContent.trim().toLowerCase().endsWith(name));  // an icon's name comes first
       if (!tab) return;
       e.preventDefault(); e.stopPropagation();
       tab.click(); tab.scrollIntoView({block: "nearest"});
@@ -2491,9 +2491,11 @@ if (!page.__pageScript) {
   page.head.appendChild(s);
 }
 </script>""", height=1)
+TAB_ICONS = {"Overview": "dashboard", "Sectors": "pie_chart", "Holdings": "account_balance_wallet", "Activity": "receipt_long",
+             "Rebalance": "balance", "Targets": "target"}
+_tab_labels = {name: f":material/{icon}: {name}" for name, icon in TAB_ICONS.items()}
 tab_over, tab_sect, tab_hold, tab_act, tab_dash, tab_targets = st.tabs(
-    ["Overview", "Sectors", "Holdings", "Activity", "Rebalance", "Targets"], key="main_tabs",
-    default=st.session_state.get("_start_tab"))
+    list(_tab_labels.values()), key="main_tabs", default=_tab_labels.get(st.session_state.get("_start_tab")))
 
 ALL = "All accounts"
 _acct_options = [ALL, *active["name"]]
