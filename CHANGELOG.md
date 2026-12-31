@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.17.0 (Dec 31)
 - **New:** One Account list at the top of the sidebar sets what every tab shows, Value over time and Dividend income included. It replaces the list on each tab.
 - **New:** Holdings has an All accounts view, which adds up each ticker over all your accounts.
 - **New:** activity.csv: a deposit, withdrawal or transfer of coins can give the ticker, shares and price instead of an amount. The Activity tab shows the number of coins.
