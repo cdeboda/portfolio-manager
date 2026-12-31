@@ -5,6 +5,7 @@ Run:  streamlit run main.py
 from __future__ import annotations
 
 import html
+import math
 import os
 import re
 import sqlite3
@@ -834,7 +835,8 @@ def _listed_twice(symbols: pd.Series) -> str | None:
 
 
 def _set_cash_to_add(account_id: int, amount: float) -> None:
-    st.session_state[f"dep_{account_id}"] = st.session_state.setdefault("cash_to_add", {})[account_id] = round(float(amount), 2)
+    amount = math.ceil(amount * 100 - 1e-6) / 100  # up to the next cent: a fraction less would end just outside the threshold
+    st.session_state[f"dep_{account_id}"] = st.session_state.setdefault("cash_to_add", {})[account_id] = amount
 
 
 def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float) -> None:

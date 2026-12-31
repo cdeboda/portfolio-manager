@@ -107,8 +107,9 @@ def plan_group_trades(
 
     mode="full": if any group is out of band, move every group to target using the invested balance
                  plus cash_in. If nothing is out of band, only cash_in is invested, without selling.
-    mode="deposits": never sell. cash_in goes to underweight groups, in proportion to how far
-                 below target each one is.
+    mode="deposits": never sell. cash_in first brings groups that would end more than `threshold` points below
+                 target up to that line (so cash_needed's in_band amount is enough), then goes to underweight
+                 groups in proportion to how far below target each one still is.
     `unit` is what the explanation calls a line: "group" or "ticker".
     Returns (changes, explanation).
     """
@@ -141,19 +142,20 @@ def plan_group_trades(
             return {}, f"Every {unit} is within the drift threshold. Add cash in the sidebar to get buy suggestions."
         return {}, "No cash added. Enter an amount under Cash to add in the sidebar to get buy suggestions."
 
-    shortfall = {g: max(0.0, targets[g] / 100 * total - float(current.get(g, 0.0))) for g in targets}
-    need = sum(shortfall.values())
     changes: dict[str, float] = {}
-    if need >= cash_in:
+    left = cash_in
+    for short in (threshold, 0.0):  # first to the edge of the band, then toward the targets
+        shortfall = {g: max(0.0, (targets[g] - short) / 100 * total - float(current.get(g, 0.0)) - changes.get(g, 0.0)) for g in targets}
+        need = sum(shortfall.values())
+        part = min(left / need, 1.0) if need > 0 else 0.0
         for g, sh in shortfall.items():
-            if sh > 0:
-                changes[g] = cash_in * sh / need
-    else:
-        changes = {g: sh for g, sh in shortfall.items() if sh > 0}
-        rest = cash_in - need
+            if sh * part > 0:
+                changes[g] = changes.get(g, 0.0) + sh * part
+        left = max(left - need, 0.0)
+    if left > 0:
         for g, pct in targets.items():
-            changes[g] = changes.get(g, 0.0) + rest * pct / tsum
-    why = f"Buy only, no sells: adding cash to underweight {unit}s, in proportion to how far below target each one is."
+            changes[g] = changes.get(g, 0.0) + left * pct / tsum
+    why = f"Buy only, no sells: adding cash to underweight {unit}s, the ones furthest below target first."
     if mode == "full":
         why = f"Every {unit} is within the drift threshold, so only the added cash is invested (no sells)."
     return changes, why

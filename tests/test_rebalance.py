@@ -60,7 +60,9 @@ def test_deposits_only_never_sells_and_spends_exactly_deposit():
     assert all(v >= 0 for v in ch.values())
     assert sum(ch.values()) == pytest.approx(500)
     assert "US Stocks" not in ch  # overweight group gets nothing
-    assert ch["International Stocks"] > ch["Bonds"]
+    assert set(ch) == {"International Stocks"}  # over 5 points below target, so it comes before Bonds, which is 0.5 below
+    ch, _ = plan_group_trades(cur, TARGETS, mode="deposits", cash_in=500, threshold=25)
+    assert ch["International Stocks"] > ch["Bonds"] > 0  # all inside the band: by how far below target they are
 
 
 def test_deposits_only_large_deposit_reaches_target():
@@ -1732,3 +1734,48 @@ def test_prices_shown_as_text_keep_their_exact_number_unless_edited():
     assert summary.typed_prices(pd.Series(["$0.0046"]), before)[0] == 0.0046
     assert all(re.match(summary.PRICE_TYPED, x) for x in ("", "5", "$1,234.50", ".5", "0.0045"))
     assert not any(re.match(summary.PRICE_TYPED, x) for x in ("-5", "abc", "$", ".", "1.2.3"))
+
+
+def _after(cur, tg, cash, threshold):
+    changes, _ = plan_group_trades(cur, tg, cash_in=cash, mode="deposits", threshold=threshold)
+    assert all(v >= 0 for v in changes.values()) and abs(sum(changes.values()) - cash) < 0.01
+    total = float(cur.sum()) + cash
+    return {g: (float(cur.get(g, 0.0)) + changes.get(g, 0.0)) / total * 100 - tg.get(g, 0.0) for g in {*tg, *cur.index}}
+
+
+def test_the_in_band_amount_really_gets_everything_within_the_threshold():
+    import random
+    # made-up: 1,000 + 300 = 1,300. The band's edge is 48% for BTC (624: buys 224) and 28% for ETH (364: buys 74), 298 of the 300.
+    cur, tg = pd.Series(dict(BTC=400.0, ETH=290.0, SOL=180.0, ADA=130.0)), dict(BTC=50, ETH=30, SOL=12, ADA=8)
+    assert cash_needed(cur, tg, 2)["in_band"] == pytest.approx(300)
+    out = _after(cur, tg, 300, 2)
+    assert out["BTC"] == pytest.approx(-1.92, abs=0.01) and out["ETH"] == pytest.approx(-1.92, abs=0.01)
+    rnd = random.Random(1)
+    for _ in range(300):
+        parts = [rnd.randint(5, 40) for _ in range(rnd.randint(3, 7))]
+        tg = {f"T{i}": x * 100 / sum(parts) for i, x in enumerate(parts)}
+        cur = pd.Series({g: x * rnd.uniform(0.5, 1.5) * 10 for g, x in tg.items()})
+        for threshold in (1, 2, 5):
+            need = cash_needed(cur, tg, threshold)["in_band"]
+            if need:
+                assert max(abs(x) for x in _after(cur, tg, need, threshold).values()) <= threshold + 1e-6
+        _after(cur, tg, 5, 2)          # too little, and more than enough
+        _after(cur, tg, 100000, 2)
+
+
+def test_use_this_amount_lands_within_the_threshold_on_screen(two_accounts):
+    from core import db as _db
+    at, (a, *_) = two_accounts
+    _db.replace_holdings(a, pd.DataFrame([dict(symbol=s, shares=v, price=1.0, avg_cost=None)
+                                          for s, v in (("VTI", 401.13), ("BND", 290.0), ("VXUS", 180.0), ("GLD", 131.0))]))
+    _db.save_ticker_targets(_db.account_scope(a), {"VTI": 50, "BND": 30, "VXUS": 12, "GLD": 8})
+    _db.set_setting("drift_threshold", "2")
+    _db.set_setting("min_trade", "1")
+    _pick(at, "A")
+    at.radio(key="mode_label").set_value(next(o for o in at.radio(key="mode_label").options if o.startswith("Buy only"))).run()
+    at.button(key=f"use_{a}_Get everything within ±2 pts").click().run()
+    assert not at.exception and at.number_input(key=f"dep_{a}").value > 100
+    t = next(t.value for t in at.dataframe if "Status" in t.value.columns)
+    drift = next(c for c in t.columns if c.startswith("Drift"))
+    after = [float(str(x).split("→")[-1].replace("−", "-").replace("+", "")) for x in t[drift]]
+    assert len(after) == 4 and max(abs(x) for x in after) <= 2.0
