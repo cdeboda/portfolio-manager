@@ -174,6 +174,22 @@ def price_text(x: float) -> str:
     return f"${whole}.{cents.rstrip('0').ljust(2, '0')}"
 
 
+PRICE_TYPED = r"^(\$?(\d[\d,]*\.?\d*|\.\d+))?$"  # what can be typed in a price shown as text
+
+
+def typed_prices(edited: pd.Series, before: pd.Series) -> pd.Series:
+    """The numbers in a column of price_text texts that was edited. One that still has its text from `before` (the numbers
+    it was made from, with the same index) keeps its exact number, as the text can leave digits out."""
+    def number(i, text) -> float | None:
+        if text is None or pd.isna(text) or not str(text).strip(" $,"):
+            return None
+        if i in before.index and pd.notna(before[i]) and text == price_text(before[i]):
+            return float(before[i])
+        return float(str(text).replace("$", "").replace(",", ""))
+
+    return pd.Series([number(i, x) for i, x in edited.items()], index=edited.index, dtype=float)
+
+
 def shares_text(x: float) -> str:
     """A share count with 4 decimals, or more when it has them, as a coin's can."""
     whole, _, rest = f"{x:,.10f}".partition(".")

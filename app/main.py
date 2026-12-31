@@ -567,14 +567,14 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     data = summ.assign(Label=summ["%"].map(lambda v: f"{v:.1f}%"))
     order = list(data["Sector"])
     base = alt.Chart(data).encode(
-        y=alt.Y("Sector:N", sort=order, title=None, axis=alt.Axis(labelLimit=220, ticks=False, domain=False)),
+        y=alt.Y("Sector:N", sort=order, title=None, axis=alt.Axis(labelLimit=220, ticks=False, domain=False, labelOverlap=False)),
         x=alt.X("%:Q", title="% of holdings", axis=alt.Axis(grid=True, gridOpacity=0.15, domain=False, tickCount=5)),
         tooltip=tip,
     )
     bars = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=16)
     # text marks aren't covered by Streamlit's chart theme (they'd be black): currentColor takes the page's text color
     labels = base.mark_text(align="left", dx=4, color="currentColor", opacity=0.75).encode(text="Label:N")
-    st.altair_chart((bars + labels).properties(height=max(26 * len(data), 120)), width="stretch")
+    st.altair_chart((bars + labels).properties(height=22 * len(data) + 75), width="stretch")
 
 
 def colored_change(text: str) -> str:
@@ -2886,14 +2886,15 @@ def _holdings_tab() -> None:
     h = h[[c for c in ("symbol", "name", "shares", "price", "avg_cost", "value", "dividends", "realized", "gain_text", "pct_text", "accounts")
            if c in h and c not in _unused]].reset_index(drop=True)
     _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
-    _unit = "$%,.10g" if _small else "dollar"  # a coin can cost less than a cent
+    # A coin can cost less than a cent. A number column has one format for all its rows, so $0.0045 and $300.00 need text
+    _price_column = (lambda label, **kw: st.column_config.TextColumn(label, alignment="right", validate=summary.PRICE_TYPED, **kw)) \
+        if _small and acct_id is not None else (lambda label, **kw: st.column_config.NumberColumn(label, min_value=0.0, format="dollar" if acct_id is not None else None, **kw))
     _columns = {
         "symbol": st.column_config.TextColumn("Symbol", required=True),
         "name": st.column_config.TextColumn("Name", width=140, help="From a built-in list, or looked up on Yahoo Finance."),
         "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g", width=summary.shares_width(h["shares"])),
-        "price": st.column_config.NumberColumn("Price", min_value=0.0, format=_unit),
-        "avg_cost": st.column_config.NumberColumn("Avg cost", min_value=0.0, format=_unit,
-                                                  help="Per share. Optional. Used to estimate taxable gains and for Total return."),
+        "price": _price_column("Price"),
+        "avg_cost": _price_column("Avg cost", help="Per share. Optional. Used to estimate taxable gains and for Total return."),
         "value": st.column_config.NumberColumn("Value", format="dollar",
                                                help="Shares × price. Updates after each change."),
         "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
@@ -2910,12 +2911,17 @@ def _holdings_tab() -> None:
     _colored = (["gain_text", "pct_text"], lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else "")
     if acct_id is None:
         _columns["accounts"] = st.column_config.TextColumn("Accounts")
-        for c in ("price", "avg_cost"):  # worked out from several accounts, so without the extra digits
-            h[c] = [x if pd.isna(x) else float(summary.price_text(x).replace("$", "").replace(",", "")) for x in h[c]]
-        st.dataframe(h.style.map(_colored[1], subset=_colored[0]), key="hold_all", height="content", hide_index=True, width="stretch",
+        st.dataframe(h.style.map(_colored[1], subset=_colored[0]).format(summary.price_text, subset=["price", "avg_cost"], na_rep=""), key="hold_all", height="content", hide_index=True, width="stretch",
                      column_order=[c for c in h.columns if c not in _hidden], column_config=_columns)
         st.caption("The same ticker in several accounts is added up here. To change holdings, pick an account in the sidebar.")
         return
+
+    _shown = h.assign(**{c: [None if pd.isna(x) else summary.price_text(x) for x in h[c]] for c in ("price", "avg_cost")}) if _small else h
+
+    def _save_holdings(e: pd.DataFrame) -> str:
+        if _small:
+            e = e.assign(price=summary.typed_prices(e["price"], h["price"]), avg_cost=summary.typed_prices(e["avg_cost"], h["avg_cost"]))
+        return f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}."
 
     def _check_holdings(e: pd.DataFrame) -> str | None:
         e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -2926,10 +2932,10 @@ def _holdings_tab() -> None:
         return _listed_twice(e["symbol"])
 
     autosave_editor(
-        h, f"hold_edit_{acct_id}_{_by}_{_big_first}",  # edits are kept by row number, so another order needs a new table
+        _shown, f"hold_edit_{acct_id}_{_by}_{_big_first}_{_small}",  # edits are kept by row number, so another order needs a new table
         height="content",
         column_order=[c for c in h.columns if c not in _hidden],  # hidden ones stay in the data, so saving keeps them
-        save=lambda e: f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}.",
+        save=_save_holdings,
         check=_check_holdings,
         num_rows="dynamic",
         hide_index=True,

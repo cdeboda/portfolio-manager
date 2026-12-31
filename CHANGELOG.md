@@ -2,6 +2,10 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Fixed:** Sectors: with only a few bars, the chart squeezed them together and could leave out a name.
+- **Fixed:** Holdings showed $300 instead of $300.00 when the list had a coin that costs less than a cent.
+
 ## 1.17.0 (Dec 31)
 - **New:** One Account list at the top of the sidebar sets what every tab shows, Value over time and Dividend income included. It replaces the list on each tab.
 - **New:** Holdings has an All accounts view, which adds up each ticker over all your accounts.

@@ -1718,3 +1718,17 @@ def test_prices_are_refreshed_again_on_a_new_day(two_accounts, monkeypatch):
     at.session_state["auto_refreshed"] = "2026-01-01"  # the app was left open since then
     at.run()
     assert len(asked) == 2
+
+
+def test_prices_shown_as_text_keep_their_exact_number_unless_edited():
+    import re
+    from core import summary
+    before = pd.Series([0.00451234, 90000.123, None, 5.0])
+    shown = pd.Series([None if pd.isna(x) else summary.price_text(x) for x in before], dtype=object)
+    assert shown.tolist()[:2] == ["$0.004512", "$90,000.12"]
+    edited = pd.concat([shown.drop(3), pd.Series(["0.0051", "$1,200.5", ""], index=[4, 5, 6])])
+    out = summary.typed_prices(edited, before)
+    assert out.dropna().tolist() == [0.00451234, 90000.123, 0.0051, 1200.5] and list(out.index) == [0, 1, 2, 4, 5, 6]
+    assert summary.typed_prices(pd.Series(["$0.0046"]), before)[0] == 0.0046
+    assert all(re.match(summary.PRICE_TYPED, x) for x in ("", "5", "$1,234.50", ".5", "0.0045"))
+    assert not any(re.match(summary.PRICE_TYPED, x) for x in ("-5", "abc", "$", ".", "1.2.3"))
