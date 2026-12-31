@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.21.0 (Dec 31)
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.
 - **New:** Added by you, in Activity's type list: shows only the entries that didn't come from a file.
 - **New:** A warning when OneDrive has made another copy of your data, as it can when the app is open on two computers.
