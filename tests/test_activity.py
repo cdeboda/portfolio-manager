@@ -886,6 +886,22 @@ def test_a_pending_deposit_can_settle_ten_days_later(app):
     assert len(activity.repeats()) == 1 and activity.TRADE_DAYS == 5
 
 
+@pytest.mark.parametrize("answer", ["deposit", None])
+def test_a_second_import_the_same_day_asks_only_about_its_own_money(app, answer):
+    def shares(n):
+        _import(f"Brokerage,SGOV,{n},100\nBrokerage,CASH,50,1\n")
+        return [u["amount"] for u in activity.unexplained()]
+    shares(100)
+    activity.add(TODAY, 1, "deposit", 200)
+    assert shares(105) == [300]                                              # 200 is recorded
+    activity.explain(1, TODAY, answer, 300)
+    assert not activity.unexplained() and shares(110) == [500]
+    activity.explain(1, TODAY, answer, 500)
+    assert shares(100) == [-1000]
+    activity.explain(1, TODAY)
+    assert shares(102) == [200]
+
+
 def test_missed_days_are_filled_with_past_prices(app):
     from core import catchup
     today = date(2026, 3, 10)
@@ -899,7 +915,13 @@ def test_missed_days_are_filled_with_past_prices(app):
     past = {"VTI": {"2026-03-06": 101.0, "2026-03-09": 110.0}, "BTC-USD": {f"2026-03-0{d}": 1000.0 + d for d in range(6, 10)},
             "NVDA": {"2026-03-06": 50.0, "2026-03-09": 55.0}}                # split 4 for 1 since
     assert catchup.missed_days(today) == ["2026-03-07", "2026-03-08", "2026-03-09"]
-    assert catchup.fill(today, lambda ids, start, end: {}) == 0 and catchup.fill(today, lambda ids, start, end: past) == 3
+    assert catchup.fill(today, lambda ids, start, end: {}) == 0 and len(catchup.waiting()) == 1       # no internet: it waits
+
+    def yahoo(ids, start, end):  # leaves VTI out of the big request, but has it when asked again; never has PRIV
+        return {i: past[i] for i in ids if i in past and (i != "VTI" or len(ids) == 1)}
+    db.save_history_day("2026-03-10", [dict(id=1, name="Brokerage", invested=1, cash=50)])
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=99, price=110.0, avg_cost=None)]))  # changed since
+    assert [catchup.fill(today, yahoo) for _ in range(3)] == [0, 0, 3] and not catchup.waiting()
     h = db.history_df()
     got = h[h["account_id"] == 1].set_index("day")["invested"].to_dict()
     assert got["2026-03-07"] == 1010 + 1007 + 400 + 7 and got["2026-03-09"] == 1100 + 1009 + 440 + 7

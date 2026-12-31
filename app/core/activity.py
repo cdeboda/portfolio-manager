@@ -348,6 +348,17 @@ def dividends(*account_ids: int) -> dict[str, float]:
 
 
 # ---------- money an import brought that no entry explains ----------
+def _explained(acts: pd.DataFrame, account_id: int, day: str, prev: str | None) -> float:
+    """What the entries say an account gained from outside its trades in the import of `day`, the first since `prev`."""
+    total = 0.0
+    for r in acts[acts["account_id"] == account_id].to_dict("records"):
+        if r["type"] in FLOWS:
+            total += FLOWS[r["type"]] * float(r["amount"]) if r["counts"] == day else 0.0
+        elif r["type"] in ("dividend", "interest", "fee") and (prev or day) < r["day"] <= day:
+            total += float(r["amount"]) * (-1 if r["type"] == "fee" else 1)
+    return total
+
+
 def unexplained(acts: pd.DataFrame | None = None) -> list[dict]:
     """Imports that put more in an account, or left less, than its trades, cash and the entries here explain: account_id, day
     and amount (negative when money went out). db._note_moved saves what each import changed. Under 1% of the account
@@ -362,26 +373,23 @@ def unexplained(acts: pd.DataFrame | None = None) -> list[dict]:
         acct, least = int(acct), max(0.01 * x["base"], 25.0)
         if acct in asked or abs(x["moved"]) < least:
             continue
-        a = acts[acts["account_id"] == acct]
-        left = x["moved"]
-        for r in a.to_dict("records"):
-            if r["type"] in FLOWS:
-                left -= FLOWS[r["type"]] * float(r["amount"]) if r["counts"] == day else 0.0
-            elif r["type"] in ("dividend", "interest", "fee") and (x["prev"] or day) < r["day"] <= day:
-                left -= float(r["amount"]) * (-1 if r["type"] == "fee" else 1)
+        left = x["moved"] - (_explained(acts, acct, day, x["prev"]) - x.get("used", 0.0))
         if left * x["moved"] > 0 and abs(left) >= least:
             out.append(dict(account_id=acct, day=day, amount=round(left, 2)))
     return out
 
 
 def explain(account_id: int, day: str, kind: str | None = None, amount: float = 0.0, moved_on=None) -> None:
-    """Answer unexplained(): add the entry, counting from the import's day, or with no `kind` just stop asking."""
+    """Answer unexplained(): add the entry, counting from the import's day, or with no `kind` just stop asking. A later
+    import that day starts from zero, and the entries that explained this one (`used`) don't count for it again."""
     if kind:
         add(moved_on or day, account_id, kind, amount)
         with db.connect() as c:
             c.execute("UPDATE activity SET counts_day = ? WHERE id = (SELECT MAX(id) FROM activity)", (day,))
-    with db.connect() as c:
-        c.execute("DELETE FROM settings WHERE key = ?", (f"moved:{account_id}:{day}",))
+    key = f"moved:{account_id}:{day}"
+    x = json.loads(db.get_setting(key, "") or "{}")
+    if x:
+        db.set_setting(key, json.dumps({**x, "moved": 0.0, "used": round(_explained(entries(), account_id, day, x["prev"]), 2)}))
 
 
 # ---------- the graph without deposits and withdrawals ----------

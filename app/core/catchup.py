@@ -1,6 +1,7 @@
 """Value over time for the days the app wasn't opened, from Yahoo Finance's past prices."""
 from __future__ import annotations
 
+import json
 from datetime import date, timedelta
 
 from . import db
@@ -8,6 +9,7 @@ from .classify import far_off, likely_coins, yf_setup
 from .prices import _remembered_ids, pick_price, yahoo_candidates
 
 MOST_DAYS = 366
+TRIES = 3
 
 
 def missed_days(today: date | None = None) -> list[str]:
@@ -37,38 +39,84 @@ def _past_closes(ids: list[str], start: str, end: str) -> dict[str, dict[str, fl
         return {}
 
 
-def fill(today: date | None = None, fetch=_past_closes) -> int:
-    """Save the missed days' values, and return how many. Call it before an import, while the holdings are still those of the
-    last saved day. A ticker Yahoo has no past prices for keeps its price; when it has none at all, nothing is saved."""
-    days = missed_days(today)
+def waiting() -> list[dict]:
+    """Missed days that couldn't be filled in yet, with the holdings as they were then: Yahoo sometimes leaves a ticker out."""
+    try:
+        return list(json.loads(db.get_setting("missed_days", "") or "[]"))
+    except (ValueError, TypeError):
+        return []
+
+
+def _as_they_are(days: list[str]) -> dict | None:
+    """The missed days with today's holdings, which are still those of the last saved day."""
     accounts, h = db.accounts_df(), db.holdings_df()
     if not days or accounts.empty or h.empty:
-        return 0
-    last = f"{date.fromisoformat(days[0]) - timedelta(days=1)}"
+        return None
     remembered, likely = _remembered_ids(), likely_coins(h)
-    group, saved = dict(zip(h["symbol"], h["group"])), h.groupby("symbol")["price"].median().to_dict()
-    ids = {s: ([f"{s}-USD"] if s in likely else []) + ([remembered[s]] if s in remembered else yahoo_candidates(s, group.get(s))) for s in saved}
-    past = fetch(sorted({i for x in ids.values() for i in x}), f"{date.fromisoformat(last) - timedelta(days=7)}",
-                 f"{date.fromisoformat(days[-1]) + timedelta(days=1)}")
+    group, saved = dict(zip(h["symbol"], h["group"])), h.groupby("symbol")["price"].median().dropna()
+    return dict(days=days, tries=0,
+                tickers={s: [float(p), ([f"{s}-USD"] if s in likely else []) + ([remembered[s]] if s in remembered else yahoo_candidates(s, group.get(s)))]
+                         for s, p in saved.items() if p > 0},
+                holdings=[[int(a), s, float(n), float(p) if p > 0 else 0.0] for a, s, n, p in zip(h["account_id"], h["symbol"], h["shares"], h["price"])],
+                accounts=[[int(a.id), a.name, float(a.cash or 0)] for a in accounts.itertuples()])
+
+
+def fill(today: date | None = None, fetch=_past_closes) -> int:
+    """Save the missed days' values, and return how many. Call it before an import, while the holdings are still those of the
+    last saved day. When a ticker gets no past prices, the days wait and are tried again at the next start; after TRIES
+    of them it keeps its price, as Yahoo may not have it at all."""
+    new, left, n = _as_they_are(missed_days(today)), [], 0
+    gaps = waiting()
+    if new and all(g["days"] != new["days"] for g in gaps):
+        gaps.append(new)
+    oldest = f"{(today or date.today()) - timedelta(days=MOST_DAYS)}"
+    for g in gaps:
+        done = _fill_gap(g, fetch)
+        n += done
+        if not done and g["days"][0] >= oldest:
+            left.append(g)
+    db.set_setting("missed_days", json.dumps(left[-5:]) if left else "")
+    return n
+
+
+def _fill_gap(gap: dict, fetch) -> int:
+    days, tickers = gap["days"], gap["tickers"]
+    last = f"{date.fromisoformat(days[0]) - timedelta(days=1)}"
+    start, end = f"{date.fromisoformat(last) - timedelta(days=7)}", f"{date.fromisoformat(days[-1]) + timedelta(days=1)}"
+    past = fetch(sorted({i for _, ids in tickers.values() for i in ids}), start, end)
 
     def at(i: str, day: str) -> float | None:
         known = [d for d in past.get(i, {}) if d <= day]
         return past[i][max(known)] if known else None
 
+    def lacking() -> list[str]:
+        return [s for s, (_, ids) in tickers.items() if not any(at(i, last) for i in ids)]
+
+    if past:
+        for s in lacking():  # ask again, one at a time
+            for i in tickers[s][1]:
+                past.update({k: v for k, v in fetch([i], start, end).items() if v})
+    if len(lacking()) == len(tickers):  # no answer at all, such as without internet
+        return 0
+    if lacking():
+        gap["tries"] += 1
+        if gap["tries"] < TRIES:
+            return 0
+
     prices: dict[str, dict[str, float]] = {}
-    for s, was in saved.items():
-        then = {i: p for i in ids[s] if (p := at(i, last))}
-        base = pick_price(then, ids[s], was)
-        if not base or not was or far_off(base, was):
+    for s, (was, ids) in tickers.items():
+        then = {i: p for i in ids if (p := at(i, last))}
+        base = pick_price(then, ids, was)
+        if not base or far_off(base, was):
             continue
-        i = next(k for k in ids[s] if then.get(k) == base)
+        i = next(k for k in ids if then.get(k) == base)
         # Yahoo adjusts past prices for later splits, and the shares here are from before one: then only the change counts
         scale = 1.0 if 2 / 3 < base / was < 1.5 else was / base
         prices[s] = {d: at(i, d) * scale for d in days}
-    if not prices:
-        return 0
-    for d in days:
-        worth = (h["shares"] * [prices.get(s, {}).get(d, float(p or 0)) for s, p in zip(h["symbol"], h["price"].fillna(0))]).groupby(h["account_id"]).sum()
-        db.save_history_day(d, [dict(id=int(a.id), name=a.name, invested=round(float(worth.get(a.id, 0.0)), 2), cash=round(float(a.cash or 0), 2))
-                                for a in accounts.itertuples()])
+    saved = set(db.history_df()["day"].astype(str).str[:10])
+    for d in [d for d in days if d not in saved]:
+        worth: dict[int, float] = {}
+        for a, s, shares, price in gap["holdings"]:
+            worth[a] = worth.get(a, 0.0) + shares * prices.get(s, {}).get(d, price)
+        db.save_history_day(d, [dict(id=a, name=name, invested=round(worth.get(a, 0.0), 2), cash=round(cash, 2)) for a, name, cash in gap["accounts"]])
     return len(days)

@@ -490,8 +490,9 @@ def _note_moved(c, account_id: int, rows: list[tuple], cash: tuple[float, float]
     prev = c.execute("SELECT MAX(day) AS d FROM account_updates WHERE account_id = ? AND day < date('now', 'localtime')", (account_id,)).fetchone()["d"]
     if before:
         was = json.loads(before["value"])
-        moved, base = moved + was["moved"], was["base"]
-    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (key, json.dumps(dict(moved=round(moved, 2), base=round(base, 2), prev=prev))))
+    else:
+        was = dict(moved=0.0, base=round(base, 2), prev=prev)
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (key, json.dumps({**was, "moved": round(was["moved"] + moved, 2)})))
     c.execute("DELETE FROM settings WHERE key LIKE 'moved:%' AND substr(key, -10) < date('now', '-60 day')")
 
 

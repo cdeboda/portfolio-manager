@@ -2264,7 +2264,7 @@ def _report_import(r: dict) -> None:
 # ---- the days the app wasn't opened: before an import, while the holdings are still those of the last saved day ----
 if use_internet and st.session_state.get("_caught_up") != f"{pd.Timestamp.now():%Y-%m-%d}":
     st.session_state["_caught_up"] = f"{pd.Timestamp.now():%Y-%m-%d}"
-    if catchup.missed_days():
+    if catchup.missed_days() or catchup.waiting():
         with st.spinner("Getting past prices for the days the app wasn't open..."):
             catchup.fill()
 
