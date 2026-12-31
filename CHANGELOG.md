@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **Changed:** Activity: when an imported entry may repeat one you have, the question shows what's different, yours beside the file's.
+
 ## 1.18.0 (Dec 31)
 - **New:** Activity: when an imported entry may repeat one you have, "Replace mine with the file's" updates yours with the file's date, ticker, shares, amount and note. Anything the file leaves blank stays as you have it.
 

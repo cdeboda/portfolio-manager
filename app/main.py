@@ -2958,7 +2958,21 @@ with tab_hold:
 
 # ---------------- activity ----------------
 REPLACE_HELP = "It's the same one, and the file is right: your entry takes what the file has. Anything the file leaves blank stays as you have it."
-REPEAT_COLUMNS = {"day": "date", "amount": "amount", "symbol": "ticker", "note": "note", "shares": "shares", "gain": "realized gain"}
+REPEAT_COLUMNS = {"day": "Date", "amount": "Amount", "symbol": "Ticker", "note": "Note", "shares": "Shares", "gain": "Realized gain"}
+
+
+def repeat_changes(r: dict) -> str:
+    """What replacing would change, as a Markdown table: your entry beside the file's (see activity.repeats)."""
+    def show(k: str, v) -> str:
+        if v is None or v == "":
+            return "*blank*"
+        if k == "day":
+            return f"{pd.Timestamp(v):%b} {pd.Timestamp(v).day}, {pd.Timestamp(v).year}"
+        if k in ("amount", "gain"):
+            return md_text(("−" if v < 0 else "") + money(abs(v)))
+        return md_text(f"{v:.12g}" if k == "shares" else " ".join(str(v).split()))  # a line break would end the table
+    return "\n".join(["| | Yours | File |", "|---|---|---|",
+                      *(f"| {name} | {show(k, r['like'][k])} | {show(k, r['changes'][k])} |" for k, name in REPEAT_COLUMNS.items() if k in r["changes"])])
 
 
 def _ask_repeats(names: dict[int, str]) -> None:
@@ -2988,11 +3002,13 @@ def _ask_repeats(names: dict[int, str]) -> None:
             text += " It looked like one you had, which isn't here any more. Should it be added?"
         with st.container(border=True, key=f"act_repeat_{r['id']}"):
             st.markdown(text)
+            if r["changes"]:
+                st.markdown(repeat_changes(r))
             with st.container(horizontal=True):
                 st.button("Same one, leave it out" if r["like"] else "Leave it out", key=f"rep_same_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], True))
                 if r["changes"]:
                     st.button("Replace mine with the file's", key=f"rep_replace_{r['id']}", on_click=activity.replace_repeats, args=([int(r["id"])],),
-                              help=REPLACE_HELP + " Different in the file: " + ", ".join(REPEAT_COLUMNS[k] for k in r["changes"]) + ".")
+                              help=REPLACE_HELP)
                 st.button("Add it too" if r["like"] else "Add it", key=f"rep_add_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], False))
     if len(ask) > most:
         st.caption(f"And {len(ask) - most} more, which show here as you answer these.")

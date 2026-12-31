@@ -410,6 +410,8 @@ def test_the_activity_filters_dont_touch_hidden_entries(app):
     write(app / "imports" / "activity.csv", "2026-01-08,Brokerage,,deposit,,2000,,\n")
     at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60).run()
     assert not at.exception and any("Is it the same money?" in m.value for m in at.markdown)
+    diff, = [m.value for m in at.markdown if "| Yours | File |" in m.value]
+    assert "| Date | Jan 5, 2026 | Jan 8, 2026 |" in diff and "Amount" not in diff  # only what's different
     at.selectbox(key="act_type_pick").set_value("deposit").run()
     at.selectbox(key="act_year_pick").set_value(2025).run()
     assert not at.exception and any("2025: Deposits" in m.value and "$111.00" in m.value for m in at.markdown)
