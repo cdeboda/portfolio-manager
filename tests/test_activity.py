@@ -418,6 +418,12 @@ def test_the_activity_filters_dont_touch_hidden_entries(app):
     ask, = activity.repeats()
     at.button(key=f"rep_same_{ask['id']}").click().run()
     assert not at.exception and not activity.repeats() and amounts() == [7, 111, 2000]
+    write(app / "imports" / "activity2.csv", "2026-01-20,Brokerage,,deposit,,300,,\n")
+    autoimport.check_activity(force=True)
+    at.selectbox(key="act_year_pick").set_value("All years").run()
+    at.selectbox(key="act_type_pick").set_value("typed").run()
+    assert not at.exception and [7, 2000, 111] in [d.value["amount"].tolist() for d in at.dataframe if "amount" in d.value]
+    assert amounts() == [7, 111, 300, 2000]
 
 
 def values(*rows):

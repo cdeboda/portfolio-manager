@@ -1838,16 +1838,16 @@ def _settings_rebuild() -> None:
         for x in p.changed:
             keys = [k for k in ("day", "amount", "symbol", "shares", "gain", "note") if k in x["changes"] or k in ("day", "amount")]
             rows.append((x["mine"], {"Keep": x["choice"]}, {"Yours": _entry_text(x["mine"], keys), "File": _entry_text({**x["mine"], **x["changes"]}, keys),
-                                                            "From": "Typed in" if rebuild.typed(x["mine"]) else "Imported"}))
+                                                            "From": "Added by you" if rebuild.typed(x["mine"]) else "Imported"}))
         ed = table(rows, "changed", {"Keep": 1}, {"Keep": st.column_config.SelectboxColumn(
             "Keep", options=[rebuild.MINE, rebuild.FILE, rebuild.BOTH], required=True,
-            help="Imported entries start on the file's version. Ones you typed in or edited, and ones you already answered, start on yours.")})
+            help="Imported entries start on the file's version. Ones you added or edited, and ones you already answered, start on yours.")})
         choices = ed["Keep"].tolist()
     if p.missing:
         st.markdown(f"**{len(p.missing)} not in the file.** They stay unless you tick them.")
         ed = table([(x, {"Remove": False}, {"Entry": _entry_text(x, [k for k in ("day", "amount", "shares") if x[k] is not None]),
                                             "Similar in the file": _entry_text(x["similar"], ("day", "amount")) if x["similar"] else "",
-                                            "From": "Typed in" if rebuild.typed(x) else "Imported", "Note": x["note"] or ""}) for x in p.missing],
+                                            "From": "Added by you" if rebuild.typed(x) else "Imported", "Note": x["note"] or ""}) for x in p.missing],
                    "missing", {"Remove": 1}, {"Similar in the file": st.column_config.TextColumn(
                        "Similar in the file", help="An entry that would be added, for the same account and type and a close date. If it's the same money, tick Remove.")})
         remove = {p.missing[i]["id"] for i, tick in enumerate(ed["Remove"]) if tick}
@@ -3229,14 +3229,14 @@ def _activity_tab() -> None:
     kind_pick, year_pick = "All types", "All years"
     kind_options = ["All types", *activity.TYPES]
     kind_options.insert(kind_options.index("sell") + 1, "no_gain")  # to find the ones to fill in
-    kind_options.append("repeats")
+    kind_options += ["repeats", "typed"]
     if len(acts):
         for key, all_, options in (("act_type_pick", kind_pick, kind_options), ("act_year_pick", year_pick, ["All years", *years])):
             if st.session_state.get(key, all_) not in options:
                 st.session_state[key] = all_  # that year's last entry is gone, or another account was picked
         c1, c2, _ = st.columns([1.3, 1, 2])
         kind_pick = c1.selectbox("Show type", kind_options, key="act_type_pick", label_visibility="collapsed",
-                                 format_func=lambda k: {"no_gain": "Sells with no realized gain", "repeats": "Possible repeats", **activity.TYPES}.get(k, k))
+                                 format_func=lambda k: {"no_gain": "Sells with no realized gain", "repeats": "Possible repeats", "typed": "Added by you", **activity.TYPES}.get(k, k))
         year_pick = c2.selectbox("Show year", ["All years", *years], key="act_year_pick", label_visibility="collapsed")
     year = None if year_pick == "All years" else year_pick
     t = activity.totals(acts, year)
@@ -3310,6 +3310,10 @@ def _activity_tab() -> None:
         else:
             st.caption("These have the same date, account, type, ticker, amount and shares as another entry. Check them with your broker: keep "
                        "them if they really happened twice, or delete the extra one.")
+    elif kind_pick == "typed":
+        acts = acts[acts["file_key"].isna()]
+        st.caption("Entries added in the app, not by a file. One you replaced with the file's version counts as imported." if len(acts) else
+                   "Every entry came from a file.")
     elif kind_pick != "All types":
         acts = acts[acts["type"] == kind_pick]
     if year_pick != "All years":
@@ -3318,7 +3322,7 @@ def _activity_tab() -> None:
     flows = acts["type"].isin(list(activity.FLOWS))
     trade_cols = ["shares", "gain"] if kind_pick in (*activity.TRADES, "no_gain") or acts["type"].isin(activity.TRADES).any() else \
         ["shares"] if acts["shares"].notna().any() else []  # coins moved in or out
-    flow_cols = ["counts", "status"] if kind_pick in ("All types", *activity.FLOWS) else []
+    flow_cols = ["counts", "status"] if kind_pick in ("All types", "typed", *activity.FLOWS) else []
     shown = pd.DataFrame({
         "id": acts["id"], "day": pd.to_datetime(acts["day"]), "account": acts["account_id"].map(names), "type": acts["type"].map(activity.TYPES),
         "amount": acts["amount"].astype(float), "symbol": acts["symbol"], "note": acts["note"],

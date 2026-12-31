@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.
+- **New:** Added by you, in Activity's type list: shows only the entries that didn't come from a file.
 - **Fixed:** After adding an activity file in Settings > Import, the message saying what was added could disappear before you saw it.
 
 ## 1.20.0 (Dec 31)
