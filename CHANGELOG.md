@@ -4,6 +4,8 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **Changed:** Settings > About has a "View on GitHub" link beside the build date. It opens the project page in a new browser tab.
+- **Changed:** The Targets tab comes after the Rebalance tab.
+- **Changed:** Targets: the account list has the same order and names as on the other tabs. Combined targets are now under "All accounts (combined targets)" at the top.
 
 ## 1.16.3 (Dec 30)
 - **Changed:** Dividend income: hovering over a bar shows how much each ticker paid that month or year, in dollars and percent.

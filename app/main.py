@@ -2491,8 +2491,8 @@ if (!page.__pageScript) {
   page.head.appendChild(s);
 }
 </script>""", height=1)
-tab_over, tab_sect, tab_hold, tab_act, tab_targets, tab_dash = st.tabs(
-    ["Overview", "Sectors", "Holdings", "Activity", "Targets", "Rebalance"], key="main_tabs",
+tab_over, tab_sect, tab_hold, tab_act, tab_dash, tab_targets = st.tabs(
+    ["Overview", "Sectors", "Holdings", "Activity", "Rebalance", "Targets"], key="main_tabs",
     default=st.session_state.get("_start_tab"))
 
 ALL = "All accounts"
@@ -2502,10 +2502,9 @@ for _k in ("dash_acct", "sect_acct"):  # an account renamed or removed since las
         st.session_state[_k] = st.session_state.get("dash_acct") if st.session_state.get("dash_acct") in _acct_options else ALL
 
 
-COMBINED_LABEL = "Combined targets (optional)"
+COMBINED_LABEL = "All accounts (combined targets)"
 _active_names = list(active["name"])
 _all_names = list(accounts["name"])
-_target_labels = {a.name: f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxable'})" for a in active.itertuples()}
 
 
 def _sync_acct(src: str, dst: str | None = None) -> None:
@@ -2516,7 +2515,7 @@ def _sync_acct(src: str, dst: str | None = None) -> None:
     """
     val = st.session_state[src]
     if src == "targets_for":
-        name = ALL if val == COMBINED_LABEL else next((n for n, lab in _target_labels.items() if lab == val), None)
+        name = ALL if val == COMBINED_LABEL else val
     else:
         name = val
     if name is None:
@@ -2531,8 +2530,8 @@ def _sync_acct(src: str, dst: str | None = None) -> None:
     if src != "targets_for":
         if name == ALL:
             st.session_state["targets_for"] = COMBINED_LABEL
-        elif name in _target_labels:
-            st.session_state["targets_for"] = _target_labels[name]
+        elif name in _active_names:
+            st.session_state["targets_for"] = name
 
 
 if not st.session_state.get("_acct_linked"):  # first run: line every tab up with the Rebalance tab's choice
@@ -2636,14 +2635,14 @@ with tab_dash:
             overall = (pd.concat([v[cur_key] for v in per_acct.values()]).groupby(level=0).sum()
                        if per_acct else pd.Series(dtype=float))
             implied = blended_targets([(float(v[cur_key].sum()), v[tg_key]) for v in per_acct.values() if v[tg_key]])
-            # Combined targets (Targets tab > Combined targets) win when set; otherwise the mix of each account's targets.
+            # Combined targets (Targets tab > All accounts) win when set; otherwise the mix of each account's targets.
             combined_t = db.get_ticker_targets(COMBINED_SCOPE) if all_ticker else db.get_targets(COMBINED_SCOPE)
             if combined_t:
                 overall_t, note = combined_t, "your combined targets"
-                tip = "Your combined targets are on the Targets tab, under Combined targets."
+                tip = f"Your combined targets are on the Targets tab, under {COMBINED_LABEL}."
             else:
                 overall_t, note = implied, "each account's targets, weighted by value"
-                tip = "To compare with combined targets instead, set them on the Targets tab."
+                tip = f"To compare with combined targets instead, set them on the Targets tab, under {COMBINED_LABEL}."
             st.caption(f"Your rebalanced accounts together, by {unit}, compared with {note}.",
                        help=f"Includes {', '.join(active['name'])}. {tip} Trades are suggested per account below.")
             if not all_ticker and any(v["a"].target_by == "ticker" for v in per_acct.values()):
@@ -3189,15 +3188,15 @@ with tab_act:
 
 # ---------------- targets & groups ----------------
 with tab_targets:
-    scopes = {f"{a.name} ({'Roth' if a.tax_type == 'roth' else 'Taxable'})": db.account_scope(a.id) for a in active.itertuples()}
-    scopes[COMBINED_LABEL] = COMBINED_SCOPE
+    scopes = {COMBINED_LABEL: COMBINED_SCOPE, **{a.name: db.account_scope(a.id) for a in active.itertuples()}}
     if st.session_state.get("targets_for") not in scopes:
         st.session_state.pop("targets_for", None)
+    _shown = st.session_state.get("targets_for", COMBINED_LABEL)
     scope_label = tab_heading(
-        "Targets", st.session_state.get("targets_for", next(iter(scopes))),
+        "Targets", ALL if _shown == COMBINED_LABEL else _shown,
         lambda: st.selectbox("Targets for", list(scopes), key="targets_for", label_visibility="collapsed", on_change=_sync_acct,
                              args=("targets_for",), help="The same account choice as the other tabs. "
-                             "All accounts on the Rebalance tab goes with Combined targets. "
+                             "All accounts has the combined targets, for the Overall table on the Rebalance tab. "
                              "Groups (in [⚙️ Settings > Groups](?go=settings-groups)) apply to every account."))
 
     scope = scopes[scope_label]
@@ -3206,7 +3205,7 @@ with tab_targets:
 
     if scope == COMBINED_SCOPE:
         target_by = "ticker" if all_ticker_accts else "group"
-        st.caption("Used by the Overall table on the Rebalance tab. Leave empty to use the mix of each account's targets. "
+        st.caption("Optional. Used by the Overall table on the Rebalance tab. Leave empty to use the mix of each account's targets. "
                    + ("Every account targets tickers, so these are by ticker." if target_by == "ticker"
                       else "These are by group (accounts that target tickers are rolled up by group there)."))
     else:

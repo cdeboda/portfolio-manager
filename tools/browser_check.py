@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_FOLDER = Path.home() / "Claude" / "portfolio-manager-build"  # the same one as release.py; used if it's there
-TABS = ["Overview", "Sectors", "Holdings", "Activity", "Targets", "Rebalance"]
+TABS = ["Overview", "Sectors", "Holdings", "Activity", "Rebalance", "Targets"]
 SETTINGS = ["Accounts", "Import", "Groups", "Rebalancing", "Market data", "Profiles", "Appearance", "Backup", "About"]
 
 
