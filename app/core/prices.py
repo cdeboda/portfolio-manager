@@ -1,6 +1,7 @@
 """Price refresh from Yahoo Finance (read-only quotes). Records when prices were last updated."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from . import db
@@ -31,21 +32,33 @@ def pick_price(quotes: dict[str, float], candidates: list[str], current: float |
     return found[0][1]
 
 
-def _fetch_last_price(yf, symbol: str) -> float | None:
-    """Single-ticker fallback using the quote summary."""
+def _fetch_last_price(yf, symbol: str, live: bool = False) -> float | None:
+    """Single-ticker fallback using the quote summary. With `live`, never the previous close."""
     try:
         info = yf.Ticker(symbol).info or {}
     except Exception:  # noqa: BLE001
         return None
-    for k in ("regularMarketPrice", "currentPrice", "navPrice", "previousClose"):
+    for k in ("regularMarketPrice", "currentPrice", "navPrice", *([] if live else ["previousClose"])):
         v = info.get(k)
         if v:
             return float(v)
     return None
 
 
-def _batch_last_close(yf, symbols: list[str]) -> dict[str, float]:
-    """Latest daily close for many tickers in one request."""
+def market_day(now=None) -> str:
+    """The last weekday the US market has opened on, New York time. (Not aware of holidays.)"""
+    import pandas as pd
+    t = now or pd.Timestamp.now("America/New_York")
+    if t.hour * 60 + t.minute < 9 * 60 + 30:
+        t -= pd.Timedelta(days=1)
+    while t.weekday() > 4:
+        t -= pd.Timedelta(days=1)
+    return f"{t:%Y-%m-%d}"
+
+
+def _batch_last_close(yf, symbols: list[str], today: str | None = None) -> dict[str, float]:
+    """Latest daily close for many tickers in one request. Yahoo's daily prices can lack the latest day, so a ticker whose
+    last one is older than the last market day gets its live quote instead, if there is one."""
     import pandas as pd
     try:
         data = yf.download(symbols, period="5d", interval="1d", progress=False, auto_adjust=False, threads=True)
@@ -57,7 +70,13 @@ def _batch_last_close(yf, symbols: list[str]) -> dict[str, float]:
     if isinstance(close, pd.Series):
         close = close.to_frame(symbols[0])
     last = close.ffill().iloc[-1]
-    return {str(k): float(v) for k, v in last.items() if pd.notna(v) and v > 0}
+    out = {str(k): float(v) for k, v in last.items() if pd.notna(v) and v > 0}
+    today = today or market_day()
+    old = [k for k in out if not k.endswith("-USD") and f"{close[k].last_valid_index():%Y-%m-%d}" < today]
+    if old:
+        with ThreadPoolExecutor(8) as pool:
+            out.update({k: p for k, p in zip(old, pool.map(lambda k: _fetch_last_price(yf, k, live=True), old)) if p})
+    return out
 
 
 def _one_by_one(yf, stop_early: bool):

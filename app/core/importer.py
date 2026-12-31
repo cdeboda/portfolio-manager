@@ -35,6 +35,7 @@ _CASH_LABELS = re.compile(r"^(cash( &| and)? (cash investments|sweep|money marke
                           r"\$cash|usd|currency|cash balance|cash & sweep|brokerage cash|fcash|core(?=\*\*)|"
                           r"cash available|available cash|uninvested cash|cash held|settled cash|buying power)\b", re.I)
 _SKIP_ROW = re.compile(r"(total|pending activity|subtotal|disclaimer|as of|brokerage services|^account\b)", re.I)
+_OPTION = re.compile(r"^-?[A-Z.]{1,6}\s*\d{6}[CP]\d+(\.\d+)?$|\d.*\b(calls?|puts?|[CP])$|\b(calls?|puts?)\b.*\d", re.I)  # AAPL250117C200, AAPL 1/17/2025 200 Call
 _SYMBOL_OK = re.compile(r"^[A-Z0-9][A-Z0-9.\-/ ]{0,11}$")
 
 TEMPLATE = "account,last_4,symbol,shares,price,avg_cost,group\n" \
@@ -226,18 +227,22 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
             df["avg_cost"] = per
     df["group"] = raw[cols["group"]].fillna("").str.strip().replace("", None) if "group" in cols else None
 
-    junk = ~is_cash & (label.map(lambda x: bool(_SKIP_ROW.search(x))) | ~sym.map(lambda x: bool(_SYMBOL_OK.match(x))))
+    options = ~is_cash & label.map(lambda x: bool(_OPTION.search(x.strip())))
+    junk = ~is_cash & ~options & (label.map(lambda x: bool(_SKIP_ROW.search(x))) | ~sym.map(lambda x: bool(_SYMBOL_OK.match(x))))
     junk_named = junk & sym.ne("")
-    bad = ~junk & (df["shares"].isna() | sym.eq(""))
+    bad = ~junk & ~options & (df["shares"].isna() | sym.eq(""))
     if junk_named.any():
         warnings.append(f"Skipped {int(junk_named.sum())} total, pending or note row(s).")
     if bad.any():
         warnings.append(f"Skipped {int(bad.sum())} row(s) without a symbol or share count.")
-    shorted = ~junk & ~bad & ~is_cash & (df["shares"] < 0)
+    if options.any():
+        n = int(options.sum())
+        warnings.append(f"Left out {n} option{'s' if n > 1 else ''} (calls or puts): options can't be tracked here.")
+    shorted = ~junk & ~options & ~bad & ~is_cash & (df["shares"] < 0)
     if shorted.any():
         short = sorted(set(sym[shorted]))
         warnings.append(f"Left out {', '.join(short[:8])}{' and more' if len(short) > 8 else ''}: a negative number of shares (a short position) can't be tracked here.")
-    keep = ~junk & ~bad & ~shorted
+    keep = ~junk & ~options & ~bad & ~shorted
     return df[keep].reset_index(drop=True), warnings
 
 

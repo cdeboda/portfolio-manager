@@ -10,8 +10,10 @@ import csv
 import io
 import json
 import re
+from bisect import bisect_left
 from datetime import date, datetime, timedelta
 
+import numpy as np
 import pandas as pd
 
 from . import db
@@ -24,7 +26,8 @@ TRADES = ("buy", "sell")
 SIGNED = ("dividend", "interest")  # can be negative, as a correction; for the others the type says which way it went
 FLOWS = {"deposit": 1, "withdrawal": -1, "transfer_in": 1, "transfer_out": -1}
 ON_ITS_WAY = 10   # days: how late an import can still bring money that was pending
-REPEAT_DAYS = 5   # days: how far a deposit's date can move between two files
+REPEAT_DAYS = 10  # days: how far a deposit's date can move between two files, as a pending one can take a holiday week to settle
+TRADE_DAYS = 5    # days: the same for a buy or sell, which settles sooner
 COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day", "shares", "gain"]
 TEMPLATE = ("date,account,last_4,type,symbol,shares,price,amount,realized_gain,note,id\n"
             "2026-01-05,Brokerage,1234,deposit,,,,500.00,,,\n"
@@ -344,11 +347,49 @@ def dividends(*account_ids: int) -> dict[str, float]:
     return {r["symbol"]: float(r["total"]) for r in rows}
 
 
+# ---------- money an import brought that no entry explains ----------
+def unexplained(acts: pd.DataFrame | None = None) -> list[dict]:
+    """Imports that put more in an account, or left less, than its trades, cash and the entries here explain: account_id, day
+    and amount (negative when money went out). db._note_moved saves what each import changed. Under 1% of the account
+    (or $25) is ignored, as trades are valued at the import's prices. None while the account has a repeat to answer."""
+    with db.connect() as c:
+        noted = [(r["key"].split(":"), json.loads(r["value"])) for r in c.execute("SELECT key, value FROM settings WHERE key LIKE 'moved:%' ORDER BY key")]
+        asked = {r["account_id"] for r in c.execute("SELECT DISTINCT account_id FROM activity WHERE hidden = 2")}
+    if not noted:
+        return []
+    acts, out = entries() if acts is None else acts, []
+    for (_, acct, day), x in noted:
+        acct, least = int(acct), max(0.01 * x["base"], 25.0)
+        if acct in asked or abs(x["moved"]) < least:
+            continue
+        a = acts[acts["account_id"] == acct]
+        left = x["moved"]
+        for r in a.to_dict("records"):
+            if r["type"] in FLOWS:
+                left -= FLOWS[r["type"]] * float(r["amount"]) if r["counts"] == day else 0.0
+            elif r["type"] in ("dividend", "interest", "fee") and (x["prev"] or day) < r["day"] <= day:
+                left -= float(r["amount"]) * (-1 if r["type"] == "fee" else 1)
+        if left * x["moved"] > 0 and abs(left) >= least:
+            out.append(dict(account_id=acct, day=day, amount=round(left, 2)))
+    return out
+
+
+def explain(account_id: int, day: str, kind: str | None = None, amount: float = 0.0, moved_on=None) -> None:
+    """Answer unexplained(): add the entry, counting from the import's day, or with no `kind` just stop asking."""
+    if kind:
+        add(moved_on or day, account_id, kind, amount)
+        with db.connect() as c:
+            c.execute("UPDATE activity SET counts_day = ? WHERE id = (SELECT MAX(id) FROM activity)", (day,))
+    with db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key = ?", (f"moved:{account_id}:{day}",))
+
+
 # ---------- the graph without deposits and withdrawals ----------
 def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
                          account_id: int | None = None) -> pd.DataFrame:
     """Like summary.total_series, but the line only moves with investments: it ends at the last day's real value, and
-    earlier days are higher by the money added since (or lower by what was taken out).
+    earlier days are higher by the money added since (or lower by what was taken out). When more was taken out than is
+    left, it starts at the first day's real value instead (attrs["from_start"]).
 
     Columns day, total and ret (each day's return; the percentages chain it, so a big deposit doesn't distort them).
     An account's first value counts as money added, and its last as money taken out, unless they're at the ends."""
@@ -367,22 +408,25 @@ def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
     moves = acts[acts["type"].isin(list(FLOWS)) & acts["counts"].notna()] if len(acts) else acts
     moves = [(int(r["account_id"]), r["counts"], FLOWS[r["type"]] * float(r["amount"])) for r in moves.to_dict("records")]
-    total, rets = [float(v.loc[days[0]].sum())], [0.0]
-    for a, b in zip(days, days[1:]):
-        flow = 0.0
-        for acct in v.columns:
-            was, now = float(v.at[a, acct]), float(v.at[b, acct])
-            if was == 0 or now == 0:
-                flow += now - was
-            else:
-                flow += sum(x for i, d, x in moves if i == acct and a < d <= b)
-        was, now = float(v.loc[a].sum()), float(v.loc[b].sum())
-        gain = now - was - flow
-        base = was + max(flow, 0.0)
-        total.append(total[-1] + gain)
-        rets.append(gain / base if base > 0 else 0.0)
-    up = float(v.loc[days[-1]].sum()) - total[-1]
-    return pd.DataFrame({"day": pd.to_datetime(days), "total": [x + up for x in total], "ret": rets})
+    x = v.loc[days].to_numpy(dtype=float)
+    was, now = x[:-1], x[1:]
+    flow = np.zeros_like(was)
+    column = {int(a): i for i, a in enumerate(v.columns)}
+    for acct, day, amount in moves:
+        k = bisect_left(days, day)  # the first saved day that has it
+        if acct in column and 0 < k < len(days):
+            flow[k - 1, column[acct]] += amount
+    flow = np.where((was == 0) | (now == 0), now - was, flow).sum(axis=1)
+    was, now = was.sum(axis=1), now.sum(axis=1)
+    gain, base = now - was - flow, was + np.maximum(flow, 0.0)
+    total = np.concatenate([[x[0].sum()], x[0].sum() + np.cumsum(gain)])
+    end = float(x[-1].sum())
+    # When more was taken out than is left, ending at what's left would push the earlier days to almost nothing or below it
+    emptied = -float(flow.sum()) > end
+    out = pd.DataFrame({"day": pd.to_datetime(days), "total": total if emptied else total + end - total[-1],
+                        "ret": np.concatenate([[0.0], np.divide(gain, base, out=np.zeros_like(gain), where=base > 0)])})
+    out.attrs["from_start"] = emptied
+    return out
 
 
 # ---------- importing ----------
@@ -506,7 +550,7 @@ def _parse_amount(text: str) -> float | None:
 
 def _alike(a: dict, b: dict) -> bool:
     """Whether two entries could be the same one with its date moved: the same account, type and amount (and ticker and
-    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS apart.
+    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS (TRADE_DAYS) apart.
     Coins moved in or out fit by their number, or when one entry doesn't say it, by an amount within 10%."""
     if (int(a["account_id"]), a["type"]) != (int(b["account_id"]), b["type"]):
         return False
@@ -524,7 +568,7 @@ def _alike(a: dict, b: dict) -> bool:
         shares = [_num(x["shares"]) for x in (a, b)]
         if (_text(a["symbol"]) or "").upper() != (_text(b["symbol"]) or "").upper() or (all(shares) and abs(shares[0] - shares[1]) > 1e-8):
             return False
-    return _days_apart(a["day"], b["day"]) <= REPEAT_DAYS
+    return _days_apart(a["day"], b["day"]) <= (TRADE_DAYS if a["type"] in TRADES else REPEAT_DAYS)
 
 
 def _repeats(p: pd.DataFrame, new: list, left: list[dict]) -> pd.Series:
@@ -665,8 +709,21 @@ def answer_repeats(entry_ids: list[int], same: bool) -> None:
                                              (r["account_id"],)) if _alike(x, r)]
                 if like:
                     twin = min(like, key=lambda x: _days_apart(x["day"], r["day"]))
-                    c.execute("UPDATE activity SET gain = ? WHERE id = ?", (r["gain"], twin["id"]))
+                    _fill_gain(c, r["batch"], twin["id"], r["gain"])
             c.execute("UPDATE activity SET hidden = ? WHERE id = ?", (1 if same else 0, r["id"]))
+
+
+def _fill_gain(c, batch: str, entry_id: int, gain: float) -> None:
+    """Give a saved sell its realized gain, and remember which import it came from (setting gains:<batch>) for undo_import."""
+    if not c.execute("UPDATE activity SET gain = ? WHERE id = ? AND gain IS NULL", (gain, entry_id)).rowcount:
+        return
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (f"gains:{batch}", json.dumps([*_filled(c, batch), [entry_id, gain]])))
+    c.execute("DELETE FROM settings WHERE key LIKE 'gains:%' AND key NOT IN (SELECT key FROM settings WHERE key LIKE 'gains:%' ORDER BY key DESC LIMIT 10)")
+
+
+def _filled(c, batch: str) -> list[list]:
+    r = c.execute("SELECT value FROM settings WHERE key = ?", (f"gains:{batch}",)).fetchone()
+    return json.loads(r["value"]) if r else []
 
 
 def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", unknown: int = 0, read: bool = True) -> str:
@@ -680,7 +737,8 @@ def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", u
                       (r["day"], int(r["account_id"]), r["type"], float(r["amount"]), _text(r["symbol"]), _text(r["note"]), _text(r["ref"]),
                        batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r.get("shares")), today if r["day"] <= last else None,
                        2 if pd.notna(r.get("repeats")) else 0, _num(r.get("shares")), _num(r.get("gain"))))
-        c.executemany("UPDATE activity SET gain = ? WHERE id = ? AND gain IS NULL", [(g, i) for i, g in new.attrs.get("gains", [])])
+        for i, g in new.attrs.get("gains", []):
+            _fill_gain(c, batch, i, g)
         c.execute("INSERT INTO activity_imports(batch, day, file, mtime, summary, unknown, accounts, read) VALUES (?,?,?,?,?,?,?,?)",
                   (batch, today, file, mtime, summary, unknown, _accounts_now(c), int(read)))
     return batch
@@ -713,7 +771,10 @@ def last_import() -> dict | None:
         if r is None:
             return None
         added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL AND (hidden != 1 OR undo IS NOT NULL) GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
-    return {**dict(r), "added_batch": added["batch"] if added else None, "added": added["n"] if added else 0}
+        gains = c.execute("SELECT MAX(substr(key, 7)) AS b FROM settings WHERE key LIKE 'gains:%'").fetchone()["b"]
+        batch = max([x for x in (added and added["batch"], gains) if x], default=None)
+        n = (added["n"] if added and added["batch"] == batch else 0) + (len(_filled(c, batch)) if batch else 0)
+    return {**dict(r), "added_batch": batch, "added": n}
 
 
 def undo_import(batch: str) -> int:
@@ -726,6 +787,9 @@ def undo_import(batch: str) -> int:
             for k in ("day", "amount", "symbol", "note", "shares", "gain", "file_key", "counts_day"):
                 if saved is not None and k in u["was"] and saved[k] == u["now"][k]:
                     c.execute(f"UPDATE activity SET {k} = ? WHERE id = ?", (u["was"][k], u["id"]))
+        for i, g in _filled(c, batch):
+            c.execute("UPDATE activity SET gain = NULL WHERE id = ? AND gain = ?", (i, g))
+        c.execute("DELETE FROM settings WHERE key = ?", (f"gains:{batch}",))
         c.execute("UPDATE activity_imports SET read = 0 WHERE batch = ?", (batch,))
         return c.execute("DELETE FROM activity WHERE batch = ?", (batch,)).rowcount
 

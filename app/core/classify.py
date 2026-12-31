@@ -220,6 +220,13 @@ def yf_setup():
     return yf
 
 
+def share_class(symbol) -> str:
+    """One spelling for a share class, to compare tickers: BRK.B, BRK/B, BRK B and BRK-B are all BRK.B."""
+    s = str(symbol or "").strip().upper()
+    m = re.fullmatch(r"([A-Z]{1,5})[./ -]([A-Z])", s)
+    return f"{m[1]}.{m[2]}" if m else s
+
+
 def yahoo_ids(symbol: str) -> list[str]:
     """How Yahoo may write a ticker. A share class has a dash there: BRK.B or BRK/B is BRK-B. A dot can also be an exchange,
     as in BP.L, so the ticker itself is tried too."""

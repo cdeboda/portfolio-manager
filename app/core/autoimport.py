@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -51,7 +51,7 @@ def guess_tax_type(name: str | None) -> str:
     s = str(name or "").lower()
     if "roth" in s:
         return "roth"
-    return "traditional" if re.search(r"\b(traditional|rollover)\b|\bira$", s.strip()) else "taxable"
+    return "traditional" if re.search(r"\b(traditional|rollover|ira|401\s?\(?[ak]\b|403\s?\(?b\b|457\s?\(?b\b)", s) else "taxable"
 
 
 def label_parts(label) -> tuple[str | None, str | None]:
@@ -167,6 +167,7 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
     Rows with no account_id are kept in the no-account holding area (Settings > Accounts) when
     keep_unmatched is set. With replace=True that area is replaced, so a re-import doesn't duplicate it."""
     total = 0
+    parsed = parsed.assign(symbol=db.saved_spelling(parsed["symbol"]))
     if keep_unmatched:
         un = parsed[parsed["account_id"].isna()].copy()
         un["source"] = [source_label(r) for r in un.to_dict("records")]
@@ -294,6 +295,13 @@ def _make_folder(cfg: dict) -> None:
 def check_all() -> dict | None:
     """Both automatic imports, holdings first (they can create the accounts), as one report."""
     found = [r for r in (check(), check_activity()) if r]
+    if found:  # after both, as the activity file can have the deposit
+        names = dict(zip(db.accounts_df()["id"], db.accounts_df()["name"]))
+        today = f"{date.today():%Y-%m-%d}"
+        who = list(dict.fromkeys(names[u["account_id"]] for u in activity.unexplained() if u["day"] == today and u["account_id"] in names))
+        if who:
+            found[0]["warnings"] = [*found[0]["warnings"], f"{', '.join(who)}: this import has money added or taken out that isn't on the Activity tab. "
+                                    "Was it a deposit or withdrawal? Answer on the [Activity tab](?go=tab-activity)."]
     if len(found) < 2:
         return found[0] if found else None
     return {"file": found[0]["file"], "ok": all(r["ok"] for r in found), "message": "  \n".join(r["message"] for r in found),

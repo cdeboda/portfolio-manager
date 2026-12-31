@@ -5,6 +5,7 @@ import math
 
 import pandas as pd
 
+from .classify import share_class
 from .rebalance import allocation_table
 
 
@@ -216,13 +217,26 @@ def combine_holdings(holdings: pd.DataFrame) -> pd.DataFrame:
 
     The average cost is weighted by shares, and blank when one of the accounts doesn't have it. The price is blank when one has none."""
     rows = []
-    for sym, g in holdings.groupby("symbol", sort=False):
+    for _, g in holdings.groupby(holdings["symbol"].map(share_class), sort=False):  # BRK.B and BRK-B are one
+        sym = g["symbol"].iloc[0]
         n, value = float(g["shares"].sum()), float(g["value"].fillna(0).sum())
         priced, known = (g["price"].fillna(0) > 0).all(), g["avg_cost"].notna().all()
         rows.append((sym, n, value / n if priced and n else None, float((g["shares"] * g["avg_cost"]).sum()) / n if known and n else None,
                      value, ", ".join(dict.fromkeys(g["account"]))))
     out = pd.DataFrame(rows, columns=["symbol", "shares", "price", "avg_cost", "value", "accounts"])
     return out.astype({"shares": float, "price": float, "avg_cost": float, "value": float})
+
+
+def as_held(by_ticker: dict[str, float | dict], held) -> dict:
+    """Amounts by ticker (activity.dividends() or sold()) under the spelling of the tickers in `held`: what BRK-B paid
+    belongs to a holding written BRK.B. Two spellings add up."""
+    name, out = {share_class(s): s for s in held}, {}
+    for s, x in by_ticker.items():
+        s = s if s in held else name.get(share_class(s), s)
+        if s in out:
+            x = {k: out[s][k] + v for k, v in x.items()} if isinstance(x, dict) else out[s] + x
+        out[s] = x
+    return out
 
 
 def _return_text(gain: float, paid: float) -> str:

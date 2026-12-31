@@ -1,13 +1,16 @@
 """SQLite storage for accounts, holdings, groups, targets and settings."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
+
+from .classify import share_class
 
 DEFAULT_DB = Path(__file__).resolve().parent.parent / "portfolio.db"
 CASH_GROUP = "Cash"  # legacy: before update #6 this group also held uninvested cash
@@ -445,16 +448,51 @@ def replace_holdings(account_id: int, df: pd.DataFrame, fill_missing: bool = Fal
         if fill_missing:
             rows = [_fill_from_saved(c, account_id, r) for r in rows]
         if cash is not None:
-            c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
+            before = c.execute("SELECT cash FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            cash = (cash, cash - float(before["cash"] or 0) if before else 0.0)
+            c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash[0], account_id))
         had = {r["symbol"]: r["shares"] for r in c.execute("SELECT symbol, shares FROM holdings WHERE account_id = ?", (account_id,))}
         if fill_missing or had != {r[0]: r[1] for r in rows}:  # an import, or an edit of more than prices and costs
             _note_holdings(c, account_id)
+        if fill_missing:
+            _note_moved(c, account_id, rows, cash)
         c.execute("DELETE FROM holdings WHERE account_id = ?", (account_id,))
         c.executemany(
             "INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)",
             [(account_id, *r) for r in rows],
         )
     return len(rows)
+
+
+def _note_moved(c, account_id: int, rows: list[tuple], cash: tuple[float, float] | None) -> None:
+    """Remember how much more (or less) an import put in an account than it had, apart from price changes, so that a missing
+    deposit can be asked about (activity.unexplained). `rows` are the new holdings, not saved yet; `cash` is the new cash and
+    its change, or None when the file doesn't say it. Kept in settings as moved:<account>:<day>."""
+    old = {r["symbol"]: (float(r["shares"]), float(r["price"] or 0)) for r in c.execute("SELECT symbol, shares, price FROM holdings WHERE account_id = ?", (account_id,))}
+    had_cash = float(c.execute("SELECT cash FROM accounts WHERE id = ?", (account_id,)).fetchone()["cash"] or 0) - (cash[1] if cash else 0.0)
+    base = sum(n * p for n, p in old.values()) + had_cash
+    if not old or base <= 0:  # its first holdings aren't a deposit
+        return
+    new, moved = {r[0]: (r[1], r[2]) for r in rows}, 0.0
+    for s in {*old, *new}:
+        (n0, p0), (n1, p1) = old.get(s, (0.0, 0.0)), new.get(s, (0.0, 0.0))
+        if n0 and n1 and max(n0, n1) / min(n0, n1) >= 1.2 and p0 and abs(n1 * p1 / (n0 * p0) - 1) < 0.1:
+            continue  # a split: more shares, worth the same
+        moved += (n1 - n0) * (p1 or p0)
+    if cash:
+        moved += cash[1]
+    else:  # it can have paid for the buys, or hold what the sells brought
+        moved = max(moved - had_cash, 0.0)
+    if abs(moved) < 0.005:
+        return
+    key = f"moved:{account_id}:{date.today():%Y-%m-%d}"
+    before = c.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    prev = c.execute("SELECT MAX(day) AS d FROM account_updates WHERE account_id = ? AND day < date('now', 'localtime')", (account_id,)).fetchone()["d"]
+    if before:
+        was = json.loads(before["value"])
+        moved, base = moved + was["moved"], was["base"]
+    c.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)", (key, json.dumps(dict(moved=round(moved, 2), base=round(base, 2), prev=prev))))
+    c.execute("DELETE FROM settings WHERE key LIKE 'moved:%' AND substr(key, -10) < date('now', '-60 day')")
 
 
 def _fill_from_saved(c, account_id: int, row: tuple) -> tuple:
@@ -573,6 +611,15 @@ def cash_total(df: pd.DataFrame) -> float | None:
             continue
         total += qty * (price if price and not pd.isna(price) and price > 0 else 1.0)
     return round(total, 2)
+
+
+def saved_spelling(symbols: pd.Series) -> pd.Series:
+    """Tickers from a file as they're already written here: BRK-B becomes BRK.B when that's the one with holdings, targets or
+    a group. Otherwise the same shares would lose their target and group whenever a file writes them differently."""
+    with connect() as c:
+        known = {r[0] for r in c.execute("SELECT symbol FROM holdings UNION SELECT symbol FROM ticker_targets UNION SELECT symbol FROM symbol_groups")}
+    by_class = {share_class(s): s for s in sorted(known)}
+    return symbols.map(lambda s: s if s in known or not isinstance(s, str) else by_class.get(share_class(s), s))
 
 
 def _clean_holding_rows(df: pd.DataFrame) -> list[tuple]:

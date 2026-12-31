@@ -15,12 +15,12 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import activity, autoimport, db, profiles, sectors, snapshots, summary
+from core import activity, autoimport, catchup, db, profiles, sectors, snapshots, summary
 from core import quit as quit_app
 from core import updates
 from core.db import COMBINED_SCOPE
 from core import names as ticker_names
-from core.classify import is_coin, likely_coins, suggest_groups
+from core.classify import is_coin, likely_coins, share_class, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
 from core.rebalance import (
@@ -626,13 +626,15 @@ def value_history_box() -> None:
                                     "transfers on the Activity tab) doesn't count as change. The line ends at your real total. Earlier days are "
                                     "raised by the money you added after them, or lowered by what you took out, so they aren't what you had then. "
                                     "Dividends and interest stay in, as they're earnings. An account you add later counts as money added. The percent is worked "
-                                    "out day by day, so a large deposit doesn't distort it.")
+                                    "out day by day, so a large deposit doesn't distort it. When more was taken out than is left, the line starts at your "
+                                    "real total instead of ending there.")
         s = (summary.total_series(hist, rng, account_id=acct_id) if with_flows
              else activity.series_without_flows(hist, acts, rng, account_id=acct_id))
         if len(s) < 2:
             who = "" if acct_id is None else f" for {md_text(picked)}"
             st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
             return
+        from_start = s.attrs.get("from_start", False)
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
         s, tip = summary.hover_lines(s)
         tip = alt.ExprRef(tip)
@@ -655,13 +657,16 @@ def value_history_box() -> None:
         ch = summary.change_text(last["total"], first["total"], None if with_flows else summary.chained(s["ret"]))
         st.caption(("" if acct_id is None else f"{html.escape(picked)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. "
                    + ("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
-                      "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."),
+                      "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."
+                      + (" Most of the money was taken out, so the line starts at the real total instead of ending there." if from_start else "")),
                    unsafe_allow_html=True)
         waiting = acts[acts["counts"].isna()] if acct_id is None else acts[acts["counts"].isna() & (acts["account_id"] == acct_id)]
         if len(waiting) and not with_flows:
             st.caption(f"{len(waiting)} entr{'y is' if len(waiting) == 1 else 'ies are'} waiting for the account's next import or edit before counting here.")
         if not with_flows and activity.repeats():
             st.caption("An imported entry may repeat one you have. Answer on the [Activity tab](?go=tab-activity) so the graph is right.")
+        elif not with_flows and any(u["account_id"] in names_by_id and acct_id in (None, u["account_id"]) for u in activity.unexplained(acts)):
+            st.caption("An import has money added or taken out that isn't on Activity. Answer on the [Activity tab](?go=tab-activity) so the graph is right.")
 
 
 def dividend_box() -> None:
@@ -1873,6 +1878,9 @@ def _settings_market() -> None:
     st.checkbox("Refresh prices when the app starts, and on each new day", key=_cfg_widget_value("auto_refresh_prices", _flag("auto_refresh_prices")),
                 on_change=_save_cfg, args=("auto_refresh_prices", "bool"),
                 help="If you leave the app open overnight, prices are refreshed after midnight, and again the first time you use it that day.")
+    st.checkbox("Also every hour while the app is open", key=_cfg_widget_value("refresh_hourly", _flag("refresh_hourly", "1")),
+                on_change=_save_cfg, args=("refresh_hourly", "bool"), disabled=not _flag("auto_refresh_prices"),
+                help="Keeps each day's value on the graph close to the day's end. It waits until you haven't clicked anything for 5 minutes.")
     st.number_input("Refresh sector data automatically when it's older than (days, 0 = never)",
                     min_value=0, max_value=365, step=1,
                     key=_cfg_widget_value("sector_auto_days", int(db.get_setting("sector_auto_days", "30"))),
@@ -2253,6 +2261,13 @@ def _report_import(r: dict) -> None:
     st.session_state["flash_warnings"] = r.get("warnings", [])
 
 
+# ---- the days the app wasn't opened: before an import, while the holdings are still those of the last saved day ----
+if use_internet and st.session_state.get("_caught_up") != f"{pd.Timestamp.now():%Y-%m-%d}":
+    st.session_state["_caught_up"] = f"{pd.Timestamp.now():%Y-%m-%d}"
+    if catchup.missed_days():
+        with st.spinner("Getting past prices for the days the app wasn't open..."):
+            catchup.fill()
+
 _r = autoimport.check_all()
 if _r:
     _report_import(_r)
@@ -2262,6 +2277,21 @@ if _r:
 
 
 st.session_state["_page_day"] = f"{pd.Timestamp.now():%Y-%m-%d}"
+st.session_state["_page_drawn"] = time.time()
+
+
+def _hourly_refresh_due() -> bool:
+    """An hour since the last refresh, with nobody using the page (drawing it again could interrupt typing)."""
+    ss, now = st.session_state, time.time()
+    if not (db.get_setting("use_internet", "1") == "1" and _flag("auto_refresh_prices") and _flag("refresh_hourly", "1")):
+        return False
+    if ss.get("settings_open") or now - ss["_page_drawn"] < 300 or now - ss.get("_prices_tried", 0) < 3600:
+        return False
+    try:  # refreshed with the button, or in another tab
+        last = pd.Timestamp(db.get_setting("prices_updated_at") or "2000-01-01").to_pydatetime().timestamp()
+    except ValueError:
+        last = 0
+    return prices_source() != "Yahoo Finance" or now - last >= 3600
 
 
 @st.fragment(run_every=60)
@@ -2272,6 +2302,9 @@ def _watch_folder() -> None:
         st.rerun(scope="app")
     if st.session_state["_page_day"] != f"{pd.Timestamp.now():%Y-%m-%d}":  # past midnight: refresh prices and save the new day's value
         st.session_state["_new_day"] = True
+        st.rerun(scope="app")
+    if _hourly_refresh_due():
+        st.session_state["_refresh_now"] = True
         st.rerun(scope="app")
 
 
@@ -2296,8 +2329,10 @@ def price_notes(res: dict) -> list[str]:
 with st.sidebar:
     # On a new day too, or it would be saved with old prices: by itself after midnight, and again when the app is first used that day.
     _refresh_key = (f"{pd.Timestamp.now():%Y-%m-%d}", not st.session_state.pop("_new_day", False))
-    if use_internet and _flag("auto_refresh_prices") and st.session_state.get("auto_refreshed") != _refresh_key:
-        st.session_state["auto_refreshed"] = _refresh_key
+    _hourly = st.session_state.pop("_refresh_now", False)
+    if use_internet and _flag("auto_refresh_prices") and (_hourly or st.session_state.get("auto_refreshed") != _refresh_key):
+        st.session_state["auto_refreshed"] = _refresh_key if not _hourly else st.session_state.get("auto_refreshed")
+        st.session_state["_prices_tried"] = time.time()
         with st.spinner("Refreshing prices..."):
             res = refresh_prices()
         if res["error"]:
@@ -2511,6 +2546,7 @@ COMBINED_LABEL = "All accounts (combined targets)"
 
 holdings = db.holdings_df()
 all_activity = activity.entries()  # read once for every tab
+names_by_id = {int(i): n for i, n in zip(accounts["id"], accounts["name"])}
 # Value over time: save today's value of every account (the latest values of the day win; unchanged reruns write nothing)
 _snap = summary.snapshot_rows(summary.account_summary(accounts, holdings)) if len(accounts) else []
 _today = f"{pd.Timestamp.now():%Y-%m-%d}"
@@ -2711,11 +2747,11 @@ with tab_dash:
                 if a.name in (w["seller"], w["buyer"]):
                     show_wash_sale(w, selling=a.name == w["seller"])
                     side, other = ("SELL", f"{w['buyer']} buys") if a.name == w["seller"] else ("BUY", f"{w['seller']} sells")
-                    trades.loc[(trades["Symbol"] == w["symbol"]) & (trades["Action"] == side), "Note"] = \
+                    trades.loc[(trades["Symbol"].map(share_class) == share_class(w["symbol"])) & (trades["Action"] == side), "Note"] = \
                         f"Possible wash sale: {other} {w['symbol']}."
             for w in wash_placed:
                 if a.name == w["account"]:
-                    trades.loc[(trades["Symbol"] == w["symbol"]) & (trades["Action"] == w["action"]), "Note"] = show_wash_sale_placed(w)
+                    trades.loc[(trades["Symbol"].map(share_class) == share_class(w["symbol"])) & (trades["Action"] == w["action"]), "Note"] = show_wash_sale_placed(w)
             if any(a.name in (w["seller"], w["buyer"]) for w in wash) or any(a.name == w["account"] for w in wash_placed):
                 st.caption(WASH_LIMITS)
             if len(trades):
@@ -2866,9 +2902,9 @@ def _holdings_tab() -> None:
     _small = summary.small_prices(_every if acct_id is None else _every[_every["account_id"] == acct_id])
     h = summary.combine_holdings(_every) if acct_id is None else db.holdings_df(acct_id)
     _in = [acct_id] if acct_id is not None else [int(i) for i in accounts["id"]]
-    _divs = activity.dividends(*_in)
+    _divs = summary.as_held(activity.dividends(*_in), set(h["symbol"]))
     h["dividends"] = [_divs.get(x, 0.0) for x in h["symbol"]]
-    _sold = activity.sold(*_in)
+    _sold = summary.as_held(activity.sold(*_in), set(h["symbol"]))
     h = h.join(summary.total_return(h, _divs, _sold))
     _group_of = dict(zip(_every["symbol"], _every["group"]))
     _tried = st.session_state.setdefault("names_tried", set())  # once per session, even if Yahoo can't be reached
@@ -3018,7 +3054,7 @@ def _ask_repeats(names: dict[int, str]) -> None:
     twins = [int(r["id"]) for r in ask if r["like"]]
     if len(twins) > 1:
         with st.container(border=True, key="act_repeat_all"):
-            st.markdown(f"**{len(twins)} entries** in the file look like ones you have, with the date moved by up to {activity.REPEAT_DAYS} days. "
+            st.markdown(f"**{len(twins)} entries** in the file look like ones you have, with the date moved by a few days. "
                         "They don't count until you answer, together here or one by one below.")
             with st.container(horizontal=True):
                 st.button(f"Same ones, leave all {len(twins)} out", key="rep_same_all", on_click=activity.answer_repeats, args=(twins, True))
@@ -3051,6 +3087,26 @@ def _ask_repeats(names: dict[int, str]) -> None:
         st.caption(f"And {len(ask) - most} more, which show here as you answer these.")
 
 
+def _ask_unexplained(names: dict[int, str]) -> None:
+    """Money an import brought or took that no entry explains, such as a deposit that's still pending."""
+    def answer(u: dict, key: str, kind: str | None) -> None:
+        activity.explain(u["account_id"], u["day"], kind, st.session_state.get(f"{key}_amount") or abs(u["amount"]), st.session_state.get(f"{key}_day"))
+
+    for u in [u for u in activity.unexplained(all_activity) if u["account_id"] in names and picked_id in (None, u["account_id"])][:5]:
+        came, d, key = u["amount"] > 0, pd.Timestamp(u["day"]), f"moved_{u['account_id']}_{u['day']}"
+        with st.container(border=True, key=key):
+            st.markdown(f"The import on {d:%b} {d.day} left **{md_text(names[u['account_id']])}** with about **{md_text(money(abs(u['amount'])))}** "
+                        f"{'more' if came else 'less'} than its trades, cash and entries here explain. Was it a {'deposit' if came else 'withdrawal'}?")
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                st.number_input("Amount ($)", min_value=0.01, value=abs(u["amount"]), step=1.0, key=f"{key}_amount", width=160,
+                                help="Enter the exact amount if you know it. Then the app recognizes it when your activity file lists it later.")
+                st.date_input("Date", value=d.date(), max_value=d.date(), key=f"{key}_day", width=160)
+                st.button("Yes, add a deposit" if came else "Yes, add a withdrawal", key=f"{key}_yes", on_click=answer, args=(u, key, "deposit" if came else "withdrawal"))
+                st.button("It was a transfer between my accounts", key=f"{key}_transfer", on_click=answer, args=(u, key, "transfer_in" if came else "transfer_out"),
+                          help="Adds this account's side. Record the other account's side too.")
+                st.button("No", key=f"{key}_no", on_click=answer, args=(u, key, None), help="Nothing is added, and it isn't asked again.")
+
+
 def _activity_tab() -> None:
     tab_heading("Activity", picked)
     ids = dict(zip(accounts["name"], accounts["id"].astype(int)))
@@ -3063,6 +3119,7 @@ def _activity_tab() -> None:
                "Buys and sells are only a record: your shares come from Holdings.")
 
     _ask_repeats(names)
+    _ask_unexplained(names)
     this_year = pd.Timestamp.now().year
     years = sorted({int(d[:4]) for d in acts["day"]} | {this_year}, reverse=True)
     kind_pick, year_pick = "All types", "All years"

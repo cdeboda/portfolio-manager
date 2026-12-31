@@ -1901,3 +1901,77 @@ def test_every_link_to_a_tab_is_known():
     links = src.split("TAB_LINKS = ")[1].split("\n")[0]
     import re
     assert set(re.findall(r"\?go=(tab-[a-z]+)", src)) <= set(re.findall(r'"(tab-[a-z]+)"', links))
+
+
+def test_a_stock_without_the_latest_day_gets_its_live_price():
+    from core import prices
+    days = pd.to_datetime(["2026-03-06", "2026-03-08", "2026-03-09"])
+    close = pd.DataFrame({"VTI": [100.0, None, None], "BND": [70.0, None, 71.0], "BTC-USD": [1000.0, 1010.0, None], "FUND": [10.0, None, None]}, index=days)
+
+    class Yahoo:
+        asked = []
+        def download(self, *a, **k):
+            return pd.concat({"Close": close}, axis=1)
+        def Ticker(self, s):  # noqa: N802
+            Yahoo.asked.append(s)
+            return type("T", (), {"info": {"regularMarketPrice": 101.5} if s == "VTI" else {"previousClose": 9.0}})
+    out = prices._batch_last_close(Yahoo(), list(close), today="2026-03-09")
+    assert out == {"VTI": 101.5, "BND": 71.0, "BTC-USD": 1010.0, "FUND": 10.0} and sorted(Yahoo.asked) == ["FUND", "VTI"]
+    ny = lambda t: pd.Timestamp(t, tz="America/New_York")
+    assert prices.market_day(ny("2026-03-09 09:00")) == "2026-03-06" and prices.market_day(ny("2026-03-09 10:00")) == "2026-03-09"
+    assert prices.market_day(ny("2026-03-08 12:00")) == "2026-03-06"
+
+
+def test_share_classes_written_differently_are_the_same_ticker(tmp_path, monkeypatch):
+    from core import autoimport, summary
+    from core.rebalance import wash_sales
+    h = pd.DataFrame([dict(symbol=s, group="US", shares=2.0, price=100.0, avg_cost=120.0, value=200.0, account=a) for s, a in (("BRK.B", "A"), ("BRK-B", "B"))])
+    sell = symbol_trades({"US": -100.0}, h[:1], account="A", tax_type="taxable", preferred={})
+    buy = symbol_trades({"US": 100.0}, h[1:], account="B", tax_type="roth", preferred={})
+    assert len(wash_sales([("A", "taxable", sell), ("B", "roth", buy)])) == 1
+    one = summary.combine_holdings(h)
+    assert one[["symbol", "shares", "accounts"]].values.tolist() == [["BRK.B", 4, "A, B"]]
+    assert summary.as_held({"BRK-B": 5.0, "BRK.B": 1.0, "VTI": 2.0}, {"BRK.B"}) == {"BRK.B": 6.0, "VTI": 2.0}
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    db.save_ticker_targets("acct:1", {"BRK.B": 100})
+    rows, _ = parse_holdings_csv("account,symbol,shares,price\nBrokerage,BRK-B,3,400\nBrokerage,VTI,1,300\n")
+    autoimport.apply_import(rows.assign(account_id=1))
+    assert set(db.holdings_df(1)["symbol"]) == {"BRK.B", "VTI"}
+
+
+def test_options_are_named_and_retirement_plans_are_traditional():
+    from core.autoimport import guess_tax_type
+    text = "Symbol,Quantity,Last Price\nVTI,10,200\nF250117C12,2,3\n-AAPL250117C200,-1,3\nAAPL 01/17/2025 200.00 C,1,2\n"
+    rows, warns = parse_holdings_csv(text)
+    assert rows["symbol"].tolist() == ["VTI"] and any("3 options" in w for w in warns) and not any("total, pending" in w for w in warns)
+    names = {"401(k)": "traditional", "Work 401k": "traditional", "403(b)": "traditional", "IRA Brokerage": "traditional", "Roth 401(k)": "roth", "Mirage": "taxable"}
+    assert {n: guess_tax_type(n) for n in names} == names
+
+
+def test_an_import_asks_about_a_missing_deposit_on_screen(two_accounts):
+    from core import autoimport, db as _db
+    at, (a, *_) = two_accounts
+    rows, _ = parse_holdings_csv("account,symbol,shares,price\nA,VTI,12,300\nA,BND,10,100\nA,JUNK,1,50\nA,CASH,0,1\n")
+    autoimport.apply_import(rows.assign(account_id=a))
+    at.run()
+    yes = next(b for b in at.button if b.label == "Yes, add a deposit")
+    yes.click().run()
+    assert not at.exception and not any(b.label == "Yes, add a deposit" for b in at.button)
+    with _db.connect() as c:
+        assert [tuple(r) for r in c.execute("SELECT type, amount FROM activity")] == [("deposit", 600.0)]
+
+
+def test_hourly_refresh_waits_until_nobody_uses_the_page(two_accounts, monkeypatch):
+    from core import db as _db, prices
+    at, _ = two_accounts
+    asked = []
+    monkeypatch.setattr(prices, "refresh_prices", lambda *a, **k: asked.append(1) or dict(updated=[], failed=[], error=None, kept=[], coins=[]))
+    _db.set_setting("use_internet", "1")
+    _db.set_setting("auto_refresh_prices", "1")
+    at.session_state["sector_auto_done"] = {}
+    at.run()
+    at.session_state["_refresh_now"] = True
+    at.run()
+    at.run()
+    assert len(asked) == 2 and not at.exception

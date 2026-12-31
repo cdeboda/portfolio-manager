@@ -3,8 +3,19 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **New:** Activity asks "Was it a deposit?" when an import brings in or takes out money that its trades, cash and your entries don't explain, and adds the entry for you.
+- **New:** Value over time fills in the days you didn't open the app, using past prices from Yahoo Finance.
+- **New:** Prices refresh every hour while the app is open and you aren't using it, so each day's value is close to the day's end. You can turn it off in Settings > Market data.
+- **Changed:** Value over time without deposits draws much faster with a long history.
+- **Changed:** A deposit, withdrawal or transfer that may repeat one you have is asked about up to 10 days apart, not 5, for ones that take long to settle.
+- **Changed:** A holdings import says when it leaves out options, instead of counting them as total or note rows.
 - **Changed:** In an account with Whole shares on, suggested trades show 7 shares, not 7.0000.
 - **Fixed:** In a narrow window, Cash in Settings > Accounts could be out of view, and big totals and the "Hide" button in Getting started were cut short.
+- **Fixed:** A price refresh could show a stock's previous close as current when Yahoo didn't have the latest day yet. It now gets the live price.
+- **Fixed:** Without deposits, Value over time sat near zero for an account that was mostly moved out. It now starts at the real total.
+- **Fixed:** Undo the last import left behind realized gains it had filled in on sells you already had.
+- **Fixed:** BRK.B and BRK-B counted as two tickers, so a wash sale between them was missed.
+- **Fixed:** Accounts named like 401(k), 403(b) or "IRA Brokerage" were guessed to be Taxable. They're now Traditional.
 
 ## 1.19.0 (Dec 31)
 - **New:** Traditional IRA is a tax type, beside Taxable and Roth. Its trades are labeled Traditional, with no tax on sales, and a wash sale that ends in one gets the stronger warning.

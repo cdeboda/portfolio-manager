@@ -370,7 +370,7 @@ def test_a_deposit_whose_date_moved_is_asked_about(app):
 
 @pytest.mark.parametrize("saved, file", [
     ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-05,Brokerage,,deposit,,100,,\n2026-01-07,Brokerage,,deposit,,100,,\n"),  # both are listed
-    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-11,Brokerage,,deposit,,100,,\n"),      # 6 days
+    ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-16,Brokerage,,deposit,,100,,\n"),      # 6 days
     ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Brokerage,,withdrawal,,100,,\n"),
     ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Roth IRA,,deposit,,100,,\n"),
     ("2026-01-05,Brokerage,,deposit,,100,,a1\n", "2026-01-06,Brokerage,,deposit,,100,,a2\n"),  # the broker says they're two
@@ -817,3 +817,92 @@ def test_a_tiny_coin_amount_can_be_in_scientific_notation(app):
     _load("2026-01-05,Brokerage,deposit,BTC,8.2e-05,90000,,\n")
     assert activity.entries()["shares"].tolist() == [8.2e-05]
     assert activity._parse_amount("1E3") == 1000 and activity._parse_amount("e5") is None and activity._parse_amount("1e") is None
+
+
+def _import(text):
+    from core.importer import parse_holdings_csv, resolve_accounts
+    rows, _ = parse_holdings_csv("account,symbol,shares,price\n" + text)
+    rows["account_id"], _ = resolve_accounts(rows, db.accounts_df(), None)
+    autoimport.apply_import(rows)
+
+
+def test_money_no_entry_explains_is_asked_about(app):
+    _import("Brokerage,SGOV,100,100\nBrokerage,CASH,50,1\n")
+    assert not activity.unexplained()                                        # its first holdings
+    with db.connect() as c:
+        c.execute("DELETE FROM settings WHERE key LIKE 'moved:%'")
+    _import("Brokerage,SGOV,103,101\nBrokerage,CASH,50,1\n")                 # 3 more at 101; the price rise doesn't count
+    u, = activity.unexplained()
+    assert (u["account_id"], u["day"], u["amount"]) == (1, TODAY, 303)
+    activity.explain(1, TODAY, "deposit", 303.0)
+    assert not activity.unexplained() and activity.entries()[["type", "amount", "counts"]].values.tolist() == [["deposit", 303, TODAY]]
+
+
+def test_a_recorded_deposit_or_a_trade_isnt_asked_about(app):
+    _import("Brokerage,SGOV,100,100\nBrokerage,CASH,1000,1\n")
+    activity.add(TODAY, 1, "deposit", 500)
+    _import("Brokerage,SGOV,105,100\nBrokerage,CASH,1000,1\n")               # the deposit bought it
+    assert not activity.unexplained()
+    _import("Brokerage,SGOV,100,100\nBrokerage,VTI,5,300\nBrokerage,CASH,0,1\n")   # sold 5, and spent the cash
+    assert not activity.unexplained()
+    _import("Brokerage,SGOV,200,50\nBrokerage,VTI,5,300\nBrokerage,CASH,0,1\n")    # a split
+    assert not activity.unexplained()
+
+
+def test_money_taken_out_is_asked_about_and_no_stops_it(app):
+    _import("Brokerage,SGOV,100,100\nBrokerage,CASH,1000,1\n")
+    _import("Brokerage,SGOV,90,100\nBrokerage,CASH,1000,1\n")
+    assert activity.unexplained()[0]["amount"] == -1000
+    activity.explain(1, TODAY)
+    assert not activity.unexplained() and activity.entries().empty
+    with db.connect() as c:
+        c.execute("UPDATE accounts SET cash = 600 WHERE id = 1")
+    _import("Brokerage,SGOV,95,100\n")                                       # no cash in the file: it can have paid for them
+    assert not activity.unexplained()
+
+
+def test_an_emptied_account_starts_at_its_real_value(app):
+    updates((1, "2026-01-02"))
+    activity.add("2026-01-02", 1, "transfer_out", 990)
+    s = activity.series_without_flows(history([("2026-01-01", 1, 1000), ("2026-01-02", 1, 5), ("2026-01-03", 1, 5)]), activity.entries())
+    assert s["total"].round(2).tolist() == [1000, 995, 995] and s.attrs["from_start"]
+    assert summary.chained(s["ret"]) == pytest.approx(-0.005)
+
+
+def test_undo_takes_back_the_gains_an_import_filled_in(app):
+    _load("2026-02-01,Brokerage,sell,VTI,1,100,100,\n")
+    head = "date,account,type,symbol,shares,amount,realized_gain\n"
+    new, _, _ = activity.match(activity.parse(head + "2026-02-01,Brokerage,sell,VTI,1,100,20\n")[0])
+    activity.save_import(new, "b.csv", 0.0)
+    last = activity.last_import()
+    assert activity.entries()["gain"].tolist() == [20] and last["added"] == 1
+    activity.undo_import(last["added_batch"])
+    assert activity.entries()["gain"].isna().all() and len(activity.entries()) == 1
+
+
+def test_a_pending_deposit_can_settle_ten_days_later(app):
+    activity.add("2026-01-05", 1, "deposit", 500)
+    _load("2026-01-15,Brokerage,deposit,,,,500,\n")
+    assert len(activity.repeats()) == 1 and activity.TRADE_DAYS == 5
+
+
+def test_missed_days_are_filled_with_past_prices(app):
+    from core import catchup
+    today = date(2026, 3, 10)
+    db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=10, price=100.0, avg_cost=None), dict(symbol="BTC", shares=1, price=1000.0, avg_cost=None),
+                                         dict(symbol="NVDA", shares=2, price=200.0, avg_cost=None), dict(symbol="PRIV", shares=1, price=7.0, avg_cost=None)]))
+    with db.connect() as c:
+        c.execute("UPDATE accounts SET cash = 50 WHERE id = 1")
+        c.execute("DELETE FROM account_updates")
+        c.execute("DELETE FROM value_history")
+    db.save_history_day("2026-03-06", [dict(id=1, name="Brokerage", invested=2407, cash=50)])  # a Friday
+    past = {"VTI": {"2026-03-06": 101.0, "2026-03-09": 110.0}, "BTC-USD": {f"2026-03-0{d}": 1000.0 + d for d in range(6, 10)},
+            "NVDA": {"2026-03-06": 50.0, "2026-03-09": 55.0}}                # split 4 for 1 since
+    assert catchup.missed_days(today) == ["2026-03-07", "2026-03-08", "2026-03-09"]
+    assert catchup.fill(today, lambda ids, start, end: {}) == 0 and catchup.fill(today, lambda ids, start, end: past) == 3
+    h = db.history_df()
+    got = h[h["account_id"] == 1].set_index("day")["invested"].to_dict()
+    assert got["2026-03-07"] == 1010 + 1007 + 400 + 7 and got["2026-03-09"] == 1100 + 1009 + 440 + 7
+    assert not catchup.missed_days(today)
+    updates((1, "2026-03-11"))
+    assert not catchup.missed_days(date(2026, 3, 15))                       # changed since the last saved day

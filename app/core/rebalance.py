@@ -14,6 +14,7 @@ import math
 
 import pandas as pd
 
+from .classify import share_class
 
 UNASSIGNED = "Unassigned"
 TAX_LABEL = {"taxable": "Taxable", "traditional": "Traditional", "roth": "Roth"}
@@ -222,7 +223,7 @@ def wash_sales(plans: list[tuple[str, str, pd.DataFrame]], exempt=lambda symbol:
             for buyer, buyer_tax, bought in plans:
                 if buyer == seller or bought is None or bought.empty:
                     continue
-                if ((bought["Action"] == "BUY") & (bought["Symbol"] == sym)).any():
+                if ((bought["Action"] == "BUY") & (bought["Symbol"].map(share_class) == share_class(sym))).any():
                     out.append(dict(symbol=sym, loss=-float(gain), seller=seller, buyer=buyer, roth=buyer_tax in IRAS))
     return out
 
@@ -242,7 +243,7 @@ def wash_sales_placed(plans: list[tuple[str, str, pd.DataFrame]], placed: list[d
             if exempt(sym) or (t["Action"] == "SELL" and not at_loss):
                 continue
             for p in placed:
-                if p["symbol"] != sym or p["type"] != ("sell" if t["Action"] == "BUY" else "buy"):
+                if share_class(p["symbol"]) != share_class(sym) or p["type"] != ("sell" if t["Action"] == "BUY" else "buy"):
                     continue
                 gain = p["gain"]
                 if t["Action"] == "BUY" and (p["tax"] != "taxable" or (gain is not None and gain >= 0)):
