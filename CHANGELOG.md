@@ -2,6 +2,9 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** Activity: when an imported entry may repeat one you have, "Replace mine with the file's" updates yours with the file's date, ticker, shares, amount and note. Anything the file leaves blank stays as you have it.
+
 ## 1.17.1 (Dec 31)
 - **Fixed:** Buy only: "Use this amount" for getting everything within your drift threshold could leave a ticker or group outside it. Added cash now goes first to the ones outside the threshold.
 - **Fixed:** Sectors: with only a few bars, the chart squeezed them together and could leave out a name.

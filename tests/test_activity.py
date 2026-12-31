@@ -762,6 +762,29 @@ def test_coins_typed_in_before_with_only_an_amount_arent_added_again(app):
     assert len(activity.repeats()) == 1
 
 
+def test_a_repeat_can_replace_the_saved_entry(app):
+    activity.add("2026-02-05", 1, "deposit", 500, note="mine")
+    text = "2026-02-06,Brokerage,deposit,LTC,6,80,,\n"
+    _load(text)
+    ask, = activity.repeats()
+    assert set(ask["changes"]) == {"day", "amount", "symbol", "shares"}  # the note is blank in the file
+    activity.replace_repeats([ask["id"]])
+    e, = activity.entries().to_dict("records")
+    assert (e["day"], e["amount"], e["symbol"], e["shares"], e["note"]) == ("2026-02-06", 480, "LTC", 6, "mine")
+    assert _load(text).empty and _load("2026-02-05,Brokerage,deposit,,,,500,\n").empty and not activity.repeats()
+    assert len(_load(text + text)) == 1  # a second equal one in the file is another deposit
+
+
+def test_replacing_two_repeats_keeps_them_apart(app):
+    for day in ("2026-02-01", "2026-02-02"):
+        activity.add(day, 1, "deposit", 500)
+    _load("2026-02-03,Brokerage,deposit,,,,500,a\n2026-02-04,Brokerage,deposit,,,,500,b\n")
+    for _ in range(2):  # one by one: the second doesn't overwrite the first
+        activity.replace_repeats([activity.repeats()[0]["id"]])
+    assert sorted(activity.entries()[["day", "note"]].values.tolist()) == [["2026-02-03", "a"], ["2026-02-04", "b"]]
+    assert not activity.repeats()
+
+
 def test_coins_moved_in_count_as_a_gain_only_after_the_transfer(app):
     updates((1, "2026-01-02"))
     _load("2026-01-02,Brokerage,deposit,LTC,10,80,,\n")            # $800 of coins, worth $850 the day after

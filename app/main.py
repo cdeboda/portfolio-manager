@@ -2957,6 +2957,10 @@ with tab_hold:
         _holdings_tab()
 
 # ---------------- activity ----------------
+REPLACE_HELP = "It's the same one, and the file is right: your entry takes what the file has. Anything the file leaves blank stays as you have it."
+REPEAT_COLUMNS = {"day": "date", "amount": "amount", "symbol": "ticker", "note": "note", "shares": "shares", "gain": "realized gain"}
+
+
 def _ask_repeats(names: dict[int, str]) -> None:
     """Imported entries that may repeat one that's here: the same amount, a few days apart."""
     ask = [r for r in activity.repeats() if int(r["account_id"]) in names]
@@ -2967,6 +2971,8 @@ def _ask_repeats(names: dict[int, str]) -> None:
                         "They don't count until you answer, together here or one by one below.")
             with st.container(horizontal=True):
                 st.button(f"Same ones, leave all {len(twins)} out", key="rep_same_all", on_click=activity.answer_repeats, args=(twins, True))
+                if any(r["changes"] for r in ask if r["like"]):
+                    st.button(f"Replace all {len(twins)} with the file's", key="rep_replace_all", on_click=activity.replace_repeats, args=(twins,), help=REPLACE_HELP)
                 st.button(f"Add all {len(twins)} too", key="rep_add_all", on_click=activity.answer_repeats, args=(twins, False))
     most = 5  # one by one; the next ones follow as these are answered
     for r in ask[:most]:
@@ -2984,6 +2990,9 @@ def _ask_repeats(names: dict[int, str]) -> None:
             st.markdown(text)
             with st.container(horizontal=True):
                 st.button("Same one, leave it out" if r["like"] else "Leave it out", key=f"rep_same_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], True))
+                if r["changes"]:
+                    st.button("Replace mine with the file's", key=f"rep_replace_{r['id']}", on_click=activity.replace_repeats, args=([int(r["id"])],),
+                              help=REPLACE_HELP + " Different in the file: " + ", ".join(REPEAT_COLUMNS[k] for k in r["changes"]) + ".")
                 st.button("Add it too" if r["like"] else "Add it", key=f"rep_add_{r['id']}", on_click=activity.answer_repeats, args=([int(r["id"])], False))
     if len(ask) > most:
         st.caption(f"And {len(ask) - most} more, which show here as you answer these.")

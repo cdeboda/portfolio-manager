@@ -598,17 +598,51 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
 
 
 def repeats() -> list[dict]:
-    """Imported entries waiting for an answer: each with `like`, the saved entry it may repeat (None if that's gone)."""
+    """Imported entries waiting for an answer: each with `like`, the saved entry it may repeat (None if that's gone), and
+    `changes`, what the file has differently: {column: the file's value}. What the file leaves blank isn't a change.
+    Two of them get different saved entries where there are enough, and one already replaced from the file comes last."""
     with db.connect() as c:
         rows = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 2 ORDER BY day, id")]
         shown = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 0")]
+        answered = {r["file_key"] for r in c.execute("SELECT file_key FROM activity WHERE hidden = 1")}
     by: dict[tuple, list[dict]] = {}
     for x in shown:
         by.setdefault((x["account_id"], x["type"]), []).append(x)
+    taken: set[int] = set()
     for r in rows:
         like = [x for x in by.get((r["account_id"], r["type"]), []) if _alike(x, r)]
-        r["like"] = min(like, key=lambda x: _days_apart(x["day"], r["day"])) if like else None
+        r["like"] = min(like, key=lambda x: (x["id"] in taken, _entry_key(x) in answered, _days_apart(x["day"], r["day"]))) if like else None
+        r["changes"] = {}
+        if r["like"]:
+            taken.add(r["like"]["id"])
+            r["changes"] = {k: r[k] for k in ("day", "amount", "symbol", "note", "shares", "gain")
+                            if r[k] is not None and r[k] != r["like"][k]}
     return rows
+
+
+def _entry_key(r: dict) -> str:
+    return _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"])
+
+
+def replace_repeats(entry_ids: list[int]) -> None:
+    """The same ones, and the file is right: give the saved entries what the file has (see repeats()). The file's own entry
+    stays hidden, as in answer_repeats, so neither this file nor an older one brings anything back."""
+    ids, used = {int(i) for i in entry_ids}, set()
+    ask = [r for r in repeats() if int(r["id"]) in ids and r["like"]]
+    with db.connect() as c:
+        for r in ask:
+            old = r["like"]
+            if old["id"] in used:  # two for one saved entry: the second still waits for its own answer
+                continue
+            used.add(old["id"])
+            new = {**old, **r["changes"]}
+            # Kept under how it was, so a later entry that's equal to the new values isn't mistaken for this one.
+            new["file_key"] = old["file_key"] or _entry_key(old)
+            if new["counts_day"] and new["counts_day"] < new["day"]:  # chosen by hand, but an entry can't count before its own date
+                new["counts_day"] = None
+            c.execute("UPDATE activity SET day=:day, amount=:amount, symbol=:symbol, note=:note, shares=:shares, gain=:gain, "
+                      "file_key=:file_key, counts_day=:counts_day WHERE id=:id", new)
+            c.execute("UPDATE activity SET hidden = 1 WHERE id = ?", (r["id"],))
 
 
 def answer_repeats(entry_ids: list[int], same: bool) -> None:
