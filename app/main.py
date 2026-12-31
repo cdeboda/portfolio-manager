@@ -610,8 +610,9 @@ def value_history_box() -> None:
         with_flows = st.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
                                on_change=lambda: db.set_setting("chart_flows", "1" if st.session_state["cfg_chart_flows"] else "0"),
                                help="Off shows only what your investments did: money you added or took out (the deposits, withdrawals and "
-                                    "transfers on the Activity tab) is left out, starting from the first day shown. Dividends and interest "
-                                    "stay in, as they're earnings. An account you add later counts as money added. The percent is worked "
+                                    "transfers on the Activity tab) doesn't count as change. The line ends at your real total. Earlier days are "
+                                    "raised by the money you added after them, or lowered by what you took out, so they aren't what you had then. "
+                                    "Dividends and interest stay in, as they're earnings. An account you add later counts as money added. The percent is worked "
                                     "out day by day, so a large deposit doesn't distort it.")
         s = (summary.total_series(hist, rng, account_id=acct_id) if with_flows
              else activity.series_without_flows(hist, acts, rng, account_id=acct_id))

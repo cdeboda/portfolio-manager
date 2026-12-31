@@ -342,7 +342,8 @@ def dividends(*account_ids: int) -> dict[str, float]:
 # ---------- the graph without deposits and withdrawals ----------
 def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
                          account_id: int | None = None) -> pd.DataFrame:
-    """Like summary.total_series, but the line only moves with investments: it starts at the range's first real value.
+    """Like summary.total_series, but the line only moves with investments: it ends at the last day's real value, and
+    earlier days are higher by the money added since (or lower by what was taken out).
 
     Columns day, total and ret (each day's return; the percentages chain it, so a big deposit doesn't distort them).
     An account's first value counts as money added, and its last as money taken out, unless they're at the ends."""
@@ -375,7 +376,8 @@ def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "
         base = was + max(flow, 0.0)
         total.append(total[-1] + gain)
         rets.append(gain / base if base > 0 else 0.0)
-    return pd.DataFrame({"day": pd.to_datetime(days), "total": total, "ret": rets})
+    up = float(v.loc[days[-1]].sum()) - total[-1]
+    return pd.DataFrame({"day": pd.to_datetime(days), "total": [x + up for x in total], "ret": rets})
 
 
 # ---------- importing ----------

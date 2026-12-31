@@ -9,6 +9,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **Changed:** Settings > About has a "View on GitHub" link beside the build date. It opens the project page in a new browser tab.
 - **Changed:** The tabs have icons, and the Targets tab comes after the Rebalance tab.
 - **Changed:** Targets: combined targets are now under "All accounts (combined targets)".
+- **Changed:** Value over time without deposits and withdrawals now ends at your real total. It used to start at your real value on the first day shown.
 - **Changed:** Prices are also refreshed on each new day while the app stays open, if refreshing at the start is on.
 - **Changed:** Rebalance and Targets say so when the account you picked isn't rebalanced.
 - **Fixed:** Coins that cost less than a cent showed a price of $0.00 on Holdings and Rebalance.

@@ -44,9 +44,9 @@ def test_a_deposit_and_a_withdrawal_are_left_out(app):
     activity.add("2026-01-03", 1, "dividend", 20, "VTI")   # earnings stay in
     rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 2100), ("2026-01-03", 1, 2310), ("2026-01-04", 1, 1810)]
     # +100 on 2,000 (5%), +210 on 2,100 (10%), 0 -> 1.05 * 1.10 = 15.5%
-    assert line(rows) == ([1000, 1100, 1310, 1310], 15.5)
-    # a range that starts after the deposit starts at that day's real value
-    assert line(rows, rng="1W", today=pd.Timestamp("2026-01-10")) == ([2310, 2310], 0)
+    assert line(rows) == ([1500, 1600, 1810, 1810], 15.5)  # ends at the real value
+    # a range that starts after the deposit doesn't have it
+    assert line(rows, rng="1W", today=pd.Timestamp("2026-01-10")) == ([1810, 1810], 0)
 
 
 def test_with_no_activity_both_views_are_the_same(app):
@@ -64,14 +64,14 @@ def test_a_transfer_cancels_out_in_all_accounts(app):
     activity.add("2026-01-02", 2, "transfer_in", 300)
     rows = [("2026-01-01", 1, 1000), ("2026-01-01", 2, 1000), ("2026-01-02", 1, 710), ("2026-01-02", 2, 1300)]
     assert line(rows)[0] == [2000, 2010]
-    assert line(rows, 1)[0] == [1000, 1010] and line(rows, 2)[0] == [1000, 1000]
+    assert line(rows, 1)[0] == [700, 710] and line(rows, 2)[0] == [1300, 1300]
 
 
 def test_a_new_or_deleted_account_is_money_moved_not_a_gain(app):
     activity.add("2026-01-02", 2, "deposit", 500)  # already in the account's first value
     updates((2, "2026-01-02"))
     rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1000), ("2026-01-02", 2, 500), ("2026-01-03", 1, 1000), ("2026-01-03", 2, 550), ("2026-01-04", 1, 1000)]
-    assert line(rows)[0] == [1000, 1000, 1050, 1050]
+    assert line(rows)[0] == [950, 950, 1000, 1000]
 
 
 def test_a_late_deposit_counts_from_the_update_that_shows_it(app):
@@ -80,10 +80,10 @@ def test_a_late_deposit_counts_from_the_update_that_shows_it(app):
     rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1000), ("2026-01-05", 1, 2000)]
     assert line(rows)[0] == [1000, 1000, 2000]
     updates((1, "2026-01-04"))  # the app wasn't open that day: it shows on the next saved one
-    assert activity.entries().loc[0, "counts"] == "2026-01-04" and line(rows)[0] == [1000, 1000, 1000]
+    assert activity.entries().loc[0, "counts"] == "2026-01-04" and line(rows)[0] == [2000, 2000, 2000]
     before = activity.entries()[activity.COLUMNS]
     activity.save(before, before.assign(counts_day="2026-01-02"))  # chosen by hand
-    assert activity.entries().loc[0, "counts"] == "2026-01-02" and line(rows)[0] == [1000, 0, 1000]
+    assert activity.entries().loc[0, "counts"] == "2026-01-02" and line(rows)[0] == [2000, 1000, 2000]
 
 
 def test_entries_from_before_updates_were_recorded_dont_wait():
@@ -343,7 +343,7 @@ def test_older_history_in_a_later_file_counts_from_its_own_date(app):
     assert count_day("2025-03-01") == "2025-03-01"
     assert count_day(ago(4)) == TODAY  # recent: it was still on its way when the first file was made
     s = activity.series_without_flows(history([(ago(2), 1, 50000), (ago(1), 1, 50100), (TODAY, 1, 50250)]), activity.entries())
-    assert [round(x) for x in s["total"]] == [50000, 50100, 50200]
+    assert [round(x) for x in s["total"]] == [50050, 50150, 50250]
     activity.add("2026-01-05", 1, "deposit", 70, move_cash=True)  # an old date, but the cash was added today
     assert count_day("2026-01-05") == TODAY
 
@@ -431,7 +431,7 @@ def test_a_deposit_from_before_updates_were_recorded_counts_when_the_value_shows
     activity.add("2026-01-06", 1, "deposit", 500)   # both came together
     assert set(activity.entries()["counts"]) == {"2026-01-10"}
     rows = [("2026-01-05", 1, 10000), ("2026-01-06", 1, 10020), ("2026-01-07", 1, 10010), ("2026-01-10", 1, 12030), ("2026-01-12", 1, 12000)]
-    assert line(rows)[0] == [10000, 10020, 10010, 10030, 10000]
+    assert line(rows)[0] == [12000, 12020, 12010, 12030, 12000]
 
 
 def test_a_deposit_the_values_dont_show_keeps_its_own_date(app):
@@ -760,3 +760,10 @@ def test_coins_typed_in_before_with_only_an_amount_arent_added_again(app):
     assert activity.repeats()[0]["like"]["amount"] == 500
     _load("2026-02-05,Brokerage,deposit,LTC,60,80,,\n")
     assert len(activity.repeats()) == 1
+
+
+def test_coins_moved_in_count_as_a_gain_only_after_the_transfer(app):
+    updates((1, "2026-01-02"))
+    _load("2026-01-02,Brokerage,deposit,LTC,10,80,,\n")            # $800 of coins, worth $850 the day after
+    rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1800), ("2026-01-03", 1, 1850)]
+    assert line(rows) == ([1800, 1800, 1850], 2.78)
