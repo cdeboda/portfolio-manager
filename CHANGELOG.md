@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.20.0 (Dec 31)
 - **New:** Activity asks "Was it a deposit?" when an import brings in or takes out money that its trades, cash and your entries don't explain, and adds the entry for you.
 - **New:** Value over time fills in the days you didn't open the app, using past prices from Yahoo Finance.
 - **New:** Prices refresh every hour while the app is open and you aren't using it, so each day's value is close to the day's end. You can turn it off in Settings > Market data.
