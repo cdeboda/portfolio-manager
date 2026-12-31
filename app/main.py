@@ -22,10 +22,11 @@ from core.db import COMBINED_SCOPE
 from core import names as ticker_names
 from core.classify import is_coin, likely_coins, share_class, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
-from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
+from core.importer import TEMPLATE, normalize_last4, parse_holdings_csv, resolve_accounts
 from core.rebalance import (
     TAX_LABEL,
     UNASSIGNED,
+    adds_up,
     allocation_table,
     blended_targets,
     buy_pick,
@@ -1124,7 +1125,7 @@ def setup_steps() -> list[dict]:
     for a in active.itertuples():
         scope = db.account_scope(int(a.id))
         t = (db.get_ticker_targets if a.target_by == "ticker" else db.get_targets)(scope)
-        if abs(sum(t.values()) - 100) > 0.01:
+        if not adds_up(sum(t.values())):
             no_targets.append(a.name)
     acc_link = "[⚙️ Settings > Accounts](?go=settings-accounts)"
     steps = [
@@ -1199,8 +1200,8 @@ def _settings_accounts() -> None:
     st.subheader("Accounts")
     st.caption(
         "Tax type labels every trade as Taxable, Traditional or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
-        "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
-        "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
+        "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: Overview's "
+        "total includes it, but rebalancing and targets don't; choose how much to put in under Cash to add in the sidebar."
     )
     if accounts.empty:
         st.warning("**Add an account to get started.** Type its name in the empty row below, then pick its tax type.")
@@ -1213,6 +1214,10 @@ def _settings_accounts() -> None:
             return "give the new account a name."
         if e["name"].astype(str).str.strip().str.lower().duplicated().any():
             return "two accounts have the same name."
+        last4 = [x for x in map(normalize_last4, e["number"]) if x]
+        twice = next((x for x in last4 if last4.count(x) > 1), None)
+        if twice:
+            return f"two accounts end in {twice}, so an import couldn't tell them apart. Clear one of them: that account is then found by its name."
         return None
 
     def _save_accts(e: pd.DataFrame) -> str:
@@ -1351,6 +1356,8 @@ def _pending_panel() -> None:
                         st.error("Enter a name.")
                     elif nm.strip().lower() in taken:
                         st.error("You already have an account with that name.")
+                    elif normalize_last4(l4) and normalize_last4(l4) in set(map(normalize_last4, db.accounts_df()["number"])):
+                        st.error("You already have an account with that last 4.")
                     else:
                         db.add_account(nm.strip(), autoimport.normalize_last4(l4) if l4.strip() else None, tt)
                         ss["flash"] = ("success", f"Added {nm.strip()}. Pick it under Goes to.")
@@ -1849,7 +1856,7 @@ def _settings_rebuild() -> None:
                                             "Similar in the file": _entry_text(x["similar"], ("day", "amount")) if x["similar"] else "",
                                             "From": "Added by you" if rebuild.typed(x) else "Imported", "Note": x["note"] or ""}) for x in p.missing],
                    "missing", {"Remove": 1}, {"Similar in the file": st.column_config.TextColumn(
-                       "Similar in the file", help="An entry that would be added, for the same account and type and a close date. If it's the same money, tick Remove.")})
+                       "Similar in the file", width=190, help="An entry that would be added, for the same account and type and a close date. If it's the same money, tick Remove.")})
         remove = {p.missing[i]["id"] for i, tick in enumerate(ed["Remove"]) if tick}
     if p.hidden:
         st.markdown(f"**{len(p.hidden)} you deleted or left out** {'is' if len(p.hidden) == 1 else 'are'} in the file. They stay out unless you tick them.")
@@ -2468,7 +2475,7 @@ with st.sidebar:
     mode = "deposits" if mode_label.startswith("Buy") else "full"
 
     st.divider()
-    st.subheader("Cash to add", help="Optional. Uninvested cash isn't counted in balances or targets. Enter how "
+    st.subheader("Cash to add", help="Optional. Rebalancing and targets leave out uninvested cash. Enter how "
                  "much cash (already in the account or a new deposit) to put into this rebalance.")
     # Kept apart from the boxes: Streamlit forgets a box's amount while another account is picked and it isn't drawn
     _cash = st.session_state.setdefault("cash_to_add", {})
@@ -2586,6 +2593,24 @@ def _getting_started() -> None:
                   on_click=lambda: db.set_setting("setup_hidden", "1"))
 
 _getting_started()
+
+
+def _conflict_note() -> None:
+    """Warn when OneDrive made another copy of the data, until it's gone or hidden."""
+    copies = snapshots.conflict_copies()
+    seen = "|".join(n for n, _ in copies)
+    if not copies or db.get_setting("copies_hidden", "") == seen:
+        return
+    with st.container(border=True, key="conflict_note"):
+        st.warning(f"**There {'is another copy' if len(copies) == 1 else f'are {len(copies)} other copies'} of your data:** "
+                   + ", ".join(f"{md_text(n)} (last changed {short_day(f'{d}')})" for n, d in copies)
+                   + ". OneDrive makes one when the app is open on two computers at once, and what you changed on the other computer may only be in there. "
+                     "Close the app on the other computer, and check that everything here is right before you delete the copy from the data folder "
+                     "([⚙️ Settings > About](?go=settings-about) opens it).")
+        st.button("Everything is right, hide this", key="conflict_hide", on_click=db.set_setting, args=("copies_hidden", seen))
+
+
+_conflict_note()
 
 # "Settings" links in messages: write them as markdown links to ?go=settings or ?go=settings-<section>, e.g.
 # [⚙️ Settings > Groups](?go=settings-groups). A small script catches clicks on those links and presses
@@ -2976,7 +3001,7 @@ with tab_over:
                         _right = f"{_left} <span class='dim'>to go</span>"  # under the right end of the bar, the rest beside it
                         if _gs == "monthly":
                             _note = (f"<b class='amt'>{money(gp['per_month'])}/month</b> "
-                                     f"<span class='dim'>for {gp['months_left']} months to reach it by {_by}</span>")
+                                     f"<span class='dim'>for {gp['months_left']} month{'' if gp['months_left'] == 1 else 's'} to reach it by {_by}</span>")
                         elif _gs == "due_this_month":
                             _note, _right = "", f"{_left} <span class='dim'>to go by {_by}</span>"
                         elif _gs == "passed":
@@ -3068,12 +3093,14 @@ def _holdings_tab() -> None:
     # A coin can cost less than a cent. A number column has one format for all its rows, so $0.0045 and $300.00 need text
     _price_column = (lambda label, **kw: st.column_config.TextColumn(label, alignment="right", validate=summary.PRICE_TYPED, **kw)) \
         if _small and acct_id is not None else (lambda label, **kw: st.column_config.NumberColumn(label, min_value=0.0, format="dollar" if acct_id is not None else None, **kw))
+    _tiny, _wide = summary.tiny_shares(h["shares"]), summary.price_width(h["price"], h["avg_cost"])  # a tiny count is text too, or it shows as 3.9e-7
     _columns = {
         "symbol": st.column_config.TextColumn("Symbol", required=True),
         "name": st.column_config.TextColumn("Name", width=140, help="From a built-in list, or looked up on Yahoo Finance."),
-        "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g", width=summary.shares_width(h["shares"])),
-        "price": _price_column("Price"),
-        "avg_cost": _price_column("Avg cost", help="Per share. Optional. Used to estimate taxable gains and for Total return."),
+        "shares": (st.column_config.TextColumn("Shares", alignment="right", validate=r"^(\d[\d,]*\.?\d*|\.\d+)?$", width=max(120, summary.shares_width(h["shares"]) or 0)) if _tiny and acct_id is not None else
+                   st.column_config.NumberColumn("Shares", min_value=0.0, format=None if _tiny else "%.12g", width=summary.shares_width(h["shares"]))),
+        "price": _price_column("Price", width=_wide),
+        "avg_cost": _price_column("Avg cost", width=_wide, help="Per share. Optional. Used to estimate taxable gains and for Total return."),
         "value": st.column_config.NumberColumn("Value", format="dollar",
                                                help="Shares × price. Updates after each change."),
         "dividends": st.column_config.NumberColumn("Dividends", format="dollar", help="The dividends on the Activity tab for "
@@ -3090,16 +3117,20 @@ def _holdings_tab() -> None:
     _colored = (["gain_text", "pct_text"], lambda v: _up if str(v).startswith("+") else _down if str(v).startswith("−") else "")
     if acct_id is None:
         _columns["accounts"] = st.column_config.TextColumn("Accounts")
-        st.dataframe(h.style.map(_colored[1], subset=_colored[0]).format(summary.price_text, subset=["price", "avg_cost"], na_rep=""), key="hold_all", height="content", hide_index=True, width="stretch",
+        st.dataframe(h.style.map(_colored[1], subset=_colored[0]).format(summary.price_text, subset=["price", "avg_cost"], na_rep="").format(summary.count_text, subset=["shares"] if _tiny else [], na_rep=""), key="hold_all", height="content", hide_index=True, width="stretch",
                      column_order=[c for c in h.columns if c not in _hidden], column_config=_columns)
         st.caption("The same ticker in several accounts is added up here. To change holdings, pick an account in the sidebar.")
         return
 
     _shown = h.assign(**{c: [None if pd.isna(x) else summary.price_text(x) for x in h[c]] for c in ("price", "avg_cost")}) if _small else h
+    if _tiny:
+        _shown = _shown.assign(shares=[None if pd.isna(x) else summary.count_text(x) for x in h["shares"]])
 
     def _save_holdings(e: pd.DataFrame) -> str:
         if _small:
             e = e.assign(price=summary.typed_prices(e["price"], h["price"]), avg_cost=summary.typed_prices(e["avg_cost"], h["avg_cost"]))
+        if _tiny:
+            e = e.assign(shares=summary.typed_prices(e["shares"], h["shares"], summary.count_text))
         return f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}."
 
     def _check_holdings(e: pd.DataFrame) -> str | None:
@@ -3111,7 +3142,7 @@ def _holdings_tab() -> None:
         return _listed_twice(e["symbol"])
 
     autosave_editor(
-        _shown, f"hold_edit_{acct_id}_{_by}_{_big_first}_{_small}",  # edits are kept by row number, so another order needs a new table
+        _shown, f"hold_edit_{acct_id}_{_by}_{_big_first}_{_small}_{_tiny}",  # edits are kept by row number, so another order needs a new table
         height="content",
         column_order=[c for c in h.columns if c not in _hidden],  # hidden ones stay in the data, so saving keeps them
         save=_save_holdings,
@@ -3411,7 +3442,7 @@ def _targets_tab() -> None:
             if problem:
                 return problem
         tot = float(e["Target %"].fillna(0).sum())
-        if tot > 0 and abs(tot - 100) > 0.01:
+        if tot > 0 and not adds_up(tot):
             return f"targets add up to {tot:.1f}%. They need to total 100% (or all 0 to clear them)."
         return None
 
@@ -3458,7 +3489,7 @@ def _targets_tab() -> None:
     st.caption(f"Total: {total:.1f}%. Changes save automatically once the total is 100%.")
     if copy_from != "(no)":
         if st.button(f"Use {md_text(copy_from)}'s targets for {md_text(scope_label)}", type="primary",
-                     disabled=(total > 0 and abs(total - 100) > 0.01)):
+                     disabled=(total > 0 and not adds_up(total))):
             st.toast(_save_targets(t_edit), icon="✅")
             st.session_state.pop(f"copy_from_{scope}", None)
             st.rerun()

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from . import db
 import json
@@ -45,13 +45,34 @@ def _fetch_last_price(yf, symbol: str, live: bool = False) -> float | None:
     return None
 
 
+def market_holidays(year: int) -> set[date]:
+    """The days the US stock market is closed all day, besides weekends. (One-off closings, as for a funeral, aren't known.)"""
+    def nth(month: int, weekday: int, n: int) -> date:
+        first = date(year, month, 1)
+        return first + timedelta(days=(weekday - first.weekday()) % 7 + 7 * (n - 1))
+
+    a, b, c = year % 19, year // 100, year % 100  # Easter, for Good Friday
+    d = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    e = (32 + 2 * (b % 4) + 2 * (c // 4) - d - c % 4) % 7
+    f = d + e - 7 * ((a + 11 * d + 22 * e) // 451) + 114
+    out = {nth(1, 0, 3), nth(2, 0, 3), date(year, f // 31, f % 31 + 1) - timedelta(days=2), nth(6, 0, 1) - timedelta(days=7), nth(9, 0, 1), nth(11, 3, 4)}
+    for day in (date(year, 1, 1), date(year, 6, 19), date(year, 7, 4), date(year, 12, 25)):
+        if day.weekday() == 6:
+            out.add(day + timedelta(days=1))
+        elif day.weekday() < 5:
+            out.add(day)
+        elif day.month > 1:  # on a Saturday it's the Friday before, except New Year's Day
+            out.add(day - timedelta(days=1))
+    return out
+
+
 def market_day(now=None) -> str:
-    """The last weekday the US market has opened on, New York time. (Not aware of holidays.)"""
+    """The last day the US market has opened on, New York time."""
     import pandas as pd
     t = now or pd.Timestamp.now("America/New_York")
     if t.hour * 60 + t.minute < 9 * 60 + 30:
         t -= pd.Timedelta(days=1)
-    while t.weekday() > 4:
+    while t.weekday() > 4 or t.date() in market_holidays(t.year):
         t -= pd.Timedelta(days=1)
     return f"{t:%Y-%m-%d}"
 

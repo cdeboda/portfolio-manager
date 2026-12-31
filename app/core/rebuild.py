@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from . import db
-from .activity import FLOWS, REPEAT_DAYS, TRADES, _alike, _days_apart, _entry_key, _num, _text, match_accounts, save_import
+from .activity import FLOWS, REPEAT_DAYS, SIGNED, TRADES, _Arrivals, _alike, _days_apart, _entry_key, _num, _text, match_accounts, save_import
 
 MINE, FILE, BOTH = "Keep mine", "Use the file's", "Keep both"
 _FIELDS = ("day", "amount", "symbol", "note", "shares", "gain")
@@ -65,10 +65,10 @@ def _by(entries: list[dict], key) -> dict:
 def _nearest(rows: list[dict], left: list[dict]) -> list[tuple[dict, dict]]:
     """Pair rows with entries that could be the same with the date moved, the closest dates first."""
     def group(x: dict) -> tuple:
-        return x["account_id"], x["type"], (x["symbol"] or "").upper() if x["type"] in TRADES else ""
+        return x["account_id"], x["type"], (x["symbol"] or "").upper() if x["type"] in (*TRADES, *SIGNED) else ""
 
     pool = _by(left, group)
-    pairs = [(_days_apart(r["day"], x["day"]), i, x["id"], r, x) for i, r in enumerate(rows) if r["type"] in (*FLOWS, *TRADES)
+    pairs = [(_days_apart(r["day"], x["day"]), i, x["id"], r, x) for i, r in enumerate(rows)
              for x in pool.get(group(r), []) if not (x["ref"] and r["ref"]) and _alike(x, r)]
     out, done = [], set()
     for _, i, _, r, x in sorted(pairs, key=lambda p: p[:3]):
@@ -154,6 +154,8 @@ def apply(p: Plan, name: str, file: str, mtime: float, choices: list[str] | None
     frame = pd.DataFrame(add, columns=["day", "account_id", "type", "amount", "symbol", "note", "ref", "shares", "gain"], dtype=object)
     frame.attrs["gains"] = p.gains
 
+    arrivals = _Arrivals() if FILE in choices else None
+
     def more(c, batch: str) -> None:
         log: list[dict] = []
 
@@ -180,8 +182,7 @@ def apply(p: Plan, name: str, file: str, mtime: float, choices: list[str] | None
             mine, key = x["mine"], _entry_key(x["row"])
             if choice == FILE:
                 new = {**x["changes"], "file_key": mine["file_key"] or _entry_key(mine)}  # under how it was, as in replace_repeats
-                if mine["counts_day"] and mine["counts_day"] < new.get("day", mine["day"]):
-                    new["counts_day"] = None
+                new["counts_day"] = arrivals.keep(mine, {**mine, **new})
                 update(mine, new)
             if choice == BOTH:
                 keep(x["row"], x["saved"], 0)

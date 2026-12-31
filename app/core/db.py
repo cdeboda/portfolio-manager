@@ -510,14 +510,22 @@ def _fill_from_saved(c, account_id: int, row: tuple) -> tuple:
     return sym, shares, price, cost
 
 
-def upsert_holdings(account_id: int, df: pd.DataFrame) -> int:
-    """Add rows to an account, or update the tickers it has. A missing price or average cost keeps the saved one."""
+def upsert_holdings(account_id: int, df: pd.DataFrame, imported: bool = False) -> int:
+    """Add rows to an account, or update the tickers it has. A missing price or average cost keeps the saved one. With
+    `imported`, money it brought that no entry explains is asked about (see _note_moved)."""
     rows = _clean_holding_rows(df)
     cash = cash_total(df)
     with connect() as c:
         rows = [_fill_from_saved(c, account_id, r) for r in rows]
+        moved = None
         if cash is not None:
+            before = c.execute("SELECT cash FROM accounts WHERE id = ?", (account_id,)).fetchone()
+            moved = (cash, cash - float(before["cash"] or 0) if before else 0.0)
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (cash, account_id))
+        if imported:
+            listed = {r[0] for r in rows}
+            others = [tuple(r) for r in c.execute("SELECT symbol, shares, price, avg_cost FROM holdings WHERE account_id = ?", (account_id,)) if r["symbol"] not in listed]
+            _note_moved(c, account_id, [*rows, *others], moved)
         c.executemany(
             """INSERT INTO holdings(account_id, symbol, shares, price, avg_cost) VALUES (?,?,?,?,?)
                ON CONFLICT(account_id, symbol) DO UPDATE SET shares=excluded.shares, price=excluded.price,

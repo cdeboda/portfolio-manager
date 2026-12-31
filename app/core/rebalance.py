@@ -21,6 +21,16 @@ TAX_LABEL = {"taxable": "Taxable", "traditional": "Traditional", "roth": "Roth"}
 IRAS = ("traditional", "roth")  # no tax on their trades, and a wash sale that ends in one loses the loss for good
 
 
+def adds_up(targets: float) -> bool:
+    """Whether a total of targets counts as 100%: anything that shows as 100.0%, as three times 33.33 can't be exactly 100."""
+    return abs(targets - 100) < 0.05
+
+
+def _to_100(targets: dict[str, float]) -> dict[str, float]:
+    total = sum(targets.values())
+    return targets if total == 100 else {g: t * 100 / total for g, t in targets.items()}
+
+
 def current_by_group(holdings: pd.DataFrame) -> pd.Series:
     """Invested dollar value by group. `holdings` needs columns group and value."""
     s = holdings.groupby("group")["value"].sum() if len(holdings) else pd.Series(dtype=float)
@@ -122,8 +132,9 @@ def plan_group_trades(
     if total <= 0:
         return {}, "Nothing to rebalance yet: no invested holdings and no cash added."
     tsum = sum(targets.values())
-    if abs(tsum - 100) > 0.01:
+    if not adds_up(tsum):
         return {}, f"Targets add up to {tsum:.1f}%, not 100%. Fix them on the Targets page."
+    targets = _to_100(targets)
 
     drifted = [
         g for g in set(targets) | set(current.index)
@@ -156,7 +167,7 @@ def plan_group_trades(
         left = max(left - need, 0.0)
     if left > 0:
         for g, pct in targets.items():
-            changes[g] = changes.get(g, 0.0) + left * pct / tsum
+            changes[g] = changes.get(g, 0.0) + left * pct / 100
     why = f"Buy only, no sells: adding cash to underweight {unit}s, the ones furthest below target first."
     if mode == "full":
         why = f"Every {unit} is within the drift threshold, so only the added cash is invested (no sells)."
@@ -269,8 +280,9 @@ def cash_needed(current: pd.Series, targets: dict[str, float], threshold: float 
     """
     invested = float(current.astype(float).sum())
     out = {"exact": 0.0, "in_band": 0.0, "blocked": []}
-    if invested <= 0 or abs(sum(targets.values()) - 100) > 0.01:
+    if invested <= 0 or not adds_up(sum(targets.values())):
         return out
+    targets = _to_100(targets)
     need_exact, need_band = invested, invested
     for g, v in current.items():
         v = float(v)

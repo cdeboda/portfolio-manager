@@ -5,7 +5,19 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.
 - **New:** Added by you, in Activity's type list: shows only the entries that didn't come from a file.
+- **New:** A warning when OneDrive has made another copy of your data, as it can when the app is open on two computers.
+- **Changed:** Two accounts can't have the same last 4 any more, as an import would use just one of them.
+- **Changed:** HSA, 529 and Coverdell accounts are guessed to be Roth, not Taxable, as their trades aren't taxed either.
+- **Changed:** Price refreshes are quicker on market holidays.
+- **Changed:** Help texts now say that uninvested cash is part of your total, but not of rebalancing or targets.
+- **Fixed:** Using the file's version of a deposit, withdrawal or transfer with a later date put a false rise and drop in Value over time without deposits.
+- **Fixed:** A deposit that an import added a few days late could count from that day, even when your account already had the money, with the same false rise and drop.
+- **Fixed:** Targets such as three times 33.33% were refused, with a message that they add up to 100.0%.
+- **Fixed:** "Was it a deposit?" was never asked after importing holdings with "Add / update only these symbols".
+- **Fixed:** Return % could go past −100% on tiny holdings.
+- **Fixed:** Holdings showed tiny share counts like 3.9e-7, and cut off long prices in a narrow window.
 - **Fixed:** After adding an activity file in Settings > Import, the message saying what was added could disappear before you saw it.
+- **Fixed:** A savings goal due next month said "for 1 months".
 
 ## 1.20.0 (Dec 31)
 - **New:** Activity asks "Was it a deposit?" when an import brings in or takes out money that its trades, cash and your entries don't explain, and adds the entry for you.

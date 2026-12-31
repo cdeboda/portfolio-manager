@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 
 import pandas as pd
 
@@ -178,13 +179,13 @@ def price_text(x: float) -> str:
 PRICE_TYPED = r"^(\$?(\d[\d,]*\.?\d*|\.\d+))?$"  # what can be typed in a price shown as text
 
 
-def typed_prices(edited: pd.Series, before: pd.Series) -> pd.Series:
-    """The numbers in a column of price_text texts that was edited. One that still has its text from `before` (the numbers
+def typed_prices(edited: pd.Series, before: pd.Series, text_of=price_text) -> pd.Series:
+    """The numbers in a column of price_text (or `text_of`) texts that was edited. One that still has its text from `before` (the numbers
     it was made from, with the same index) keeps its exact number, as the text can leave digits out."""
     def number(i, text) -> float | None:
         if text is None or pd.isna(text) or not str(text).strip(" $,"):
             return None
-        if i in before.index and pd.notna(before[i]) and text == price_text(before[i]):
+        if i in before.index and pd.notna(before[i]) and text == text_of(before[i]):
             return float(before[i])
         return float(str(text).replace("$", "").replace(",", ""))
 
@@ -197,6 +198,23 @@ def shares_text(x: float, whole_shares: bool = False) -> str:
         return f"{x:,.0f}"
     whole, _, rest = f"{x:,.10f}".partition(".")
     return f"{whole}.{rest.rstrip('0').ljust(4, '0')}"
+
+
+def tiny_shares(shares: pd.Series) -> bool:
+    """Whether a number column would show one of these counts like 3.9e-7."""
+    x = shares.astype(float)
+    return bool(((x > 0) & (x < 1e-6)).any())
+
+
+def count_text(x: float) -> str:
+    """A share count written out, like 0.00000039 or 12.5."""
+    return f"{Decimal(f'{float(x):.12g}'):f}"
+
+
+def price_width(*prices: pd.Series) -> int | None:
+    """The width for a price column with long ones, like $123,456.78 or $0.00001234: a narrow window would cut them off."""
+    longest = max((len(price_text(x)) for s in prices for x in s.dropna()), default=0)
+    return 8 * longest + 24 if longest > 8 else None
 
 
 def shares_width(shares: pd.Series) -> int | None:
@@ -240,9 +258,11 @@ def as_held(by_ticker: dict[str, float | dict], held) -> dict:
 
 
 def _return_text(gain: float, paid: float) -> str:
-    gain = round(gain, 2)
-    sign = "+" if gain > 0 else "−" if gain < 0 else ""
-    return f"{sign}${abs(gain):,.2f}" + (f" ({sign}{abs(gain) / paid:.1%})" if paid > 0 else "")
+    def sign(x: float) -> str:
+        return "+" if x > 0 else "−" if x < 0 else ""
+
+    dollars, part = round(gain, 2), round(gain / paid, 3) if paid > 0 else 0  # the percent from the exact gain: cents are a lot of a tiny holding
+    return f"{sign(dollars)}${abs(dollars):,.2f}" + (f" ({sign(part)}{abs(part):.1%})" if paid > 0 else "")
 
 
 def signed(x: float) -> str:
@@ -262,9 +282,9 @@ def total_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = No
     div, sold, rows = dividends or {}, sold or {}, []
     for sym, n, price, cost, ok in zip(holdings["symbol"], holdings["shares"], holdings["price"], holdings["avg_cost"], _has_return(holdings)):
         s = sold.get(sym, NOT_SOLD)
-        gain, paid = (round(n * (price - cost) + div.get(sym, 0.0) + s["gain"], 2), n * cost + s["cost"]) if ok else (None, 0)
+        gain, paid = (n * (price - cost) + div.get(sym, 0.0) + s["gain"], n * cost + s["cost"]) if ok else (None, 0)
         dollars, _, pct = _return_text(gain, paid).partition(" ") if ok else ("", "", "")
-        rows.append((gain, gain / paid if paid > 0 else None, dollars, pct.strip("()"), s["gain"]))
+        rows.append((None if gain is None else round(gain, 2), gain / paid if paid > 0 else None, dollars, pct.strip("()"), s["gain"]))
     out = pd.DataFrame(rows, columns=["gain", "pct", "gain_text", "pct_text", "realized"], index=holdings.index)
     return out.astype({"gain": float, "pct": float, "realized": float})
 

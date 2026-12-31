@@ -96,7 +96,8 @@ def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
     """The day a deposit, withdrawal or transfer shows up in the account's value, or None while it waits for an update.
 
     That's the first update on or after its date. An entry that was missing from an earlier import covering its date
-    arrived later, so it can't count before the import that had it (`seen`). That's for money still on its way: an
+    arrived later, so it can't count before the import that had it (`seen`), unless the account's value already had the money
+    then (see _Arrivals.in_time). That's for money still on its way: an
     imported entry older than that is only history being filled in, and counts from its own date. Updates weren't recorded before
     `since`, so an entry from before then doesn't wait past its own date; entries() then looks for it in the values."""
     if entry["type"] not in FLOWS:
@@ -111,6 +112,76 @@ def counts_from(entry: dict, updates: list[str], since: str) -> str | None:
     if start < since and (first is None or first >= since):
         return start
     return first
+
+
+class _Arrivals:
+    """When money showed up in the accounts, from the saved values: made before entries change, to keep their days right."""
+
+    def __init__(self) -> None:
+        now, self.updates, self.values, self.flows = entries(), {}, {}, {}
+        self.since = db.get_setting("activity_since", "") or ""
+        self.counts = {int(i): _text(d) for i, d in zip(now["id"], now["counts"])}
+        for r in now.to_dict("records"):
+            if r["type"] in FLOWS and _text(r["counts"]):
+                key = int(r["account_id"]), r["counts"]
+                self.flows[key] = self.flows.get(key, 0.0) + self.net(r)
+        with db.connect() as c:
+            for r in c.execute("SELECT account_id, day FROM account_updates ORDER BY day"):
+                self.updates.setdefault(int(r["account_id"]), []).append(r["day"])
+            for r in c.execute("SELECT account_id, day, invested + cash AS v FROM value_history ORDER BY day"):
+                self.values.setdefault(int(r["account_id"]), []).append((r["day"], float(r["v"])))
+
+    @staticmethod
+    def net(entry: dict) -> float:
+        return FLOWS[entry["type"]] * float(entry["amount"])
+
+    def by_date(self, entry: dict) -> str | None:
+        """The day an entry counts from by its date alone."""
+        return counts_from({**entry, "counts_day": None}, self.updates.get(int(entry["account_id"]), []), self.since)
+
+    def rose(self, account_id: int, day: str, net: float, mine: float = 0.0) -> bool:
+        """Whether the account's value moved by about `net` on the first saved day from `day`, besides what the saved entries
+        explain. `mine` is the part of those that `net` is about. False when it's too little to tell from the market."""
+        values = self.values.get(int(account_id), [])
+        for (_, was), (d, now) in zip(values, values[1:]):
+            if d >= day:
+                near = max(abs(net) * 0.1, was * 0.01)
+                return near <= abs(net) / 2 and abs(now - was - (self.flows.get((int(account_id), day), 0.0) - mine) - net) <= near
+        return False
+
+    def keep(self, old: dict, new: dict) -> str | None:
+        """The counts_day for a saved entry (`old`) that takes another date or amount from a file (`new`). The money came when
+        it came: a file's date, often the day it settled, mustn't move it away from the day the value went up."""
+        if old["type"] not in FLOWS:
+            return old["counts_day"]
+        chosen, was, day = _text(old["counts_day"]), self.counts.get(int(old["id"])), new["day"]
+        if (chosen or was) and (chosen or was) < day and _days_apart(chosen or was, day) > REPEAT_DAYS:
+            return None
+        if chosen or not was or was < self.since:  # (entries() looks for older ones in the values)
+            return chosen
+        now, acct = self.by_date(new), int(old["account_id"])
+        if now == was:
+            return None
+        there = self.rose(acct, was, self.net(old), mine=self.net(old))
+        if now and self.rose(acct, now, self.net(new)) and not there:
+            return None
+        return was if was < day or there else None
+
+    def in_time(self, rows: list[dict]) -> set[int]:
+        """The places in `rows`, new ones from a file, of money that's already in the account's value on its own date. The
+        others can still have been on their way then. Together first, as two can come on one day."""
+        today, found, days = f"{date.today():%Y-%m-%d}", set(), {}
+        for i, r in enumerate(rows):
+            day = self.by_date(r) if r["type"] in FLOWS else None
+            if day and day < today:
+                days.setdefault((int(r["account_id"]), day), []).append(i)
+        for (acct, day), at in days.items():
+            sure = [i for i in at if not pd.notna(rows[i].get("repeats"))]
+            if sure and self.rose(acct, day, sum(self.net(rows[i]) for i in sure)):
+                found.update(sure)
+                continue
+            found.update([i for i in at if self.rose(acct, day, self.net(rows[i]))][:1])
+        return found
 
 
 def _days_apart(a: str, b: str) -> int:
@@ -167,8 +238,8 @@ def problem(e: pd.DataFrame, today: date | None = None) -> str | None:
             return "only a sell has a realized gain."
         if gain is not None and gain > float(amt):
             return "the realized gain can't be more than the sell's amount."
-        if pd.notna(r.get("counts_day")) and _day(r["counts_day"]) < _day(r["day"]):
-            return "an entry can't count from before its own date."
+        if pd.notna(r.get("counts_day")) and _day(r["counts_day"]) < _day(r["day"]) and _days_apart(_day(r["counts_day"]), _day(r["day"])) > REPEAT_DAYS:
+            return f"an entry can't count from more than {REPEAT_DAYS} days before its own date."
     return None
 
 
@@ -557,8 +628,8 @@ def _parse_amount(text: str) -> float | None:
 
 
 def _alike(a: dict, b: dict) -> bool:
-    """Whether two entries could be the same one with its date moved: the same account, type and amount (and ticker and
-    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS (TRADE_DAYS) apart.
+    """Whether two entries could be the same one with its date moved: the same account, type and amount (and ticker, for
+    a dividend, buy or sell, and shares for the last two; an entry that doesn't say its shares fits any), up to REPEAT_DAYS (TRADE_DAYS) apart.
     Coins moved in or out fit by their number, or when one entry doesn't say it, by an amount within 10%."""
     if (int(a["account_id"]), a["type"]) != (int(b["account_id"]), b["type"]):
         return False
@@ -571,6 +642,8 @@ def _alike(a: dict, b: dict) -> bool:
         if not (abs(coins[0] - coins[1]) <= 1e-8 if all(coins) else abs(amounts[0] - amounts[1]) <= 0.1 * max(amounts)):
             return False
     elif round(amounts[0] * 100) != round(amounts[1] * 100):
+        return False
+    if a["type"] in SIGNED and (_text(a["symbol"]) or "").upper() != (_text(b["symbol"]) or "").upper():
         return False
     if a["type"] in TRADES:
         shares = [_num(x["shares"]) for x in (a, b)]
@@ -691,6 +764,9 @@ def replace_repeats(entry_ids: list[int]) -> None:
     stays hidden, as in answer_repeats, so neither this file nor an older one brings anything back."""
     ids, used = {int(i) for i in entry_ids}, set()
     ask = [r for r in repeats() if int(r["id"]) in ids and r["like"]]
+    if not ask:
+        return
+    arrivals = _Arrivals()
     with db.connect() as c:
         for r in ask:
             old = r["like"]
@@ -700,8 +776,7 @@ def replace_repeats(entry_ids: list[int]) -> None:
             new = {**old, **r["changes"]}
             # Kept under how it was, so a later entry that's equal to the new values isn't mistaken for this one.
             new["file_key"] = old["file_key"] or _entry_key(old)
-            if new["counts_day"] and new["counts_day"] < new["day"]:  # chosen by hand, but an entry can't count before its own date
-                new["counts_day"] = None
+            new["counts_day"] = arrivals.keep(old, new)
             c.execute("UPDATE activity SET day=:day, amount=:amount, symbol=:symbol, note=:note, shares=:shares, gain=:gain, "
                       "file_key=:file_key, counts_day=:counts_day WHERE id=:id", new)
             changed = {k: v for k, v in new.items() if v != old.get(k)}
@@ -750,12 +825,14 @@ def save_import(new: pd.DataFrame, file: str, mtime: float, summary: str = "", u
     other changes in the same go: they're all saved or none (see rebuild.py)."""
     now = datetime.now()
     batch, today = now.isoformat(timespec="microseconds"), f"{now:%Y-%m-%d}"
+    rows = new.to_dict("records")
+    in_time = _Arrivals().in_time(rows) if any(r["type"] in FLOWS and _days_apart(r["day"], today) <= ON_ITS_WAY for r in rows) else set()
     with db.connect() as c:
         last = c.execute("SELECT MAX(day) AS d FROM activity_imports WHERE read = 1").fetchone()["d"] or ""
-        for r in new.to_dict("records"):
+        for i, r in enumerate(rows):
             c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, ref, batch, file_key, seen, hidden, shares, gain) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                       (r["day"], int(r["account_id"]), r["type"], float(r["amount"]), _text(r["symbol"]), _text(r["note"]), _text(r["ref"]),
-                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r.get("shares")), today if r["day"] <= last else None,
+                       batch, _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r.get("shares")), today if r["day"] <= last and i not in in_time else None,
                        2 if pd.notna(r.get("repeats")) else 0, _num(r.get("shares")), _num(r.get("gain"))))
         for i, g in new.attrs.get("gains", []):
             _fill_gain(c, batch, i, g)

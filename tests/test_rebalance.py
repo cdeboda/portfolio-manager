@@ -1975,3 +1975,68 @@ def test_hourly_refresh_waits_until_nobody_uses_the_page(two_accounts, monkeypat
     at.run()
     at.run()
     assert len(asked) == 2 and not at.exception
+
+
+def test_targets_that_show_as_100_are_accepted():
+    from core.rebalance import adds_up, cash_needed, plan_group_trades
+    assert adds_up(99.99) and adds_up(16.67 * 6) and not adds_up(99.9) and not adds_up(100.1)
+    thirds, cur = {"A": 33.33, "B": 33.33, "C": 33.33}, pd.Series({"A": 600.0, "B": 300.0, "C": 0.0})
+    changes, _ = plan_group_trades(cur, thirds, cash_in=100)
+    assert sum(changes.values()) == pytest.approx(100) and changes["C"] == pytest.approx(1000 / 3)
+    assert cash_needed(cur, thirds)["exact"] == pytest.approx(900)
+
+
+def test_a_loss_is_never_more_than_everything():
+    from core import summary
+    h = pd.DataFrame({"symbol": ["A", "B"], "shares": [1.0, 1.0], "price": [1e-9, 1.0], "avg_cost": [0.1741, 1.0]})
+    r = summary.total_return(h)
+    assert r["pct_text"][0] == "−100.0%" and r["gain_text"][0] == "−$0.17" and r["pct"].min() >= -1
+    assert (r["gain_text"][1], r["pct_text"][1]) == ("$0.00", "0.0%")
+
+
+def test_tiny_share_counts_are_written_out():
+    from core import summary
+    s = pd.Series([3.9e-7, 12.5, 100.0])
+    assert summary.tiny_shares(s) and not summary.tiny_shares(s[1:])
+    text = s.map(summary.count_text)
+    assert list(text) == ["0.00000039", "12.5", "100"]
+    assert list(summary.typed_prices(text, s, summary.count_text)) == list(s)
+    assert summary.price_width(pd.Series([12.0])) is None and summary.price_width(pd.Series([123456.78])) > 100
+
+
+def test_add_or_update_import_notes_money_that_came(tmp_path, monkeypatch):
+    from core import activity
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    a = db.add_account("Upd")
+    rows = lambda *x: pd.DataFrame([dict(symbol=s, shares=n, price=100.0, avg_cost=None) for s, n in x])  # noqa: E731
+    db.replace_holdings(a, rows(("VTI", 10), ("BND", 10)))
+    db.upsert_holdings(a, rows(("VTI", 11)))                      # moved from waiting rows: not asked
+    assert not activity.unexplained()
+    db.upsert_holdings(a, rows(("VTI", 16)), imported=True)       # BND isn't in the file, and stays
+    assert [x["amount"] for x in activity.unexplained()] == [500]
+
+
+def test_market_holidays():
+    from datetime import date
+    from core import prices
+    assert sorted(prices.market_holidays(2026)) == [date(2026, *d) for d in ((1, 1), (1, 19), (2, 16), (4, 3), (5, 25), (6, 19), (7, 3), (9, 7), (11, 26), (12, 25))]
+    assert sorted(prices.market_holidays(2027)) == [date(2027, *d) for d in ((1, 1), (1, 18), (2, 15), (3, 26), (5, 31), (6, 18), (7, 5), (9, 6), (11, 25), (12, 24))]
+    assert date(2021, 12, 31) not in prices.market_holidays(2021) and not {d for d in prices.market_holidays(2022) if d.month == 1 and d.day < 17}
+    assert prices.market_day(pd.Timestamp("2027-01-01 12:00", tz="America/New_York")) == "2026-12-31"
+    assert prices.market_day(pd.Timestamp("2027-01-04 09:00", tz="America/New_York")) == "2026-12-31"
+
+
+def test_hsa_and_529_are_guessed_to_have_no_tax():
+    from core.autoimport import guess_tax_type
+    assert {guess_tax_type(n) for n in ("HSA", "Fidelity HSA (1234)", "529 plan", "Coverdell ESA")} == {"roth"}
+    assert guess_tax_type("Account 5290") == "taxable"
+
+
+def test_onedrive_copies_are_found(tmp_path, monkeypatch):
+    from core import snapshots
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "portfolio.db"))
+    for n in ("portfolio.db", "portfolio-LAPTOP-7.db", "portfolio-LAPTOP-7-2.db", "portfolio-before-restore-2026-01-01-120000.db", "portfolio-auto-2026-01-01.db",
+              "portfolio-2-mom-auto-2026-01-01.db", "portfolio-backup-2026-01-01.db", "portfolio-2026-01-01.db", "portfolio-LAPTOP.db-journal"):
+        (tmp_path / n).write_bytes(b"")
+    assert [n for n, _ in snapshots.conflict_copies()] == ["portfolio-LAPTOP-7-2.db", "portfolio-LAPTOP-7.db"]

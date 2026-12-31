@@ -934,3 +934,69 @@ def test_missed_days_are_filled_with_past_prices(app):
     assert not catchup.missed_days(today)
     updates((1, "2026-03-11"))
     assert not catchup.missed_days(date(2026, 3, 15))                       # changed since the last saved day
+
+
+# ---------- the day money counts from, when a file says another date or comes late ----------
+def _flat_account(rise_ago):
+    """Account 1, worth $50,000 for ten days, except for $2,000 that came in `rise_ago` days ago. Updated every day."""
+    from datetime import date, timedelta
+    ago = lambda n: f"{date.today() - timedelta(days=n):%Y-%m-%d}"  # noqa: E731
+    db.set_setting("activity_since", ago(10))
+    with db.connect() as c:
+        c.execute("DELETE FROM account_updates")
+        c.execute("DELETE FROM value_history")
+        for n in range(10, -1, -1):
+            c.execute("INSERT INTO account_updates VALUES (1, ?)", (ago(n),))
+            c.execute("INSERT INTO value_history(day, account_id, invested, cash) VALUES (?, 1, ?, 0)", (ago(n), 52000 if n <= rise_ago else 50000))
+    return ago
+
+
+def _returns():
+    s = activity.series_without_flows(db.history_df(), activity.entries())
+    return [round(x, 4) for x in s["ret"]]
+
+
+def _file(name, *rows):
+    text = "date,account,type,amount\n" + "".join(f"{d},Brokerage,deposit,{a}\n" for d, a in rows)
+    activity.import_data(text.encode(), name, name, 1.0)
+
+
+@pytest.fixture
+def flat_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "portfolio.db"))
+    db.init_db()
+
+
+@pytest.mark.parametrize("rise, mine, files", [(5, 5, 2), (2, 5, 2), (5, 2, 5), (2, 2, 5)])
+def test_replacing_a_deposit_keeps_the_day_the_money_came(flat_db, rise, mine, files):
+    ago = _flat_account(rise)
+    activity.add(ago(mine), 1, "deposit", 2000)
+    _file("a.csv", (ago(files), 2000))
+    r, = activity.repeats()
+    activity.replace_repeats([r["id"]])
+    e, = activity.entries().to_dict("records")
+    assert e["day"] == ago(files) and e["counts"] == ago(rise)
+    assert not any(_returns())
+    shown = activity.entries()[activity.COLUMNS]
+    assert activity.problem(shown) is None  # so other entries can still be edited
+
+
+def test_a_deposit_that_a_later_file_adds_counts_from_when_the_money_came(flat_db):
+    ago = _flat_account(5)
+    _file("a.csv", (ago(9), 1))
+    _file("b.csv", (ago(1), 2))                       # a file that should have had it
+    _file("c.csv", (ago(5), 1500), (ago(5), 500))     # two that came together
+    assert {a: c for a, c in zip(activity.entries()["amount"], activity.entries()["counts"]) if a > 2} == {1500: ago(5), 500: ago(5)}
+
+
+def test_money_that_was_still_on_its_way_counts_from_the_import(flat_db):
+    ago = _flat_account(0)
+    _file("a.csv", (ago(0), 1))
+    _file("b.csv", (ago(5), 2000))
+    assert dict(zip(activity.entries()["amount"], activity.entries()["counts"]))[2000] == ago(0)
+
+
+def test_a_second_deposit_isnt_taken_for_the_first(flat_db):
+    ago = _flat_account(5)
+    activity.add(ago(5), 1, "deposit", 2000)
+    assert activity._Arrivals().in_time([dict(account_id=1, type="deposit", amount=2000.0, day=ago(5))]) == set()

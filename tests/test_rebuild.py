@@ -168,3 +168,16 @@ def test_the_backup_keeps_five(app):
     name = snapshots.before_rebuild()
     have = sorted(x.name for x in (app / "backups").iterdir())
     assert name in have and "mine.db" in have and len(have) == 6
+
+
+def test_dividends_and_interest_with_a_moved_date_are_paired(app):
+    old = "2026-02-20,Brokerage,dividend,VTI,,,3,,,\n2026-02-20,Brokerage,dividend,BND,,,3,,,\n2026-02-20,Brokerage,interest,,,,1,,,\n2026-02-20,Brokerage,fee,,,,5,,,\n"
+    load(old)
+    before, p = table(), plan(old.replace("02-20", "02-22"))
+    assert len(p.changed) == 4 and not (p.new or p.missing) and {x["choice"] for x in p.changed} == {rebuild.FILE}
+    assert all(x["row"]["symbol"] == x["mine"]["symbol"] for x in p.changed)
+    go(p)
+    assert {d for d, in shown("day")} == {"2026-02-22"} and len(activity.entries()) == 4
+    activity.undo_import(activity.last_import()["added_batch"])
+    assert table() == before
+    assert len(plan(old.replace("VTI", "VXUS").replace("02-20", "02-22")).new) == 1  # another ticker isn't the same dividend

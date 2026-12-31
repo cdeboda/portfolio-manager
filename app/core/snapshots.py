@@ -136,6 +136,20 @@ def before_update(version: str, today: date | None = None) -> list[str]:
     return made
 
 
+def conflict_copies() -> list[tuple[str, date]]:
+    """Copies of this profile's database that OneDrive (or a program like it) made beside it, with the day each was last
+    changed. When two computers have the app open, it saves one's version as portfolio-<computer>.db."""
+    path, out = Path(db.db_path()), []
+    name = re.compile(re.escape(path.stem) + r"-(?!(?:.*-)?(?:auto|before|backup)-)[a-z][^.]*\.db", re.I)
+    try:
+        for p in path.parent.iterdir():
+            if name.fullmatch(p.name):
+                out.append((p.name, date.fromtimestamp(p.stat().st_mtime)))
+    except OSError:
+        return []
+    return sorted(out)
+
+
 def before_rebuild() -> str:
     """Back up this profile before its activity is rebuilt, and return the file's name. The newest 5 of these are kept.
     Raises OSError if it can't be saved."""
