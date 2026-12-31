@@ -204,7 +204,9 @@ def test_rollup_ticker_targets():
 def test_migration_and_ticker_targets(tmp_path, monkeypatch):
     import sqlite3
     path = tmp_path / "old.db"
-    old_schema = db.SCHEMA.replace(",\n    target_by   TEXT NOT NULL DEFAULT 'group'   -- 'group' or 'ticker'", "")
+    import re
+    old_schema = re.sub(r",\n    target_by .*?(?=\n\);)", "", db.SCHEMA, count=1, flags=re.S)
+    assert old_schema != db.SCHEMA and "tax_deferred" not in old_schema
     con = sqlite3.connect(path); con.executescript(old_schema)
     con.execute("INSERT INTO accounts(name, tax_type) VALUES ('My Roth', 'roth')"); con.commit(); con.close()
     monkeypatch.setenv("PORTFOLIO_DB", str(path))
@@ -1710,16 +1712,20 @@ def test_prices_are_refreshed_again_on_a_new_day(two_accounts, monkeypatch):
     from core import db as _db, prices
     at, _ = two_accounts
     asked = []
-    monkeypatch.setattr(prices, "refresh_prices", lambda *a, **k: asked.append(1) or dict(updated=[], failed=[], error=None))
+    monkeypatch.setattr(prices, "refresh_prices", lambda *a, **k: asked.append(1) or dict(updated=[], failed=[], error=None, kept=[], coins=[]))
     _db.set_setting("use_internet", "1")
     _db.set_setting("auto_refresh_prices", "1")
-    at.session_state["sector_auto_done"] = True
+    at.session_state["sector_auto_done"] = {}
     at.run()
     at.run()
     assert len(asked) == 1
-    at.session_state["auto_refreshed"] = "2026-01-01"  # the app was left open since then
+    at.session_state["auto_refreshed"] = ("2026-01-01", True)  # the app was left open since then
+    at.session_state["_new_day"] = True  # the page's own check found the new day
     at.run()
-    assert len(asked) == 2
+    assert len(asked) == 2 and not at.exception
+    at.run()  # the first use that day gets newer ones, once
+    at.run()
+    assert len(asked) == 3
 
 
 def test_prices_shown_as_text_keep_their_exact_number_unless_edited():
@@ -1779,3 +1785,118 @@ def test_use_this_amount_lands_within_the_threshold_on_screen(two_accounts):
     drift = next(c for c in t.columns if c.startswith("Drift"))
     after = [float(str(x).split("→")[-1].replace("−", "-").replace("+", "")) for x in t[drift]]
     assert len(after) == 4 and max(abs(x) for x in after) <= 2.0
+
+
+def test_a_traditional_ira_is_kept_through_every_way_to_save_it(tmp_path, monkeypatch):
+    from core import autoimport
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    i = db.add_account("Old 401k", None, "traditional")
+    df = db.accounts_df()
+    assert df.set_index("id").loc[i, "tax_type"] == "traditional" and "tax_deferred" not in df
+    df["whole_shares"] = df["id"] == i
+    db.save_accounts(pd.concat([df, pd.DataFrame([dict(name="New one", tax_type="traditional")])]))
+    out = db.accounts_df().set_index("name")
+    assert out.loc[["Old 401k", "New one"], "tax_type"].tolist() == ["traditional"] * 2
+    assert out.loc["Old 401k", "whole_shares"] == 1 and out["whole_shares"].sum() == 1
+    db.save_accounts(db.accounts_df().drop(columns="whole_shares").assign(tax_type="taxable"))
+    out = db.accounts_df().set_index("name")
+    assert set(out["tax_type"]) == {"taxable"} and out.loc["Old 401k", "whole_shares"] == 1
+    names = {"Roth IRA": "roth", "Rollover IRA": "traditional", "Traditional IRA": "traditional", "IRA": "traditional", "Mira": "taxable", "Joint": "taxable"}
+    assert {n: autoimport.guess_tax_type(n) for n in names} == names
+
+
+def test_a_traditional_ira_trades_like_a_roth():
+    from core.rebalance import wash_sales
+    h = pd.DataFrame([dict(symbol="VTI", group="US", shares=10.0, price=100.0, avg_cost=120.0, value=1000.0)])
+    sell = symbol_trades({"US": -200.0}, h, account="IRA", tax_type="traditional", preferred={})
+    assert sell.iloc[0]["Tax"] == "Traditional" and pd.isna(sell.iloc[0]["Est. gain ($)"]) and "no tax" in sell.iloc[0]["Note"]
+    taxed = symbol_trades({"US": -200.0}, h, account="Joint", tax_type="taxable", preferred={})
+    buy = symbol_trades({"US": 200.0}, h, account="IRA", tax_type="traditional", preferred={})
+    w, = wash_sales([("Joint", "taxable", taxed), ("IRA", "traditional", buy)])
+    assert w["roth"] and w["loss"] == pytest.approx(40)
+
+
+def test_whole_share_trades_are_whole_and_paid_for():
+    from core.rebalance import whole_share_trades
+    # made-up: sell 3.5 VTI at 100 and buy 350 of BND at 70. Whole: 3 VTI sold for 300, which pays for 4 BND (280).
+    h = pd.DataFrame([dict(symbol="VTI", group="US", shares=10.0, price=100.0, avg_cost=80.0, value=1000.0),
+                      dict(symbol="BND", group="Bonds", shares=1.0, price=70.0, avg_cost=None, value=70.0)])
+    t = symbol_trades({"US": -350.0, "Bonds": 350.0}, h, account="A", tax_type="taxable", preferred={})
+    out = whole_share_trades(t, h).set_index("Symbol")
+    assert out.loc["VTI", ["Est. shares", "Amount ($)", "Est. gain ($)"]].tolist() == [3, -300, 60]
+    assert out.loc["BND", ["Est. shares", "Amount ($)"]].tolist() == [4, 280]
+    assert whole_share_trades(t, h, cash_in=60).set_index("Symbol").loc["BND", "Est. shares"] == 5        # 360 pays for 5
+    assert whole_share_trades(t, h, exempt=lambda s: s == "BND").set_index("Symbol").loc["BND", "Amount ($)"] == 300
+    assert whole_share_trades(symbol_trades({"Bonds": 50.0}, h, account="A", tax_type="roth", preferred={}), h, cash_in=50).empty
+    all_of_it = symbol_trades({"US": -955.0}, h.assign(shares=[9.55, 1.0], value=[955.0, 70.0]), account="A", tax_type="roth", preferred={})
+    assert whole_share_trades(all_of_it, h.assign(shares=[9.55, 1.0])).iloc[0]["Est. shares"] == pytest.approx(9.55)
+
+
+def test_use_this_amount_works_with_a_minimum_trade_and_whole_shares():
+    import random
+    from core.rebalance import cash_that_works, fit_min_trade, whole_buys
+    rnd, raised = random.Random(3), 0
+    for n in range(300):
+        parts = [rnd.randint(3, 40) for _ in range(rnd.randint(3, 9))]
+        tg = {f"T{i}": x * 100 / sum(parts) for i, x in enumerate(parts)}
+        cur = pd.Series({g: x * rnd.uniform(0.6, 1.4) * 12 for g, x in tg.items()})
+        prices = {g: rnd.uniform(5, 40) for g in tg} if n % 3 == 0 else None
+        start = cash_needed(cur, tg, 2)["in_band"]
+        if not start:
+            continue
+        cash = cash_that_works(cur, tg, 2, start, 20, prices)
+        assert cash >= start - 1e-6 and cash == round(cash, 2)
+        raised += cash > start + 0.02
+        buys = fit_min_trade(plan_group_trades(cur, tg, cash_in=cash, mode="deposits", threshold=2)[0], cur, 20)
+        buys = whole_buys(buys, prices, cash, 20) if prices else buys
+        after = {g: cur[g] + buys.get(g, 0) for g in tg}
+        assert max(abs(v / sum(after.values()) * 100 - tg[g]) for g, v in after.items()) <= 2.001, (n, start, cash)
+    assert raised > 10
+
+
+def test_share_classes_use_yahoos_dash():
+    from core.classify import yahoo_ids
+    from core.prices import yahoo_candidates
+    assert yahoo_ids("BRK.B") == ["BRK-B", "BRK.B"] and yahoo_ids("brk/b") == ["BRK-B"]
+    assert yahoo_ids("VOD.L")[1] == "VOD.L" and yahoo_ids("SHOP.TO") == ["SHOP.TO"] and yahoo_ids("VTI") == ["VTI"]
+    assert yahoo_candidates("BRK.B", None)[0] == "BRK-B"
+
+
+def test_each_tickers_sector_data_has_its_own_age(tmp_path, monkeypatch):
+    from core import sectors
+    monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "p.db"))
+    db.init_db()
+    sectors.refresh(["VOO", "NVDA"], fetch=lambda s: {"technology": 1.0})
+    with db.connect() as c:
+        c.execute("UPDATE sector_data SET updated_at = '2026-01-01T09:00:00' WHERE symbol = 'VOO'")
+    assert sectors.stale(["VOO", "NVDA", "XYZ"], 30) == ["VOO"] and sectors.stale(["VOO"], 0) == []
+    assert sectors.last_updated(["VOO", "NVDA"]).startswith("2026-01-01") and sectors.last_updated(["XYZ"]) is None
+
+
+def test_a_short_position_is_mentioned():
+    rows, warns = parse_holdings_csv("account,symbol,shares,price\nBrokerage,VTI,12,1\nBrokerage,GME,-3,20\n")
+    assert rows["symbol"].tolist() == ["VTI"] and any("GME" in w and "negative" in w for w in warns)
+
+
+def test_whole_shares_and_the_ira_show_on_rebalance(two_accounts):
+    from core import db as _db
+    at, (a, *_) = two_accounts
+    df = _db.accounts_df()
+    df.loc[df["id"] == a, ["tax_type", "whole_shares"]] = ["traditional", 1]
+    _db.save_accounts(df)
+    _pick(at, "A")
+    at.number_input(key=f"dep_{a}").set_value(777.0).run()
+    assert not at.exception and any("A · Traditional" in s.value for s in at.subheader)
+    t = next(t.value for t in at.dataframe if "Est. shares" in t.value.columns)
+    assert len(t) and all(float(x) == int(x) for x in t["Est. shares"]) and t["Amount ($)"].sum() <= 777
+    at.radio(key="mode_label").set_value(next(o for o in at.radio(key="mode_label").options if o.startswith("Buy only"))).run()
+    assert not at.exception
+
+
+def test_every_link_to_a_tab_is_known():
+    from pathlib import Path
+    src = (Path(__file__).resolve().parent.parent / "app" / "main.py").read_text(encoding="utf-8")
+    links = src.split("TAB_LINKS = ")[1].split("\n")[0]
+    import re
+    assert set(re.findall(r"\?go=(tab-[a-z]+)", src)) <= set(re.findall(r'"(tab-[a-z]+)"', links))

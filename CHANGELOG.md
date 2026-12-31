@@ -3,7 +3,18 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **New:** Traditional IRA is a tax type, beside Taxable and Roth. Its trades are labeled Traditional, with no tax on sales, and a wash sale that ends in one gets the stronger warning.
+- **New:** Whole shares, a setting for each account in Settings > Accounts: suggested trades are in whole shares, for brokers without fractional ones.
 - **Changed:** Activity: when an imported entry may repeat one you have, the question shows what's different, yours beside the file's.
+- **Changed:** Undo the last import also puts back entries you had replaced with the file's version.
+- **Changed:** When the app stays open overnight, it refreshes prices and saves the new day's value by itself after midnight.
+- **Changed:** A holdings import says when it leaves out a short position (a negative number of shares).
+- **Changed:** Sector data is fetched for several tickers at once, and pages draw a little faster with a long activity list.
+- **Fixed:** Buy only: "Use this amount" could still leave something outside your drift threshold when some buys were under the minimum trade. The amount is now raised until it works.
+- **Fixed:** One new ticker made all sector data look fresh, so older tickers weren't refreshed on time.
+- **Fixed:** Very small coin amounts written like 8.2e-05 in an activity file were rejected.
+- **Fixed:** Share classes such as BRK.B got no price, name or sector, as Yahoo writes them BRK-B.
+- **Fixed:** A link to the Holdings tab did nothing in browsers that block the page's script.
 
 ## 1.18.0 (Dec 31)
 - **New:** Activity: when an imported entry may repeat one you have, "Replace mine with the file's" updates yours with the file's date, ticker, shares, amount and note. Anything the file leaves blank stays as you have it.

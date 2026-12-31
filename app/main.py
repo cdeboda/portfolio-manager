@@ -24,13 +24,17 @@ from core.classify import is_coin, likely_coins, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, parse_holdings_csv, resolve_accounts
 from core.rebalance import (
+    TAX_LABEL,
     UNASSIGNED,
     allocation_table,
     blended_targets,
+    buy_pick,
     by_ticker,
     cash_needed,
+    cash_that_works,
     rollup_ticker_targets,
     values_after,
+    whole_share_trades,
     wash_sales,
     wash_sales_placed,
     current_by_group,
@@ -606,7 +610,7 @@ def value_history_box() -> None:
         rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range", required=True,
                                    label_visibility="collapsed") or "All"
         acct_id = picked_id
-        acts = activity.entries()
+        acts = all_activity
         _cfg_widget_value("chart_flows", _flag("chart_flows", "1"))
         with_flows = st.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
                                on_change=lambda: db.set_setting("chart_flows", "1" if st.session_state["cfg_chart_flows"] else "0"),
@@ -654,7 +658,7 @@ def value_history_box() -> None:
 
 def dividend_box() -> None:
     """Overview: dividends by month or year, and which tickers paid them, of every account or the one picked in the sidebar."""
-    acts = activity.entries()
+    acts = all_activity
     acts = acts[(acts["type"] == "dividend") & acts["account_id"].isin(accounts["id"])]
     if acts.empty:
         return
@@ -705,28 +709,28 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
     if h.empty or h["value"].sum() <= 0:
         st.info("No holdings to show yet.")
         return
-    need_any = sorted(set(h.loc[~h["group"].isin(sectors.NON_STOCK_GROUPS) & ~h["symbol"].map(is_coin), "symbol"]))
+    need_any = sectors.looked_up(h)
     missing = sectors.symbols_needing_data(h)
     net = db.get_setting("use_internet", "1") == "1"
     days = int(float(db.get_setting("sector_auto_days", "30") or 0))
-    ts = sectors.last_updated()
-    stale = days > 0 and (ts is None or pd.Timestamp.now() - pd.Timestamp(ts) > pd.Timedelta(days=days))
+    today = f"{pd.Timestamp.now():%Y-%m-%d}"
     unknown = sectors.symbols_needing_data(h, include_empty=True)
-    # What to fetch without a click: everything when the data is stale, else tickers never looked up (new holdings).
+    # What to fetch without a click: tickers never looked up (new holdings), and those whose own data is too old.
     todo = []
-    if net and stale and need_any and not st.session_state.get("sector_auto_done"):
-        st.session_state["sector_auto_done"] = True  # once per session, even if Yahoo can't be reached
-        todo = need_any
-    elif net and missing and not st.session_state.get(f"sector_new_{','.join(missing)}"):
+    tried = st.session_state.setdefault("sector_auto_done", {}).setdefault(today, set())  # once a day, even if Yahoo can't be reached
+    if net:
+        todo += [s for s in sectors.stale(need_any, days) if s not in tried]
+        tried.update(todo)
+    if net and missing and not st.session_state.get(f"sector_new_{','.join(missing)}"):
         st.session_state[f"sector_new_{','.join(missing)}"] = True
-        todo = missing
+        todo += [s for s in missing if s not in todo]
     if todo:
         with st.spinner(f"Getting sector data for {len(todo)} ticker(s)..."):
             res = sectors.refresh(todo)
         if res["error"]:
             st.error(res["error"])
         unknown = sectors.symbols_needing_data(h, include_empty=True)
-    ts = sectors.last_updated()
+    ts = sectors.last_updated(need_any)
     if ts:
         t = pd.Timestamp(ts)
         st.caption(f"Sector data as of {t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M} {t:%p} (Yahoo Finance). "
@@ -839,10 +843,12 @@ def _set_cash_to_add(account_id: int, amount: float) -> None:
     st.session_state[f"dep_{account_id}"] = st.session_state.setdefault("cash_to_add", {})[account_id] = amount
 
 
-def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float) -> None:
-    """Buy-only helper: how much cash would reach the targets without selling."""
+def show_cash_needed(a, cur: pd.Series, tg: dict, threshold: float, prices: dict | None = None) -> None:
+    """Buy-only helper: how much cash would reach the targets without selling. `prices` by line: the buys are in whole shares."""
     need = cash_needed(cur, tg, threshold)
     exact, band, blocked = need["exact"], need["in_band"], need["blocked"]
+    if band is not None and band > 0.005:
+        band = cash_that_works(cur, tg, threshold, band, min_trade, prices)
     with st.container(border=True, gap="xsmall"):
         st.markdown("**Cash needed to rebalance without selling**")
         if blocked:
@@ -913,7 +919,7 @@ def show_wash_sale(w: dict, selling: bool) -> None:
     sym, loss = w["symbol"], money(w["loss"])
     what = (f"this sells {sym} at an estimated loss of {loss}, and {w['buyer']} is told to buy {sym}" if selling else
             f"this buys {sym}, and {w['seller']} is told to sell it at an estimated loss of {loss}")
-    effect = ("Because the buy is in a Roth, that loss could be gone for good: it can't be deducted, and it isn't added to the "
+    effect = ("Because the buy is in an IRA, that loss could be gone for good: it can't be deducted, and it isn't added to the "
               "cost of the new shares." if w["roth"] else
               "You couldn't deduct that loss now: it would be added to the cost of the new shares instead.")
     text = (f"**Possible wash sale:** {what}. {effect} The rule covers buys within 30 days before or after the sale. "
@@ -936,7 +942,7 @@ def show_wash_sale_placed(w: dict) -> str:
         return f"Sold {on} in {w['other']}: could be a wash sale if that was at a loss."
     what = (f"this buys {sym}, and you sold it at a loss of {money(w['loss'])} {where}" if w["action"] == "BUY" else
             f"this sells {sym} at an estimated loss of {money(w['loss'])}, and you bought it {where}")
-    effect = ("Because the buy is in a Roth, some or all of that loss could be gone for good: it can't be deducted, and it isn't added "
+    effect = ("Because the buy is in an IRA, some or all of that loss could be gone for good: it can't be deducted, and it isn't added "
               "to the cost of the new shares." if w["roth"] else
               "You might not be able to deduct some or all of that loss now: it would be added to the cost of the new shares instead.")
     after = d + pd.Timedelta(days=31)
@@ -1028,7 +1034,7 @@ def _open_settings_link(slug: str) -> None:
 if st.query_params.get("go") in SETTINGS_LINKS:
     _open_settings_link(st.query_params["go"])
     del st.query_params["go"]
-TAB_LINKS = {"tab-rebalance": "Rebalance", "tab-activity": "Activity", "tab-targets": "Targets"}
+TAB_LINKS = {"tab-holdings": "Holdings", "tab-rebalance": "Rebalance", "tab-activity": "Activity", "tab-targets": "Targets"}
 if st.query_params.get("go") in TAB_LINKS:  # the same fallback for links to a main tab
     st.session_state["_start_tab"] = TAB_LINKS[st.query_params["go"]]
     del st.query_params["go"]
@@ -1119,10 +1125,10 @@ def setup_steps() -> list[dict]:
              done=not accounts.empty and pend.empty and db.get_setting("accounts_checked", "1") != "0",
              next=(f"Choose an account for the {len(pend)} imported holding(s) waiting in "
                    "[⚙️ Settings > Accounts](?go=settings-accounts--pending)." if len(pend) else
-                   f"Make sure each account's name and type (Roth or Taxable) are right in {acc_link}. "
+                   f"Make sure each account's name and type (Taxable, Traditional IRA or Roth) are right in {acc_link}. "
                    "Types from an import are guessed from the name."),
-             done_text=f"Your accounts are checked. Change a name or type (Roth or Taxable) any time in {acc_link}.",
-             later_text="After your first import, check each account's name and type (Roth or Taxable) in "
+             done_text=f"Your accounts are checked. Change a name or type any time in {acc_link}.",
+             later_text="After your first import, check each account's name and type (Taxable, Traditional IRA or Roth) in "
                         f"{acc_link}, and choose an account for any holdings left waiting."),
         dict(key="groups", label="Assign groups", done=len(h) > 0 and not need_groups, optional=False,
              next=f"Give your {len(need_groups)} ungrouped ticker(s) a group in [⚙️ Settings > Groups](?go=settings-groups). "
@@ -1135,7 +1141,7 @@ def setup_steps() -> list[dict]:
                   + " on the [Targets tab](?go=tab-targets).",
              done_text="Every account has targets that add up to 100%. Adjust them on the [Targets tab](?go=tab-targets).",
              later_text="Set target percentages that add up to 100% for each account on the [Targets tab](?go=tab-targets)."),
-        dict(key="activity", label="Add activity (optional)", done=not activity.entries().empty, optional=True, next="",
+        dict(key="activity", label="Add activity (optional)", done=activity.any_entries(), optional=True, next="",
              done_text="Your deposits, withdrawals, dividends and trades are on the [Activity tab](?go=tab-activity).",
              later_text="Record deposits, withdrawals, dividends and trades on the [Activity tab](?go=tab-activity), or import them in "
                         "[⚙️ Settings > Import](?go=settings-import). Then the Value over time graph can show what your investments did "
@@ -1175,7 +1181,7 @@ def _settings_nav_css() -> None:
 def _settings_accounts() -> None:
     st.subheader("Accounts")
     st.caption(
-        "Tax type labels every trade as Taxable or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
+        "Tax type labels every trade as Taxable, Traditional or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
         "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: it isn't "
         "counted in balances or targets; choose how much to put in under Cash to add in the sidebar."
     )
@@ -1183,6 +1189,7 @@ def _settings_accounts() -> None:
         st.warning("**Add an account to get started.** Type its name in the empty row below, then pick its tax type.")
     a_df = accounts.copy()
     a_df["excluded"] = a_df["excluded"].astype(bool)
+    a_df["whole_shares"] = a_df["whole_shares"].astype(bool)
     a_df["goal_date"] = pd.to_datetime(a_df["goal_date"], errors="coerce")
     def _check_accts(e: pd.DataFrame) -> str | None:
         if _blank(e["name"]).any():
@@ -1202,14 +1209,18 @@ def _settings_accounts() -> None:
             confirm_deletes="Delete {n} account(s)? Their holdings are deleted too. This can't be undone "
                             "(except from a backup in [⚙️ Settings > Backup](?go=settings-backup)).",
             num_rows="dynamic", hide_index=True, width="stretch",
-            column_order=["name", "number", "tax_type", "excluded", "cash"],
+            column_order=["name", "number", "tax_type", "excluded", "whole_shares", "cash"],
             column_config={
                 "name": st.column_config.TextColumn("Name", required=True),
                 "number": st.column_config.TextColumn("Last 4", help="Last 4 digits of the account number. Optional: "
                                                        "it helps imports match rows to this account."),
-                "tax_type": st.column_config.SelectboxColumn("Tax type", options=["taxable", "roth"], required=True, default="taxable"),
+                "tax_type": st.column_config.SelectboxColumn("Tax type", options=list(db.TAX_TYPES), required=True, default="taxable",
+                                                                  help="Traditional is for a Traditional, rollover or other pre-tax IRA."),
                 "excluded": st.column_config.CheckboxColumn("Not rebalanced", default=False,
                                                          help="Never rebalanced: no targets, trades or Cash to add."),
+                "whole_shares": st.column_config.CheckboxColumn("Whole shares", default=False,
+                                                                help="For a broker without fractional shares: suggested trades are in whole shares. "
+                                                                     "Coins can still be split."),
                 "cash": st.column_config.NumberColumn("Cash", min_value=0.0, format="dollar", default=0.0),
             },
         )
@@ -1315,7 +1326,7 @@ def _pending_panel() -> None:
         with top.popover("＋ New account"):
             with st.form("pending_new_acct", clear_on_submit=True, border=False):
                 nm = st.text_input("Account name")
-                tt = st.selectbox("Type", ["taxable", "roth"], format_func=str.title)
+                tt = st.selectbox("Type", list(db.TAX_TYPES), format_func=str.title)
                 l4 = st.text_input("Last 4 (optional)", max_chars=4)
                 if st.form_submit_button("Add account", type="primary"):
                     taken = {str(n).strip().lower() for n in db.accounts_df()["name"]}
@@ -1399,7 +1410,7 @@ def _pending_panel() -> None:
         final_new = {}
         if used_new:
             st.markdown(f"**{'Account' if len(used_new) == 1 else 'Accounts'} to create**")
-            st.caption("Check each name and type (Roth or Taxable). The type is guessed from the name; trades are labeled by it.")
+            st.caption("Check each name and type (Taxable, Traditional IRA or Roth). The type is guessed from the name; trades are labeled by it.")
             nd = pd.DataFrame([{"key": k, "name": typed.get(k, {}).get("name", new[k]["name"]), "number": new[k]["number"],
                                 "tax_type": typed.get(k, {}).get("tax_type", new[k]["tax_type"])} for k in used_new])
             nsig = abs(hash(tuple(used_new))) % 10**8
@@ -1408,7 +1419,7 @@ def _pending_panel() -> None:
                 disabled=["number"],
                 column_config={"name": st.column_config.TextColumn("Account name"),
                                "number": st.column_config.TextColumn("Last 4"),
-                               "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True)})
+                               "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), required=True)})
             for k, nm, num, tt in zip(nd["key"], ned["name"], ned["number"], ned["tax_type"]):
                 nm = "" if nm is None or (isinstance(nm, float) and pd.isna(nm)) else str(nm)
                 typed[k] = {"name": nm, "tax_type": tt}
@@ -1679,7 +1690,7 @@ def _settings_import_file() -> None:
             made_ed = None
             if to_make is not None and len(to_make):
                 st.info(f"**These {len(to_make)} account(s) will be created from the file.** Check the names "
-                        "and types (Roth or Taxable); you can change them later in Settings > Accounts."
+                        "and types (Taxable, Traditional IRA or Roth); you can change them later in Settings > Accounts."
                         + (" Accounts with no last 4 are matched by name, so if you rename one, later imports "
                            "that use the file's name won't find it." if to_make["number"].isna().any() else ""))
                 made_ed = st.data_editor(
@@ -1687,8 +1698,8 @@ def _settings_import_file() -> None:
                     key=f"imp_newacct_{st.session_state.get('upload_n', 0)}", disabled=["number"],
                     column_config={"name": st.column_config.TextColumn("Account name", required=True),
                                    "number": st.column_config.TextColumn("Last 4"),
-                                   "tax_type": st.column_config.SelectboxColumn("Type", options=["taxable", "roth"], required=True,
-                                                    help="Roth or Taxable. Guessed from the name; trades are labeled by it.")})
+                                   "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), required=True,
+                                                    help="Taxable, Traditional IRA or Roth. Guessed from the name; trades are labeled by it.")})
                 parsed["account_id"], acct_warns = pd.Series([None] * len(parsed), index=parsed.index, dtype=object), []
             else:
                 parsed["account_id"], acct_warns = resolve_accounts(parsed, db.accounts_df(), None, links=db.links())
@@ -1849,7 +1860,7 @@ def _settings_market() -> None:
               help="Turn off to stop every Yahoo call: Refresh prices, sector data and Suggest groups' lookups.")
     st.checkbox("Refresh prices when the app starts, and on each new day", key=_cfg_widget_value("auto_refresh_prices", _flag("auto_refresh_prices")),
                 on_change=_save_cfg, args=("auto_refresh_prices", "bool"),
-                help="If you leave the app open overnight, prices are refreshed the first time you use it the next day.")
+                help="If you leave the app open overnight, prices are refreshed after midnight, and again the first time you use it that day.")
     st.number_input("Refresh sector data automatically when it's older than (days, 0 = never)",
                     min_value=0, max_value=365, step=1,
                     key=_cfg_widget_value("sector_auto_days", int(db.get_setting("sector_auto_days", "30"))),
@@ -1863,9 +1874,7 @@ def _settings_market() -> None:
                   "Gets sector data from Yahoo Finance for every stock and fund you hold, including ones "
                   "showing as Unknown.")
     if _sector_clicked:
-        _hold = db.holdings_df()
-        _syms = sorted(set(_hold.loc[~_hold["group"].isin(sectors.NON_STOCK_GROUPS) & ~_hold["symbol"].map(is_coin),
-                                     "symbol"]))
+        _syms = sectors.looked_up(db.holdings_df())
         with st.spinner(f"Getting sector data for {len(_syms)} ticker(s)..."):
             res = sectors.refresh(_syms)
         if res["error"]:
@@ -1875,7 +1884,7 @@ def _settings_market() -> None:
                        + ", ".join(res["missing"]) + ". They show as Unknown.")
         else:
             st.success(f"Updated sector data for {res['updated']} ticker(s).")
-    _sts = sectors.last_updated()
+    _sts = sectors.last_updated(sectors.looked_up(db.holdings_df()))
     if _sts:
         _t = pd.Timestamp(_sts)
         sc2.caption(f"Sector data as of {_t:%b} {_t.day}, {_t.hour % 12 or 12}:{_t:%M} {_t:%p}.")
@@ -2155,7 +2164,7 @@ def _settings_about() -> None:
             st.markdown(_changes)
     file("Changelog", "CHANGELOG.md")
     data, app = os.path.abspath(db.db_path()), str(APP_DIR)
-    _sec = sectors.last_updated()
+    _sec = sectors.last_updated(sectors.looked_up(db.holdings_df()))
     if _sec:
         _sec = _day(f"{pd.Timestamp(_sec):%Y-%m-%d}")
     market = [prices_as_of(), f"Sector data: {_sec or 'none yet'}",
@@ -2240,11 +2249,17 @@ if _r:
     excluded = accounts[accounts["excluded"] == 1]
 
 
+st.session_state["_page_day"] = f"{pd.Timestamp.now():%Y-%m-%d}"
+
+
 @st.fragment(run_every=60)
 def _watch_folder() -> None:
     r = autoimport.check_all()
     if r:
         _report_import(r)
+        st.rerun(scope="app")
+    if st.session_state["_page_day"] != f"{pd.Timestamp.now():%Y-%m-%d}":  # past midnight: refresh prices and save the new day's value
+        st.session_state["_new_day"] = True
         st.rerun(scope="app")
 
 
@@ -2267,8 +2282,10 @@ def price_notes(res: dict) -> list[str]:
 
 
 with st.sidebar:
-    if use_internet and _flag("auto_refresh_prices") and st.session_state.get("auto_refreshed") != f"{pd.Timestamp.now():%Y-%m-%d}":
-        st.session_state["auto_refreshed"] = f"{pd.Timestamp.now():%Y-%m-%d}"  # again on a new day, or it would be saved with old prices
+    # On a new day too, or it would be saved with old prices: by itself after midnight, and again when the app is first used that day.
+    _refresh_key = (f"{pd.Timestamp.now():%Y-%m-%d}", not st.session_state.pop("_new_day", False))
+    if use_internet and _flag("auto_refresh_prices") and st.session_state.get("auto_refreshed") != _refresh_key:
+        st.session_state["auto_refreshed"] = _refresh_key
         with st.spinner("Refreshing prices..."):
             res = refresh_prices()
         if res["error"]:
@@ -2481,6 +2498,7 @@ tab_over, tab_sect, tab_hold, tab_act, tab_dash, tab_targets = st.tabs(
 COMBINED_LABEL = "All accounts (combined targets)"
 
 holdings = db.holdings_df()
+all_activity = activity.entries()  # read once for every tab
 # Value over time: save today's value of every account (the latest values of the day win; unchanged reruns write nothing)
 _snap = summary.snapshot_rows(summary.account_summary(accounts, holdings)) if len(accounts) else []
 _today = f"{pd.Timestamp.now():%Y-%m-%d}"
@@ -2549,6 +2567,9 @@ with tab_dash:
             if changes and any(0.005 <= abs(v) < min_trade - 0.005 for v in planned.values()):
                 why += f" Trades under your {money(min_trade)} minimum are folded into the bigger ones."
             trades = symbol_trades(changes, h, account=a.name, tax_type=a.tax_type, preferred=pref, min_trade=min_trade)
+            if a.whole_shares and len(trades):
+                trades = whole_share_trades(trades, h, cash_in=float(deposits.get(a.id, 0.0)), min_trade=min_trade, exempt=is_coin)
+                why += " Trades are in whole shares, so some cash can be left over."
             changes = changes or planned
         per_acct[a.id] = dict(no_price=no_price, changes=changes, why=why, trades=trades,
                               a=a, h=h, cur=cur, tg=tg, pref=pref, ignored=ignored,
@@ -2612,7 +2633,7 @@ with tab_dash:
         if picked_id not in (None, a.id):
             continue
         with st.container(border=True, key=f"dsec_acct_{a.id}"):
-            tax = "Roth" if a.tax_type == "roth" else "Taxable"
+            tax = TAX_LABEL.get(a.tax_type, "Taxable")
             value = float(cur.sum())
             state = ""  # where the account is now, before any trades
             if v["no_price"]:
@@ -2666,7 +2687,11 @@ with tab_dash:
                     st.caption("The → columns show where each line is now and where it would land if you place every suggested trade below.")
             st.markdown(f"**Suggestion:** {why}".replace("$", "\\$"))
             if mode == "deposits" and value > 0:
-                show_cash_needed(a, cur, tg, threshold)
+                line_prices = None
+                if a.whole_shares:
+                    _price = dict(zip(h["symbol"], h["price"]))
+                    line_prices = {k: _price.get(s) if s and not is_coin(s) else None for k, s in ((k, buy_pick(k, h, v["pref"])) for k in tg)}
+                show_cash_needed(a, cur, tg, threshold, line_prices)
             if a.target_by == "ticker" and len(trades):
                 # trades were planned per ticker; show each ticker's real group
                 trades["Group"] = trades["Symbol"].map(lambda x: sym_group.get(x, UNASSIGNED))
@@ -2682,13 +2707,13 @@ with tab_dash:
             if any(a.name in (w["seller"], w["buyer"]) for w in wash) or any(a.name == w["account"] for w in wash_placed):
                 st.caption(WASH_LIMITS)
             if len(trades):
-                show_trades(trades, show_gain=a.tax_type != "roth")  # gains only matter in taxable accounts
+                show_trades(trades, show_gain=a.tax_type == "taxable")  # gains only matter in taxable accounts
                 buys = trades.loc[trades["Amount ($)"] > 0, "Amount ($)"].sum()
                 sells = abs(trades.loc[trades["Amount ($)"] < 0, "Amount ($)"].sum())
                 st.caption(amount_note(f"Buys {{{{{money(buys)}}}}} · Sells {{{{{money(sells)}}}}}"), unsafe_allow_html=True)
                 all_trades.append(trades)
             elif changes:
-                st.caption("All suggested trades are below your minimum trade size.")
+                st.caption("All suggested trades are below your minimum trade size" + (" or one whole share." if a.whole_shares else "."))
 
     if all_trades:
         combined_trades = pd.concat(all_trades, ignore_index=True)
@@ -3019,7 +3044,7 @@ def _activity_tab() -> None:
     ids = dict(zip(accounts["name"], accounts["id"].astype(int)))
     names = {v: k for k, v in ids.items()}
     acct_id, _all_names = picked_id, list(ids)
-    acts = activity.entries(acct_id)
+    acts = all_activity if acct_id is None else all_activity[all_activity["account_id"] == acct_id]
     acts = acts[acts["account_id"].isin(names)].reset_index(drop=True)  # a deleted account's entries only count in the graph
     st.caption("Money you add, take out or earn, and trades and fees. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
                "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them. "
@@ -3054,11 +3079,12 @@ def _activity_tab() -> None:
         text = f"<span class='dim'>{year_pick}: Realized gain </span>" + (f"<b>{colored_change(summary.signed(gain))}</b>" if gain is not None else "<span class='dim'>not known</span>")
         if acct_id is None and gain is not None:  # only the taxable part matters for taxes
             tax = acts["account_id"].map(dict(zip(accounts["id"], accounts["tax_type"])))
-            parts = {label: activity.realized(acts[tax == key], year)[0] for key, label in (("taxable", "taxable"), ("roth", "Roth"))}
-            if all(v is not None for v in parts.values()):
+            parts = {label: activity.realized(acts[tax == key], year)[0] for key, label in (("taxable", "taxable"), ("traditional", "Traditional"), ("roth", "Roth"))}
+            parts = {k: v for k, v in parts.items() if v is not None}
+            if len(parts) > 1:
                 text += amount_note(" (" + ", ".join(f"{k} {{{{{summary.signed(v)}}}}}" for k, v in parts.items()) + ")")
             else:
-                text += amount_note(f" ({next(k for k, v in parts.items() if v is not None)})")
+                text += amount_note(f" ({next(iter(parts))})")
         if unknown:
             text += amount_note(f" · {unknown} sell{'s' if unknown > 1 else ''} with no realized gain")
         st.markdown(text.replace("$", r"\$").replace(r"\\$", r"\$"), unsafe_allow_html=True)

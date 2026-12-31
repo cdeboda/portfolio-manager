@@ -39,6 +39,11 @@ TEMPLATE = ("date,account,last_4,type,symbol,shares,price,amount,realized_gain,n
 
 
 # ---------- reading and saving ----------
+def any_entries() -> bool:
+    with db.connect() as c:
+        return c.execute("SELECT 1 FROM activity WHERE hidden = 0 LIMIT 1").fetchone() is not None
+
+
 def entries(account_id: int | None = None) -> pd.DataFrame:
     """Saved activity, newest first, with the day each one counts from (`counts`, None while it waits)."""
     with db.connect() as c:
@@ -496,7 +501,7 @@ def _parse_amount(text: str) -> float | None:
     s = re.sub(r"[$,\s]", "", text).replace("\u2212", "-")
     if s.startswith("(") and s.endswith(")"):
         s = "-" + s[1:-1]
-    return float(s) if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)", s) else None
+    return float(s) if re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,2})?", s) else None  # 8.2e-05 is how a tiny coin amount can be written
 
 
 def _alike(a: dict, b: dict) -> bool:
@@ -642,7 +647,9 @@ def replace_repeats(entry_ids: list[int]) -> None:
                 new["counts_day"] = None
             c.execute("UPDATE activity SET day=:day, amount=:amount, symbol=:symbol, note=:note, shares=:shares, gain=:gain, "
                       "file_key=:file_key, counts_day=:counts_day WHERE id=:id", new)
-            c.execute("UPDATE activity SET hidden = 1 WHERE id = ?", (r["id"],))
+            changed = {k: v for k, v in new.items() if v != old.get(k)}
+            undo = dict(id=old["id"], was={k: old[k] for k in changed}, now=changed)
+            c.execute("UPDATE activity SET hidden = 1, undo = ? WHERE id = ?", (json.dumps(undo), r["id"]))
 
 
 def answer_repeats(entry_ids: list[int], same: bool) -> None:
@@ -705,13 +712,20 @@ def last_import() -> dict | None:
         r = c.execute("SELECT * FROM activity_imports ORDER BY batch DESC LIMIT 1").fetchone()
         if r is None:
             return None
-        added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL AND hidden != 1 GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
+        added = c.execute("SELECT batch, COUNT(*) AS n FROM activity WHERE batch IS NOT NULL AND (hidden != 1 OR undo IS NOT NULL) GROUP BY batch ORDER BY batch DESC LIMIT 1").fetchone()
     return {**dict(r), "added_batch": added["batch"] if added else None, "added": added["n"] if added else 0}
 
 
 def undo_import(batch: str) -> int:
-    """Take out everything one import added. The file isn't read again until it changes."""
+    """Take out everything one import added, and put back what it replaced in saved entries (see replace_repeats), except
+    what was changed again since. The file isn't read again until it changes."""
     with db.connect() as c:
+        for r in c.execute("SELECT undo FROM activity WHERE batch = ? AND undo IS NOT NULL ORDER BY id DESC", (batch,)).fetchall():
+            u = json.loads(r["undo"])
+            saved = c.execute("SELECT * FROM activity WHERE id = ?", (u["id"],)).fetchone()
+            for k in ("day", "amount", "symbol", "note", "shares", "gain", "file_key", "counts_day"):
+                if saved is not None and k in u["was"] and saved[k] == u["now"][k]:
+                    c.execute(f"UPDATE activity SET {k} = ? WHERE id = ?", (u["was"][k], u["id"]))
         c.execute("UPDATE activity_imports SET read = 0 WHERE batch = ?", (batch,))
         return c.execute("DELETE FROM activity WHERE batch = ?", (batch,)).rowcount
 

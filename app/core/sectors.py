@@ -7,12 +7,13 @@ their own rows. Data comes from Yahoo Finance and is saved in the database, refr
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 import pandas as pd
 
 from . import db
-from .classify import is_coin, yf_setup
+from .classify import is_coin, yahoo_ids, yf_setup
 
 SECTOR_NAMES = {
     # Yahoo fund sector keys
@@ -48,11 +49,23 @@ def load_weights() -> dict[str, dict[str, float]]:
     return {r["symbol"]: json.loads(r["weights"]) for r in rows}
 
 
-def last_updated() -> str | None:
+def updated() -> dict[str, str]:
+    """{ticker: when its sector data was saved}"""
     _ensure_table()
     with db.connect() as c:
-        r = c.execute("SELECT MAX(updated_at) AS t FROM sector_data").fetchone()
-    return r["t"] if r and r["t"] else None
+        return {r["symbol"]: r["updated_at"] for r in c.execute("SELECT symbol, updated_at FROM sector_data")}
+
+
+def last_updated(symbols: list[str]) -> str | None:
+    """How old the data of these tickers is: the oldest one's date, as each is looked up on its own. None without any."""
+    have = updated()
+    return min((have[s] for s in symbols if s in have), default=None)
+
+
+def stale(symbols: list[str], days: int, now: datetime | None = None) -> list[str]:
+    """The ones of these tickers whose saved data is more than `days` days old. 0 is never."""
+    have, now = updated(), now or datetime.now()
+    return [s for s in symbols if days > 0 and s in have and (now - datetime.fromisoformat(have[s])).total_seconds() > days * 86400]
 
 
 def save_weights(symbol: str, weights: dict[str, float]) -> None:
@@ -95,11 +108,15 @@ def weights_from_yahoo(info: dict, sector_weightings: dict | None, asset_classes
 
 
 def _fetch_yahoo(yf, symbol: str) -> dict[str, float] | None:
-    try:
-        t = yf.Ticker(symbol)
-        info = t.info or {}
-    except Exception:  # noqa: BLE001
-        return None
+    t, info = None, {}
+    for i in yahoo_ids(symbol):
+        try:
+            t = yf.Ticker(i)
+            info = t.info or {}
+        except Exception:  # noqa: BLE001
+            info = {}
+        if info.get("quoteType"):
+            break
     if not info.get("quoteType"):  # Yahoo sent nothing useful (often rate limiting): try again later
         return None
     sw = ac = None
@@ -122,8 +139,9 @@ def refresh(symbols: list[str], fetch=None) -> dict:
                     "error": "The Yahoo Finance library is missing. Download the full app zip again to get it."}
         fetch = lambda s: _fetch_yahoo(yf, s)  # noqa: E731
     updated, missing = 0, []
-    for s in symbols:
-        w = fetch(s)
+    with ThreadPoolExecutor(8) as pool:  # one or two requests each: a few at a time
+        found = list(pool.map(fetch, symbols))
+    for s, w in zip(symbols, found):
         if w is None:  # offline / error: keep whatever was saved before
             missing.append(s)
             continue
@@ -137,14 +155,18 @@ def refresh(symbols: list[str], fetch=None) -> dict:
     return {"updated": updated, "total": len(symbols), "missing": missing, "error": err}
 
 
+def looked_up(holdings: pd.DataFrame) -> list[str]:
+    """The tickers whose sectors come from Yahoo: not a bond, cash, crypto or commodity holding."""
+    return sorted(set(holdings.loc[~holdings["group"].isin(NON_STOCK_GROUPS) & ~holdings["symbol"].map(is_coin), "symbol"]))
+
+
 def symbols_needing_data(holdings: pd.DataFrame, include_empty: bool = False) -> list[str]:
-    """Tickers that need Yahoo data: not a bond/cash/crypto/commodity holding, nothing saved yet.
+    """Tickers that need Yahoo data (see looked_up) with nothing saved yet.
 
     With include_empty, also tickers Yahoo had no sector data for last time (they show as Unknown).
     """
     saved = load_weights()
-    need = holdings[~holdings["group"].isin(NON_STOCK_GROUPS) & ~holdings["symbol"].map(is_coin)]["symbol"]
-    return sorted(s for s in set(need) if s not in saved or (include_empty and not saved[s]))
+    return sorted(s for s in looked_up(holdings) if s not in saved or (include_empty and not saved[s]))
 
 
 def exposure(holdings: pd.DataFrame, weights: dict[str, dict[str, float]]) -> pd.DataFrame:

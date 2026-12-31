@@ -47,8 +47,11 @@ def _settings(get, data: str) -> dict:
 
 
 def guess_tax_type(name: str | None) -> str:
-    """Roth if the account's name says so, otherwise Taxable (the user checks it in Settings > Accounts)."""
-    return "roth" if "roth" in str(name or "").lower() else "taxable"
+    """Roth or Traditional IRA if the account's name says so, otherwise Taxable (the user checks it in Settings > Accounts)."""
+    s = str(name or "").lower()
+    if "roth" in s:
+        return "roth"
+    return "traditional" if re.search(r"\b(traditional|rollover)\b|\bira$", s.strip()) else "taxable"
 
 
 def label_parts(label) -> tuple[str | None, str | None]:
@@ -413,7 +416,7 @@ def check(force: bool = False) -> dict | None:
     msg += "."
     if created:
         msg += (f" Created {len(created)} account(s) from the file: {', '.join(created)}. Check each one's type "
-                "(Roth or Taxable) in [Settings > Accounts](?go=settings-accounts).")
+                "(Taxable, Traditional IRA or Roth) in [Settings > Accounts](?go=settings-accounts).")
     db.set_setting("auto_import_summary", msg)
     gone = _left_out(f, {int(i) for i in matched["account_id"].unique()}, names)
     return {"file": str(f), "ok": bool(len(matched)), "message": msg, "warnings": gone + warns + acct_warns}

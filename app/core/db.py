@@ -27,7 +27,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     goal_name   TEXT,
     goal_amount REAL,
     goal_date   TEXT,
-    target_by   TEXT NOT NULL DEFAULT 'group'   -- 'group' or 'ticker'
+    target_by   TEXT NOT NULL DEFAULT 'group',  -- 'group' or 'ticker'
+    tax_deferred INTEGER NOT NULL DEFAULT 0,    -- 1: a Traditional IRA (see _tax_columns)
+    whole_shares INTEGER NOT NULL DEFAULT 0     -- 1: suggested trades are in whole shares
 );
 CREATE TABLE IF NOT EXISTS holdings (
     id         INTEGER PRIMARY KEY,
@@ -94,7 +96,8 @@ CREATE TABLE IF NOT EXISTS activity (   -- money moved in or out, earnings, trad
     file_key   TEXT,                       -- how the file had it, so editing it doesn't bring it back
     hidden     INTEGER NOT NULL DEFAULT 0, -- an imported entry that was deleted (2: it may repeat one and waits for an answer)
     shares     REAL,                       -- buys and sells
-    gain       REAL                        -- a sell's realized gain; empty when it isn't known
+    gain       REAL,                       -- a sell's realized gain; empty when it isn't known
+    undo       TEXT                        -- what it replaced in a saved entry (JSON) so that undoing the import can put it back
 );
 CREATE TABLE IF NOT EXISTS activity_imports (
     batch    TEXT PRIMARY KEY,             -- date and time
@@ -202,10 +205,15 @@ def _migrate(c) -> None:
     cols = {r["name"] for r in c.execute("PRAGMA table_info(accounts)")}
     if "target_by" not in cols:
         c.execute("ALTER TABLE accounts ADD COLUMN target_by TEXT NOT NULL DEFAULT 'group'")
+    for col in ("tax_deferred", "whole_shares"):  # new in 1.19.0
+        if col not in cols:
+            c.execute(f"ALTER TABLE accounts ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
     cols = {r["name"] for r in c.execute("PRAGMA table_info(activity)")}
     for col in ("shares", "gain"):  # new in 1.14.0
         if col not in cols:
             c.execute(f"ALTER TABLE activity ADD COLUMN {col} REAL")
+    if "undo" not in cols:  # new in 1.19.0
+        c.execute("ALTER TABLE activity ADD COLUMN undo TEXT")
     # Older versions imported a CASH row as a ticker. Move it into the account's cash (totals stay the same).
     q = ",".join("?" * len(CASH_SYMBOLS))
     for r in c.execute(
@@ -287,9 +295,22 @@ def set_setting(key: str, value) -> None:
 
 # ---------- accounts ----------
 
+TAX_TYPES = ("taxable", "traditional", "roth")
+
+
+def _tax_columns(tax_type) -> tuple[str, int]:
+    """How a tax type is saved: (tax_type, tax_deferred). The table's tax_type only allows taxable and roth, so a Traditional
+    IRA is saved as roth (no tax on its trades either) with tax_deferred on. Changing that rule would mean rebuilding the table
+    that every holding hangs on, and this way an older version still opens the database."""
+    return ("roth", 1) if tax_type == "traditional" else (tax_type if tax_type in TAX_TYPES else "taxable", 0)
+
+
 def accounts_df() -> pd.DataFrame:
+    """Every account. tax_type is one of TAX_TYPES."""
     with connect() as c:
-        return pd.read_sql_query("SELECT * FROM accounts ORDER BY excluded, id", c)
+        df = pd.read_sql_query("SELECT * FROM accounts ORDER BY excluded, id", c)
+    df["tax_type"] = df["tax_type"].mask((df["tax_type"] == "roth") & (df["tax_deferred"] == 1), "traditional")
+    return df.drop(columns="tax_deferred")
 
 
 def save_accounts(df: pd.DataFrame) -> None:
@@ -308,7 +329,7 @@ def save_accounts(df: pd.DataFrame) -> None:
             vals = (
                 name,
                 (str(r["number"]).strip() or None) if pd.notna(r.get("number")) else None,
-                r.get("tax_type") if r.get("tax_type") in ("taxable", "roth") else "taxable",
+                *_tax_columns(r.get("tax_type")),
                 int(bool(r.get("excluded"))) if pd.notna(r.get("excluded")) else 0,
                 float(r["cash"]) if pd.notna(r.get("cash")) else 0.0,
                 r.get("goal_name") if pd.notna(r.get("goal_name")) else None,
@@ -317,7 +338,7 @@ def save_accounts(df: pd.DataFrame) -> None:
             )
             if pd.notna(r.get("id")):
                 c.execute(
-                    """UPDATE accounts SET name=?, number=?, tax_type=?, excluded=?, cash=?,
+                    """UPDATE accounts SET name=?, number=?, tax_type=?, tax_deferred=?, excluded=?, cash=?,
                        goal_name=?, goal_amount=?, goal_date=? WHERE id=?""",
                     (*vals, int(r["id"])),
                 )
@@ -325,11 +346,14 @@ def save_accounts(df: pd.DataFrame) -> None:
             else:
                 new_id = _new_account_id(c)
                 c.execute(
-                    """INSERT INTO accounts(id, name, number, tax_type, excluded, cash, goal_name, goal_amount, goal_date)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    """INSERT INTO accounts(id, name, number, tax_type, tax_deferred, excluded, cash, goal_name, goal_amount, goal_date)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
                     (new_id, *vals),
                 )
                 keep_ids.append(new_id)
+            if "whole_shares" in df.columns:
+                whole = r.get("whole_shares")
+                c.execute("UPDATE accounts SET whole_shares = ? WHERE id = ?", (int(pd.notna(whole) and bool(whole)), keep_ids[-1]))
         _note_account_ids(c)  # before deleting, so the deleted accounts' ids aren't used again
         q = ",".join("?" * len(keep_ids))
         c.execute(f"DELETE FROM accounts WHERE id NOT IN ({q})", keep_ids)
@@ -340,8 +364,8 @@ def add_account(name: str, number: str | None = None, tax_type: str = "taxable")
     """Create one account and return its id."""
     with connect() as c:
         new_id = _new_account_id(c)
-        c.execute("INSERT INTO accounts(id, name, number, tax_type, excluded, cash) VALUES (?,?,?,?,0,0)",
-                  (new_id, name.strip(), number or None, tax_type if tax_type in ("taxable", "roth") else "taxable"))
+        c.execute("INSERT INTO accounts(id, name, number, tax_type, tax_deferred, excluded, cash) VALUES (?,?,?,?,?,0,0)",
+                  (new_id, name.strip(), number or None, *_tax_columns(tax_type)))
         return new_id
 
 
@@ -840,9 +864,9 @@ def apply_pending_plan(dest: dict[int, int | str], new_accounts: dict[str, dict]
             if not any(v == key for v in dest.values()):
                 continue
             made[key] = _new_account_id(c)
-            c.execute("INSERT INTO accounts(id, name, number, tax_type, excluded, cash) VALUES (?,?,?,?,0,0)",
+            c.execute("INSERT INTO accounts(id, name, number, tax_type, tax_deferred, excluded, cash) VALUES (?,?,?,?,?,0,0)",
                       (made[key], a["name"].strip(), a.get("number") or None,
-                       a["tax_type"] if a.get("tax_type") in ("taxable", "roth") else "taxable"))
+                       *_tax_columns(a.get("tax_type"))))
         by_acct: dict[int, list[int]] = {}
         for rid, d in dest.items():
             if rid not in p.index:

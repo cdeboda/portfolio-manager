@@ -233,7 +233,11 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
         warnings.append(f"Skipped {int(junk_named.sum())} total, pending or note row(s).")
     if bad.any():
         warnings.append(f"Skipped {int(bad.sum())} row(s) without a symbol or share count.")
-    keep = ~junk & ~bad
+    shorted = ~junk & ~bad & ~is_cash & (df["shares"] < 0)
+    if shorted.any():
+        short = sorted(set(sym[shorted]))
+        warnings.append(f"Left out {', '.join(short[:8])}{' and more' if len(short) > 8 else ''}: a negative number of shares (a short position) can't be tracked here.")
+    keep = ~junk & ~bad & ~shorted
     return df[keep].reset_index(drop=True), warnings
 
 

@@ -16,7 +16,8 @@ import pandas as pd
 
 
 UNASSIGNED = "Unassigned"
-TAX_LABEL = {"taxable": "Taxable", "roth": "Roth"}
+TAX_LABEL = {"taxable": "Taxable", "traditional": "Traditional", "roth": "Roth"}
+IRAS = ("traditional", "roth")  # no tax on their trades, and a wash sale that ends in one loses the loss for good
 
 
 def current_by_group(holdings: pd.DataFrame) -> pd.Series:
@@ -208,7 +209,7 @@ def wash_sales(plans: list[tuple[str, str, pd.DataFrame]], exempt=lambda symbol:
     """Suggested sales at a loss in a taxable account whose ticker another account is told to buy.
 
     `plans` is (account, tax type, its symbol_trades). `exempt` says which tickers the rule doesn't cover (coins).
-    Returns symbol, loss (positive dollars), seller, buyer and roth (the buyer is a Roth) for each pair.
+    Returns symbol, loss (positive dollars), seller, buyer and roth (the buyer is a Roth or a Traditional IRA) for each pair.
     """
     out = []
     for seller, tax, sold in plans:
@@ -222,7 +223,7 @@ def wash_sales(plans: list[tuple[str, str, pd.DataFrame]], exempt=lambda symbol:
                 if buyer == seller or bought is None or bought.empty:
                     continue
                 if ((bought["Action"] == "BUY") & (bought["Symbol"] == sym)).any():
-                    out.append(dict(symbol=sym, loss=-float(gain), seller=seller, buyer=buyer, roth=buyer_tax == "roth"))
+                    out.append(dict(symbol=sym, loss=-float(gain), seller=seller, buyer=buyer, roth=buyer_tax in IRAS))
     return out
 
 
@@ -232,7 +233,7 @@ def wash_sales_placed(plans: list[tuple[str, str, pd.DataFrame]], placed: list[d
     `plans` is as in wash_sales. `placed` are those trades: account, tax, type (buy or sell), symbol, day, gain.
     Either the plan buys what a taxable account sold at a loss, or it sells at a loss what any account bought.
     One row per plan account, ticker and other account: symbol, action (BUY or SELL, in the plan), account, other, day
-    (the latest), loss (None when a sell doesn't say its gain, so it isn't known), and roth (the buyer is a Roth)."""
+    (the latest), loss (None when a sell doesn't say its gain, so it isn't known), and roth (the buyer is a Roth or a Traditional IRA)."""
     out: dict[tuple, dict] = {}
     for account, tax, trades in plans:
         for t in [] if trades is None or trades.empty else trades.to_dict("records"):
@@ -246,7 +247,7 @@ def wash_sales_placed(plans: list[tuple[str, str, pd.DataFrame]], placed: list[d
                 gain = p["gain"]
                 if t["Action"] == "BUY" and (p["tax"] != "taxable" or (gain is not None and gain >= 0)):
                     continue
-                roth = (tax if t["Action"] == "BUY" else p["tax"]) == "roth"
+                roth = (tax if t["Action"] == "BUY" else p["tax"]) in IRAS
                 x = out.setdefault((account, sym, t["Action"], p["account"]), dict(
                     symbol=sym, action=t["Action"], account=account, other=p["account"], day=p["day"], roth=roth,
                     loss=-float(est) if t["Action"] == "SELL" else None))
@@ -327,7 +328,7 @@ def symbol_trades(
 
     Buys go to the group's preferred ticker, else the account's largest holding in that group.
     Sells in a taxable account take the smallest gain per dollar first (losses before gains)
-    to keep realized gains low; Roth sells take the largest position first.
+    to keep realized gains low; sells in a Roth or Traditional IRA take the largest position first.
     """
     prices = dict(prices or {})
     for r in holdings.itertuples():
@@ -339,10 +340,7 @@ def symbol_trades(
             continue
         in_group = holdings[holdings["group"] == group]
         if amt > 0:
-            pick = preferred.get(group)
-            sym = pick if isinstance(pick, str) and pick else (  # none set: None, or NaN from the database
-                in_group.sort_values("value", ascending=False)["symbol"].iloc[0] if len(in_group) else None
-            )
+            sym = buy_pick(group, holdings, preferred)
             price = prices.get(sym) if sym else None
             rows.append(
                 _row(account, label, "BUY", sym or f"(pick a {group} fund)", group, amt, price, None,
@@ -364,8 +362,8 @@ def symbol_trades(
             whole = abs(take - r.value) < 0.005  # selling all of it: its exact shares, so nothing is left and it isn't too many
             shares = (float(r.shares) if whole and "shares" in lots else take / r.price) if r.price else None
             gain = (r.price - r.avg_cost) * shares if tax_type == "taxable" and pd.notna(r.avg_cost) and shares else None
-            if tax_type == "roth":
-                note = "Inside Roth: no tax on this sale."
+            if tax_type in IRAS:
+                note = "Inside Roth: no tax on this sale." if tax_type == "roth" else "Inside a Traditional IRA: no tax on this sale."
             elif gain is None:
                 note = "Taxable sale: add average cost to see the gain."
             elif gain >= 0:
@@ -375,6 +373,101 @@ def symbol_trades(
             rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note, shares if whole else None))
     cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
     return pd.DataFrame(rows, columns=cols)
+
+
+def buy_pick(group: str, holdings: pd.DataFrame, preferred: dict[str, str | None]) -> str | None:
+    """The ticker a buy in this group goes to: the preferred one, else the largest holding in it, else None."""
+    pick = preferred.get(group)
+    if isinstance(pick, str) and pick:  # none set: None, or NaN from the database
+        return pick
+    in_group = holdings[holdings["group"] == group]
+    return in_group.sort_values("value", ascending=False)["symbol"].iloc[0] if len(in_group) else None
+
+
+def whole_buys(buys: dict[str, float], prices: dict[str, float | None], budget: float, min_trade: float = 0.0) -> dict[str, float]:
+    """Buys as amounts of whole shares that together cost no more than `budget`. Those without a price in `prices` (coins, or
+    a ticker whose price isn't known) keep their amount.
+
+    Each is rounded down, then what's left buys one more share where the amount is furthest below the plan, if it's enough. One
+    that ends under `min_trade` is left out."""
+    planned = sum(buys.values())
+    scale = min(budget / planned, 1.0) if planned > 0 else 0.0
+    want = {g: v * scale for g, v in buys.items()}
+    out = {g: math.floor(v / prices[g] + 1e-9) * prices[g] if prices.get(g) else v for g, v in want.items()}
+    left = budget - sum(out.values())
+    for g in sorted(want, key=lambda g: out[g] - want[g]):
+        if prices.get(g) and want[g] - out[g] > 0.005 and prices[g] <= left + 0.005:
+            out[g] += prices[g]
+            left -= prices[g]
+    return {g: v for g, v in out.items() if v > 0.005 and v >= min_trade - 0.005}
+
+
+def whole_share_trades(trades: pd.DataFrame, holdings: pd.DataFrame, cash_in: float = 0.0, min_trade: float = 0.0,
+                       exempt=lambda symbol: False) -> pd.DataFrame:
+    """symbol_trades in whole shares, for a broker without fractional ones. `exempt` says which tickers can be split (coins).
+
+    Sells are rounded down, except one of a whole holding, and the buys never cost more than the sells and `cash_in` bring."""
+    if trades.empty:
+        return trades
+    held = dict(zip(holdings["symbol"], holdings["shares"].astype(float)))
+    rows = trades.to_dict("records")
+    for r in rows:
+        if r["Action"] != "SELL" or not r["Price"] or exempt(r["Symbol"]) or abs(r["Est. shares"] - held.get(r["Symbol"], 0.0)) < 1e-6:
+            continue
+        n = math.floor(r["Est. shares"] + 1e-6)
+        if n * r["Price"] < min_trade - 0.005:
+            n = 0  # too small now
+        if pd.notna(r["Est. gain ($)"]):
+            r["Est. gain ($)"] = round(r["Est. gain ($)"] * n / r["Est. shares"], 2)
+        r["Est. shares"], r["Amount ($)"] = float(n), -round(n * r["Price"], 2)
+    buys = {i: r for i, r in enumerate(rows) if r["Action"] == "BUY"}
+    # A price that isn't known is None, or NaN in a table that has others
+    prices = {i: None if exempt(r["Symbol"]) or not r["Price"] or pd.isna(r["Price"]) else float(r["Price"]) for i, r in buys.items()}
+    budget = max(cash_in, 0.0) - sum(r["Amount ($)"] for r in rows if r["Action"] == "SELL")
+    whole = whole_buys({i: r["Amount ($)"] for i, r in buys.items()}, prices, budget, min_trade)
+    for i, r in buys.items():
+        r["Amount ($)"] = round(whole.get(i, 0.0), 2)
+        if r["Price"] and pd.notna(r["Price"]):
+            r["Est. shares"] = round(whole.get(i, 0.0) / r["Price"], 0 if prices[i] else share_decimals(r["Price"]))
+    return pd.DataFrame([r for r in rows if abs(r["Amount ($)"]) >= 0.005], columns=trades.columns)
+
+
+def cash_that_works(current: pd.Series, targets: dict[str, float], threshold: float, start: float, min_trade: float = 0.0,
+                    prices: dict[str, float | None] | None = None) -> float:
+    """The cash_needed in_band amount, raised until the buys suggested for it really get every line within the threshold.
+
+    Splitting a small amount can leave buys under `min_trade`, which are folded into others, and with `prices` (by line) the
+    buys are in whole shares. More cash isn't always better, so amounts are tried upward, in cents, and the first that works
+    is narrowed down."""
+    if threshold <= 0:  # nothing short of the exact amount
+        return start
+    now = {g: float(v) for g, v in current.items()}
+
+    def works(cash: float) -> bool:
+        buys = fit_min_trade(plan_group_trades(current, targets, cash_in=cash, mode="deposits", threshold=threshold)[0], current, min_trade)
+        if prices is not None:
+            buys = whole_buys(buys, prices, cash, min_trade)
+        after = {g: now.get(g, 0.0) + round(buys.get(g, 0.0), 2) for g in {*now, *targets}}
+        total = sum(after.values())
+        return total > 0 and all(abs(v / total * 100 - targets.get(g, 0.0)) <= threshold for g, v in after.items())
+
+    def cents(x: float) -> float:
+        return math.ceil(x * 100 - 1e-6) / 100
+
+    low = high = cents(start)
+    step = max(min_trade / 4, 1.0)
+    for n in range(300):
+        if works(high):
+            break
+        low, high = high, cents(high + step if n < 60 else high * 1.05)
+    else:
+        return start
+    while high - low > 0.015:
+        mid = cents((low + high) / 2)
+        if mid >= high:
+            break
+        low, high = (low, mid) if works(mid) else (mid, high)
+    return high
 
 
 def _split_sale(values: list[float], amount: float, min_trade: float) -> list[float]:
@@ -408,7 +501,7 @@ def _split_sale(values: list[float], amount: float, min_trade: float) -> list[fl
 
 
 def _buy_note(tax_type: str, sym: str | None, price: float | None) -> str:
-    base = "Roth: future growth tax-free." if tax_type == "roth" else "Taxable account buy."
+    base = {"roth": "Roth: future growth tax-free.", "traditional": "Traditional IRA: taxed when you withdraw."}.get(tax_type, "Taxable account buy.")
     if sym and not price:
         base += " No price on file: enter the dollar amount instead of shares."
     return base

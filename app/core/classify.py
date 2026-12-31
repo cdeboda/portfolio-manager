@@ -220,15 +220,28 @@ def yf_setup():
     return yf
 
 
+def yahoo_ids(symbol: str) -> list[str]:
+    """How Yahoo may write a ticker. A share class has a dash there: BRK.B or BRK/B is BRK-B. A dot can also be an exchange,
+    as in BP.L, so the ticker itself is tried too."""
+    s = symbol.upper()
+    m = re.fullmatch(r"([A-Z]{1,5})[./ ]([A-Z])", s)
+    return [f"{m[1]}-{m[2]}", *([s] if "." in s else [])] if m else [s]
+
+
 def _yahoo_info(symbol: str) -> dict | None:
     """Fetch Yahoo Finance's profile for one ticker. Returns None when offline or not found."""
     yf = yf_setup()
     if yf is None:
         return None
-    try:
-        return yf.Ticker(symbol).info or None
-    except Exception:  # noqa: BLE001
-        return None
+    ids = yahoo_ids(symbol)
+    for i in ids:
+        try:
+            info = yf.Ticker(i).info or None
+        except Exception:  # noqa: BLE001
+            continue
+        if info and (info.get("quoteType") or i == ids[-1]):
+            return info
+    return None
 
 
 def _quote(info: dict | None) -> float | None:

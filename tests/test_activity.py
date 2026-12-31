@@ -792,3 +792,28 @@ def test_coins_moved_in_count_as_a_gain_only_after_the_transfer(app):
     _load("2026-01-02,Brokerage,deposit,LTC,10,80,,\n")            # $800 of coins, worth $850 the day after
     rows = [("2026-01-01", 1, 1000), ("2026-01-02", 1, 1800), ("2026-01-03", 1, 1850)]
     assert line(rows) == ([1800, 1800, 1850], 2.78)
+
+
+def test_undoing_an_import_puts_back_what_it_replaced(app):
+    keep = ["day", "amount", "symbol", "note", "shares", "gain", "file_key", "counts_day"]
+    activity.add("2026-02-05", 1, "deposit", 500, note="mine")
+    before = activity.entries()[keep].astype(object).where(lambda x: x.notna(), None).to_dict("records")
+    _load("2026-02-06,Brokerage,deposit,LTC,6,80,,\n")
+    activity.replace_repeats([activity.repeats()[0]["id"]])
+    last = activity.last_import()
+    assert last["added"] == 1  # so Undo is offered
+    activity.undo_import(last["added_batch"])
+    assert activity.entries()[keep].astype(object).where(lambda x: x.notna(), None).to_dict("records") == before
+    _load("2026-02-06,Brokerage,deposit,LTC,6,80,,\n")
+    activity.replace_repeats([activity.repeats()[0]["id"]])
+    with db.connect() as c:
+        c.execute("UPDATE activity SET amount = 490 WHERE hidden = 0")  # changed by hand since: that stays
+    activity.undo_import(activity.last_import()["added_batch"])
+    e, = activity.entries().to_dict("records")
+    assert (e["day"], e["amount"], e["symbol"]) == ("2026-02-05", 490, None)
+
+
+def test_a_tiny_coin_amount_can_be_in_scientific_notation(app):
+    _load("2026-01-05,Brokerage,deposit,BTC,8.2e-05,90000,,\n")
+    assert activity.entries()["shares"].tolist() == [8.2e-05]
+    assert activity._parse_amount("1E3") == 1000 and activity._parse_amount("e5") is None and activity._parse_amount("1e") is None

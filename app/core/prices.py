@@ -7,7 +7,7 @@ from . import db
 import json
 import math
 
-from .classify import BUILTIN, COINS, CRYPTO, far_off, likely_coins, yf_setup
+from .classify import BUILTIN, COINS, CRYPTO, far_off, likely_coins, yahoo_ids, yf_setup
 
 
 def yahoo_candidates(symbol: str, group: str | None) -> list[str]:
@@ -19,7 +19,7 @@ def yahoo_candidates(symbol: str, group: str | None) -> list[str]:
         return ids + ([s] if BUILTIN.get(s) == CRYPTO and s in ("BTC", "ETH") else [])
     if group == CRYPTO and "-" not in s:
         return [s, f"{s}-USD"]  # a crypto fund, or a coin we don't know: try both
-    return [s]
+    return yahoo_ids(s)
 
 
 def pick_price(quotes: dict[str, float], candidates: list[str], current: float | None) -> float | None:
