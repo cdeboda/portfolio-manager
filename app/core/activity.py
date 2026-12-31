@@ -34,7 +34,8 @@ TEMPLATE = ("date,account,last_4,type,symbol,shares,price,amount,realized_gain,n
             "2026-01-31,Roth IRA,5678,interest,,,,0.85,,,\n"
             "2026-02-03,Brokerage,1234,buy,VTI,2,300.00,600.00,,,\n"
             "2026-02-10,Brokerage,1234,sell,VTI,1,310.00,310.00,10.00,,\n"
-            "2026-02-15,Brokerage,1234,fee,,,,5.00,,Subscription,\n")
+            "2026-02-15,Brokerage,1234,fee,,,,5.00,,Subscription,\n"
+            "2026-02-20,Brokerage,1234,deposit,LTC,10,80.00,,,From a hardware wallet,\n")
 
 
 # ---------- reading and saving ----------
@@ -120,7 +121,14 @@ def _num(v) -> float | None:
     return float(v) if v is not None and pd.notna(v) else None
 
 
+def _has_shares(kind: str, symbol) -> bool:
+    """Whether an entry keeps a number of shares: a buy or sell, or coins (or shares) moved in or out."""
+    return kind in TRADES or (kind in FLOWS and bool(_text(symbol)))
+
+
 def _key(day: str, account_id: int, kind: str, symbol, amount: float, shares=None) -> str:
+    if kind in FLOWS and _text(symbol) and _num(shares):  # coins moved in or out: their price that day can differ a little between files
+        return f"{day}|{int(account_id)}|{kind}|{_text(symbol).upper()}|{round(_num(shares), 8):.12g} coins"
     key = f"{day}|{int(account_id)}|{kind}|{(_text(symbol) or '').upper()}|{round(float(amount) * 100)}"
     return f"{key}|{round(_num(shares) or 0, 8):g}" if kind in TRADES else key  # partial fills can have equal amounts
 
@@ -164,7 +172,7 @@ def save(before: pd.DataFrame, after: pd.DataFrame) -> str:
         for r in after.to_dict("records"):
             vals = (_day(r["day"]), int(r["account_id"]), r["type"], round(float(r["amount"]), 2),
                     (_text(r.get("symbol")) or "").upper() or None, _text(r.get("note")),
-                    _num(r.get("shares")) if r["type"] in TRADES else None, _num(r.get("gain")) if r["type"] == "sell" else None)
+                    _num(r.get("shares")) if _has_shares(r["type"], r.get("symbol")) else None, _num(r.get("gain")) if r["type"] == "sell" else None)
             counts = _day(r["counts_day"]) if pd.notna(r.get("counts_day")) else None
             if pd.isna(r.get("id")):
                 c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, shares, gain, counts_day) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -206,7 +214,7 @@ def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, 
             c.execute("UPDATE accounts SET cash = ? WHERE id = ?", (round(have + change, 2), account_id))
         c.execute("INSERT INTO activity(day, account_id, type, amount, symbol, note, seen, shares, gain) VALUES (?,?,?,?,?,?,?,?,?)",
                   (_day(day), account_id, kind, amount, (_text(symbol) or "").upper() or None, _text(note), today if move_cash else None,
-                   shares if kind in TRADES else None, gain if kind == "sell" else None))
+                   shares if _has_shares(kind, symbol) else None, gain if kind == "sell" else None))
 
 
 def same_entries(acts: pd.DataFrame) -> pd.DataFrame:
@@ -233,12 +241,12 @@ def realized(df: pd.DataFrame, year: int | None) -> tuple[float | None, int]:
     return (float(g.sum()) if g.notna().any() else None), int(g.isna().sum())
 
 
-def sold(account_id: int) -> dict[str, dict]:
-    """{ticker: gain and cost of the sells that say their gain, and `unknown`, how many don't}"""
+def sold(*account_ids: int) -> dict[str, dict]:
+    """In these accounts, {ticker: gain and cost of the sells that say their gain, and `unknown`, how many don't}"""
     out: dict[str, dict] = {}
     with db.connect() as c:
         for r in c.execute("SELECT symbol, amount, gain FROM activity WHERE hidden = 0 AND type = 'sell' AND symbol IS NOT NULL "
-                           "AND account_id = ?", (account_id,)):
+                           f"AND account_id IN ({', '.join('?' * len(account_ids))})", account_ids):
             x = out.setdefault(r["symbol"], dict(gain=0.0, cost=0.0, unknown=0))
             if r["gain"] is None:
                 x["unknown"] += 1
@@ -323,11 +331,11 @@ def dividend_hover(bars: pd.DataFrame, what: str, most: int = 8) -> str:
     return expr
 
 
-def dividends(account_id: int) -> dict[str, float]:
-    """{ticker: dividends recorded in this account}"""
+def dividends(*account_ids: int) -> dict[str, float]:
+    """{ticker: dividends recorded in these accounts}"""
     with db.connect() as c:
         rows = c.execute("SELECT symbol, SUM(amount) AS total FROM activity WHERE hidden = 0 AND type = 'dividend' "
-                         "AND symbol IS NOT NULL AND account_id = ? GROUP BY symbol", (account_id,)).fetchall()
+                         f"AND symbol IS NOT NULL AND account_id IN ({', '.join('?' * len(account_ids))}) GROUP BY symbol", account_ids).fetchall()
     return {r["symbol"]: float(r["total"]) for r in rows}
 
 
@@ -441,7 +449,7 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
         if not why and (not day or day > today):
             why = f"date \"{r['date']}\""
         amount, shares, gain = _parse_amount(r.get("amount", "")), None, None
-        if kind in TRADES:
+        if kind in TRADES or (kind in FLOWS and r.get("symbol")):  # a deposit or withdrawal of coins says how many, and may only have their price
             shares, price = (abs(x) if x else None for x in (_parse_amount(r.get(k) or "") for k in ("shares", "price")))
             if not r.get("amount") and shares and price:
                 amount = round(shares * price, 2)
@@ -491,8 +499,19 @@ def _parse_amount(text: str) -> float | None:
 
 def _alike(a: dict, b: dict) -> bool:
     """Whether two entries could be the same one with its date moved: the same account, type and amount (and ticker and
-    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS apart."""
-    if (int(a["account_id"]), a["type"], round(float(a["amount"]) * 100)) != (int(b["account_id"]), b["type"], round(float(b["amount"]) * 100)):
+    shares, for a buy or sell; an entry that doesn't say its shares fits any), up to REPEAT_DAYS apart.
+    Coins moved in or out fit by their number, or when one entry doesn't say it, by an amount within 10%."""
+    if (int(a["account_id"]), a["type"]) != (int(b["account_id"]), b["type"]):
+        return False
+    amounts = [float(x["amount"]) for x in (a, b)]
+    coins = [_num(x["shares"]) if a["type"] in FLOWS and _text(x["symbol"]) else None for x in (a, b)]
+    if any(coins):
+        symbols = [(_text(x["symbol"]) or "").upper() for x in (a, b)]
+        if all(symbols) and symbols[0] != symbols[1]:
+            return False
+        if not (abs(coins[0] - coins[1]) <= 1e-8 if all(coins) else abs(amounts[0] - amounts[1]) <= 0.1 * max(amounts)):
+            return False
+    elif round(amounts[0] * 100) != round(amounts[1] * 100):
         return False
     if a["type"] in TRADES:
         shares = [_num(x["shares"]) for x in (a, b)]
@@ -548,6 +567,8 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
 
     for i, r in p[p["account_id"].notna()].iterrows():
         same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), [])
+        if not same and r["type"] in FLOWS and _num(r["shares"]):  # saved before 1.17.0, without its number of coins
+            same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
         if r["ref"] and (int(r["account_id"]), r["ref"]) in refs:
             mine = next((x for x in same if x["ref"] == r["ref"]), None) or next((x for x in same if x["ref"]), None)
             if mine:
@@ -581,9 +602,9 @@ def repeats() -> list[dict]:
         shown = [dict(r) for r in c.execute("SELECT * FROM activity WHERE hidden = 0")]
     by: dict[tuple, list[dict]] = {}
     for x in shown:
-        by.setdefault((x["account_id"], x["type"], round(x["amount"] * 100)), []).append(x)
+        by.setdefault((x["account_id"], x["type"]), []).append(x)
     for r in rows:
-        like = [x for x in by.get((r["account_id"], r["type"], round(r["amount"] * 100)), []) if _alike(x, r)]
+        like = [x for x in by.get((r["account_id"], r["type"]), []) if _alike(x, r)]
         r["like"] = min(like, key=lambda x: _days_apart(x["day"], r["day"])) if like else None
     return rows
 

@@ -3,9 +3,20 @@
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
 ## Unreleased
+- **New:** One Account list at the top of the sidebar sets what every tab shows, Value over time and Dividend income included. It replaces the list on each tab.
+- **New:** Holdings has an All accounts view, which adds up each ticker over all your accounts.
+- **New:** activity.csv: a deposit, withdrawal or transfer of coins can give the ticker, shares and price instead of an amount. The Activity tab shows the number of coins.
 - **Changed:** Settings > About has a "View on GitHub" link beside the build date. It opens the project page in a new browser tab.
 - **Changed:** The tabs have icons, and the Targets tab comes after the Rebalance tab.
-- **Changed:** Targets: the account list has the same order and names as on the other tabs. Combined targets are now under "All accounts (combined targets)" at the top.
+- **Changed:** Targets: combined targets are now under "All accounts (combined targets)".
+- **Changed:** Prices are also refreshed on each new day while the app stays open, if refreshing at the start is on.
+- **Changed:** Rebalance and Targets say so when the account you picked isn't rebalanced.
+- **Fixed:** Coins that cost less than a cent showed a price of $0.00 on Holdings and Rebalance.
+- **Fixed:** Suggested trades rounded the number of coins too much for a coin with a high price, such as BTC.
+- **Fixed:** Cash to add went back to 0 when you picked another account.
+- **Fixed:** Targets: "Start from another account's targets" stayed on when you picked another account.
+- **Fixed:** Targets: Current % counted small holdings that Rebalance ignores.
+- **Fixed:** Sectors left out accounts that aren't rebalanced when showing all accounts.
 
 ## 1.16.3 (Dec 30)
 - **Changed:** Dividend income: hovering over a bar shows how much each ticker paid that month or year, in dollars and percent.

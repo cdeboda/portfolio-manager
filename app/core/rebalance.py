@@ -10,6 +10,8 @@ Conventions
 """
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 
@@ -357,7 +359,8 @@ def symbol_trades(
         for r, take in zip(lots.itertuples(), _split_sale(list(lots["value"].astype(float)), remaining, min_trade)):
             if take < 0.005:
                 continue
-            shares = take / r.price if r.price else None
+            whole = abs(take - r.value) < 0.005  # selling all of it: its exact shares, so nothing is left and it isn't too many
+            shares = (float(r.shares) if whole and "shares" in lots else take / r.price) if r.price else None
             gain = (r.price - r.avg_cost) * shares if tax_type == "taxable" and pd.notna(r.avg_cost) and shares else None
             if tax_type == "roth":
                 note = "Inside Roth: no tax on this sale."
@@ -367,7 +370,7 @@ def symbol_trades(
                 note = "Taxable gain: check if it's short or long term."
             else:
                 note = "Taxable loss: wash-sale rules apply if you rebuy within 30 days."
-            rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note))
+            rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note, shares if whole else None))
     cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
     return pd.DataFrame(rows, columns=cols)
 
@@ -409,8 +412,14 @@ def _buy_note(tax_type: str, sym: str | None, price: float | None) -> str:
     return base
 
 
-def _row(account, label, action, sym, group, amt, price, gain, note):
-    shares = round(abs(amt) / price, 4) if price else None
+def share_decimals(price: float) -> int:
+    """How many decimals a share count needs so rounding it changes the amount by less than a cent: 4, or more for a coin like BTC."""
+    return min(max(4, math.ceil(math.log10(price)) + 2), 8) if price > 0 else 4
+
+
+def _row(account, label, action, sym, group, amt, price, gain, note, shares=None):
+    if shares is None:
+        shares = round(abs(amt) / price, share_decimals(price)) if price else None
     return {
         "Account": account,
         "Tax": label,

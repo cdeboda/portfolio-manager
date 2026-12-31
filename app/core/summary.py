@@ -164,6 +164,43 @@ def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | 
     return s.sort_values("day").reset_index(drop=True)
 
 
+def price_text(x: float) -> str:
+    """A price like "$1,234.50". Under $1 it has the decimals it needs for four digits, like "$0.004512"."""
+    x = float(x)
+    if not 0 < abs(x) < 1:
+        return f"${x:,.2f}"
+    decimals = min(3 - math.floor(math.log10(abs(x))), 12)
+    whole, _, cents = f"{x:.{decimals}f}".partition(".")
+    return f"${whole}.{cents.rstrip('0').ljust(2, '0')}"
+
+
+def shares_text(x: float) -> str:
+    """A share count with 4 decimals, or more when it has them, as a coin's can."""
+    whole, _, rest = f"{x:,.10f}".partition(".")
+    return f"{whole}.{rest.rstrip('0').ljust(4, '0')}"
+
+
+def small_prices(holdings: pd.DataFrame) -> bool:
+    """Whether a price or average cost here doesn't fit in dollars and cents, like $0.0045."""
+    x = pd.concat([holdings["price"], holdings["avg_cost"]]).astype(float)
+    x = x[(x > 0) & (x < 1)]
+    return bool(((x * 100 - (x * 100).round()).abs() > 1e-6).any())
+
+
+def combine_holdings(holdings: pd.DataFrame) -> pd.DataFrame:
+    """The holdings of several accounts, one row per ticker: symbol, shares, price, avg_cost, value and accounts (their names).
+
+    The average cost is weighted by shares, and blank when one of the accounts doesn't have it. The price is blank when one has none."""
+    rows = []
+    for sym, g in holdings.groupby("symbol", sort=False):
+        n, value = float(g["shares"].sum()), float(g["value"].fillna(0).sum())
+        priced, known = (g["price"].fillna(0) > 0).all(), g["avg_cost"].notna().all()
+        rows.append((sym, n, value / n if priced and n else None, float((g["shares"] * g["avg_cost"]).sum()) / n if known and n else None,
+                     value, ", ".join(dict.fromkeys(g["account"]))))
+    out = pd.DataFrame(rows, columns=["symbol", "shares", "price", "avg_cost", "value", "accounts"])
+    return out.astype({"shares": float, "price": float, "avg_cost": float, "value": float})
+
+
 def _return_text(gain: float, paid: float) -> str:
     gain = round(gain, 2)
     sign = "+" if gain > 0 else "−" if gain < 0 else ""

@@ -136,7 +136,7 @@ def test_reading_an_activity_file():
         ("2026-01-05", "deposit", 1500.0), ("2026-01-06", "withdrawal", 100.0), ("2026-01-07", "transfer_out", 25.0),
         ("2026-01-08", "dividend", 12.4), ("2026-01-09", "interest", -1.1)]
     assert df.loc[3, "symbol"] == "VTI" and df.loc[2, "last_4"] == "1234" and len(warns) == 6
-    assert len(activity.parse(activity.TEMPLATE)[0]) == 8 and not activity.parse(activity.TEMPLATE)[1]
+    assert len(activity.parse(activity.TEMPLATE)[0]) == 9 and not activity.parse(activity.TEMPLATE)[1]
     for text in ("", "date,type\n", "date,type,amount\n"):
         with pytest.raises(ValueError):
             activity.parse(text)
@@ -722,3 +722,41 @@ def test_dividend_hover(app):
     assert set(got) == {"Mar", "Apr", "May"}
     assert boxes("Months", most=2)["Mar"] == {"Month": "Mar", "Total": "$80.00", "VTI": "$59.80 (75%)", "Other (2)": "$20.20 (25%)"}
     assert boxes("Years")["2025"]["Total"] == "$92.00"
+
+
+COINS = "date,account,type,symbol,shares,price,amount,note\n"
+
+
+def test_coins_moved_in_can_have_a_price_instead_of_an_amount(app):
+    df, warns = activity.parse(COINS + "2026-01-05,Brokerage,deposit,ltc,10,80.5,,wallet\n2026-01-06,Brokerage,withdrawal,LTC,-2,80,,\n"
+                                       "2026-01-07,Brokerage,deposit,,10,80,,\n2026-01-08,Brokerage,deposit,LTC,10,,,\n"
+                                       "2026-01-09,Brokerage,deposit,,,,500,\n")
+    assert list(zip(df["type"], df["symbol"], df["shares"], df["amount"])) == [
+        ("deposit", "LTC", 10, 805.0), ("withdrawal", "LTC", 2, 160.0), ("deposit", None, None, 500.0)]
+    assert len(warns) == 1 and warns[0].startswith("Skipped line 4, 5")  # no ticker, or no price
+
+
+def _load(text):
+    new, unknown, _ = activity.match(activity.parse(COINS + text)[0])
+    assert unknown.empty
+    activity.save_import(new, "activity.csv", 0.0)
+    return new
+
+
+def test_coins_moved_in_are_the_same_ones_when_their_price_differs(app):
+    _load("2026-01-05,Brokerage,deposit,LTC,10,80,,\n")
+    assert activity.entries()[["shares", "amount"]].values.tolist() == [[10, 800]]
+    assert _load("2026-01-05,Brokerage,deposit,LTC,10,81.2,,\n").empty
+    assert len(_load("2026-01-05,Brokerage,deposit,LTC,3,80,,\n")) == 1 and not activity.repeats()
+    _load("2026-01-07,Brokerage,deposit,LTC,10,82,,\n")            # the date moved: asks
+    assert activity.repeats()[0]["like"]["shares"] == 10
+
+
+def test_coins_typed_in_before_with_only_an_amount_arent_added_again(app):
+    activity.add("2026-01-05", 1, "deposit", 800, "LTC")
+    assert _load("2026-01-05,Brokerage,deposit,LTC,10,80,,\n").empty
+    activity.add("2026-02-05", 1, "deposit", 500)                  # no ticker, and a rough amount
+    _load("2026-02-05,Brokerage,deposit,LTC,6,80,,\n")             # $480
+    assert activity.repeats()[0]["like"]["amount"] == 500
+    _load("2026-02-05,Brokerage,deposit,LTC,60,80,,\n")
+    assert len(activity.repeats()) == 1

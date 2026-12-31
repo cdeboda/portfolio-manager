@@ -1027,7 +1027,7 @@ def test_overview_tab_renders(tmp_path, monkeypatch):
         at = AppTest.from_file(app, default_timeout=60)
         at.run()
         assert not at.exception
-        assert [t.label for t in at.tabs][:2] == ["Overview", "Sectors"]
+        assert [t.label.split(": ")[-1] for t in at.tabs][:2] == ["Overview", "Sectors"]
         if with_accounts:
             assert any(m.label == "Total value" and m.value == "$3,000.00" for m in at.metric)
         else:
@@ -1119,10 +1119,10 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     _db.replace_holdings(b, pd.DataFrame([dict(symbol="VXUS", shares=10, price=60.0, avg_cost=None)]))
     at = AppTest.from_file(app, default_timeout=60)
     at.run()
-    at.selectbox(key="hist_acct").select("Individual").run()
+    at.selectbox(key="acct_pick").select("Individual").run()
     assert not at.exception
     assert any(c.value.startswith("Individual: <span class='chg-up'>+$1,100.00 (+55.0%)</span>") for c in at.caption)   # 2000 -> 3100, Roth left out
-    at.selectbox(key="hist_acct").select("Roth").run()
+    at.selectbox(key="acct_pick").select("Roth").run()
     assert any("Not enough days saved for Roth" in c.value for c in at.caption)
 
 
@@ -1599,3 +1599,114 @@ def test_ticker_names(tmp_path, monkeypatch):
     db.save_symbol_groups(pd.DataFrame([dict(symbol="ACME", group="Crypto")]))
     h = db.holdings_df()
     assert names.missing(h) == ["ACME"] and names.look_up(h, ["ACME"], fetch=fetch) and names.names(h)["ACME"] == "Acme Coin"
+
+
+# ---------- 1.17.0: one account choice, coins, new day ----------
+def test_a_coins_trade_has_enough_decimals_and_a_full_sale_its_exact_shares():
+    from core.rebalance import share_decimals
+    assert [share_decimals(p) for p in (0.0045, 5, 100, 300, 90000, 1e9)] == [4, 4, 4, 5, 7, 8]
+    h = pd.DataFrame([dict(symbol="BTC", group="BTC", shares=0.01234567, price=90000.0, avg_cost=None, value=0.01234567 * 90000),
+                      dict(symbol="SGB", group="SGB", shares=1234.56789, price=0.0045, avg_cost=None, value=1234.56789 * 0.0045)])
+    t = symbol_trades({"SGB": -1234.56789 * 0.0045, "BTC": 100.0}, h, account="A", tax_type="taxable", preferred={"BTC": "BTC", "SGB": "SGB"}).set_index("Symbol")
+    assert t.loc["SGB", "Est. shares"] == 1234.56789
+    assert t.loc["BTC", "Est. shares"] == 0.0011111 and abs(t.loc["BTC", "Est. shares"] * 90000 - 100) < 0.01
+
+
+def test_prices_under_a_dollar_show_their_digits():
+    from core import summary
+    assert [summary.price_text(x) for x in (1234.5, 1, 0.5, 0.0045, 0.00451234, 0)] == ["$1,234.50", "$1.00", "$0.50", "$0.0045", "$0.004512", "$0.00"]
+    assert [summary.shares_text(x) for x in (2, 1234.5, 0.0011111)] == ["2.0000", "1,234.5000", "0.0011111"]
+    h = lambda p, c=None: pd.DataFrame([dict(price=p, avg_cost=c)])
+    assert summary.small_prices(h(0.0045)) and summary.small_prices(h(5.0, 0.123)) and not summary.small_prices(h(0.29, 0.57))
+    assert not summary.small_prices(h(12.3456)) and not summary.small_prices(h(None))
+
+
+def test_holdings_of_all_accounts_add_up_by_ticker():
+    from core import summary
+    h = pd.DataFrame([dict(account="A", symbol="VTI", shares=10, price=300.0, avg_cost=200.0, value=3000.0),
+                      dict(account="B", symbol="VTI", shares=30, price=300.0, avg_cost=240.0, value=9000.0),
+                      dict(account="A", symbol="BND", shares=5, price=70.0, avg_cost=60.0, value=350.0),
+                      dict(account="B", symbol="BND", shares=5, price=70.0, avg_cost=None, value=350.0),
+                      dict(account="B", symbol="NEW", shares=5, price=None, avg_cost=10.0, value=0.0)])
+    t = summary.combine_holdings(h).set_index("symbol")
+    assert t.loc["VTI", ["shares", "price", "avg_cost", "value", "accounts"]].tolist() == [40, 300, 230, 12000, "A, B"]
+    assert t.loc["BND", "value"] == 700 and pd.isna(t.loc["BND", "avg_cost"]) and pd.isna(t.loc["NEW", "price"])
+    assert summary.combine_holdings(h.iloc[0:0]).empty
+
+
+@pytest.fixture()
+def two_accounts(tmp_path, monkeypatch):
+    """An app with a ticker account A (with a small leftover), a group-less B like it, and C, which isn't rebalanced."""
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    from core import db as _db
+    from conftest import _real_init_db
+    monkeypatch.setattr(_db, "init_db", _real_init_db)
+    _empty_install(tmp_path, monkeypatch)
+    _db.set_setting("use_internet", "0")
+    _db.set_setting("min_holding", "100")
+    ids = [_db.add_account(n, None, "taxable") for n in ("A", "B", "C")]
+    row = lambda s, n, p: dict(symbol=s, shares=n, price=p, avg_cost=None)
+    _db.replace_holdings(ids[0], pd.DataFrame([row("VTI", 10, 300.0), row("BND", 10, 100.0), row("JUNK", 1, 50.0)]))
+    _db.replace_holdings(ids[1], pd.DataFrame([row("VTI", 5, 300.0)]))
+    _db.replace_holdings(ids[2], pd.DataFrame([row("SGOV", 10, 100.0)]))
+    with _db.connect() as c:
+        c.execute("UPDATE accounts SET target_by = 'ticker'")
+        c.execute("UPDATE accounts SET excluded = 1 WHERE id = ?", (ids[2],))
+    for i in ids[:2]:
+        _db.save_ticker_targets(_db.account_scope(i), {"VTI": 60, "BND": 40})
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60).run()
+    assert not at.exception
+    return at, ids
+
+
+def _pick(at, name):
+    at.selectbox(key="acct_pick").select(name).run()
+    assert not at.exception
+
+
+def test_the_sidebar_account_sets_every_tab(two_accounts):
+    at, ids = two_accounts
+    assert at.selectbox(key="acct_pick").options == ["All accounts", "A", "B", "C"]
+    every = next(t.value for t in at.dataframe if "accounts" in t.value.columns).set_index("symbol")
+    assert every.loc["VTI", "accounts"] == "A, B" and every.loc["VTI", "value"] == 4500 and "SGOV" in every.index
+    assert any("in all accounts add up to by sector" in c.value for c in at.caption)
+    _pick(at, "C")
+    assert sum("C isn't rebalanced" in x.value for x in at.info) == 2          # on Rebalance and Targets
+    assert any("holdings in C add up" in c.value for c in at.caption)
+    assert not any("accounts" in t.value.columns for t in at.dataframe)
+
+
+def test_cash_to_add_and_copied_targets_stay_with_their_account(two_accounts):
+    at, ids = two_accounts
+    a, b = ids[:2]
+    at.number_input(key=f"dep_{a}").set_value(500.0).run()
+    _pick(at, "A")
+    at.selectbox(key=f"copy_from_acct:{a}").select("B").run()
+    _pick(at, "B")
+    assert at.selectbox(key=f"copy_from_acct:{b}").value == "(no)"
+    _pick(at, "All accounts")
+    assert at.number_input(key=f"dep_{a}").value == 500.0 and at.number_input(key=f"dep_{b}").value == 0.0
+
+
+def test_current_percent_on_targets_leaves_out_ignored_holdings(two_accounts):
+    at, _ = two_accounts
+    _pick(at, "A")
+    t = next(t.value for t in at.dataframe if list(t.value.columns) == ["Ticker", "Current %", "Target %"]).set_index("Ticker")
+    assert t["Current %"].to_dict() == {"VTI": 75.0, "BND": 25.0, "JUNK": 0.0}
+
+
+def test_prices_are_refreshed_again_on_a_new_day(two_accounts, monkeypatch):
+    from core import db as _db, prices
+    at, _ = two_accounts
+    asked = []
+    monkeypatch.setattr(prices, "refresh_prices", lambda *a, **k: asked.append(1) or dict(updated=[], failed=[], error=None))
+    _db.set_setting("use_internet", "1")
+    _db.set_setting("auto_refresh_prices", "1")
+    at.session_state["sector_auto_done"] = True
+    at.run()
+    at.run()
+    assert len(asked) == 1
+    at.session_state["auto_refreshed"] = "2026-01-01"  # the app was left open since then
+    at.run()
+    assert len(asked) == 2
