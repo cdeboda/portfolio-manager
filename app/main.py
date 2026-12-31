@@ -3452,7 +3452,7 @@ def _targets_tab() -> None:
         (db.save_targets if target_by == "group" else db.save_ticker_targets)(scope, tg)
         return f"Targets saved for {md_text(scope_label)}."
 
-    pct_col = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.5, format="%.1f")
+    pct_col = st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.01, format="%.1f")  # a coarser step would cut 33.33 to 33.3
     # Read-only Current %: today's mix, from the same figures as the Rebalance tab (the Overall table's for all accounts).
     if scope != COMBINED_SCOPE:
         _cur_val = per_acct[picked_id]["cur"]
