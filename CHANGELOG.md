@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.19.0 (Dec 31)
 - **New:** Traditional IRA is a tax type, beside Taxable and Roth. Its trades are labeled Traditional, with no tax on sales, and a wash sale that ends in one gets the stronger warning.
 - **New:** Whole shares, a setting for each account in Settings > Accounts: suggested trades are in whole shares, for brokers without fractional ones.
 - **Changed:** Activity: when an imported entry may repeat one you have, the question shows what's different, yours beside the file's.
