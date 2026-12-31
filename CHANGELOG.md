@@ -18,6 +18,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **Fixed:** Targets: "Start from another account's targets" stayed on when you picked another account.
 - **Fixed:** Targets: Current % counted small holdings that Rebalance ignores.
 - **Fixed:** Sectors left out accounts that aren't rebalanced when showing all accounts.
+- **Fixed:** Holdings could cut off the start of a long share count, such as 250123.4567.
 
 ## 1.16.3 (Dec 30)
 - **Changed:** Dividend income: hovering over a bar shows how much each ticker paid that month or year, in dollars and percent.

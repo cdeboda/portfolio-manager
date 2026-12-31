@@ -2890,7 +2890,7 @@ def _holdings_tab() -> None:
     _columns = {
         "symbol": st.column_config.TextColumn("Symbol", required=True),
         "name": st.column_config.TextColumn("Name", width=140, help="From a built-in list, or looked up on Yahoo Finance."),
-        "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g"),
+        "shares": st.column_config.NumberColumn("Shares", min_value=0.0, format="%.12g", width=summary.shares_width(h["shares"])),
         "price": st.column_config.NumberColumn("Price", min_value=0.0, format=_unit),
         "avg_cost": st.column_config.NumberColumn("Avg cost", min_value=0.0, format=_unit,
                                                   help="Per share. Optional. Used to estimate taxable gains and for Total return."),

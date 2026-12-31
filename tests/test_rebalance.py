@@ -1696,6 +1696,14 @@ def test_current_percent_on_targets_leaves_out_ignored_holdings(two_accounts):
     assert t["Current %"].to_dict() == {"VTI": 75.0, "BND": 25.0, "JUNK": 0.0}
 
 
+def test_a_long_share_count_gets_a_wide_enough_column():
+    from core import summary
+    assert summary.shares_width(pd.Series([50, 100, 0.05, None])) is None
+    assert summary.shares_width(pd.Series([])) is None
+    assert summary.shares_width(pd.Series([50, 60, 250123.4567])) == 108
+    assert summary.shares_width(pd.Series([1, 0.0134447])) == 100
+
+
 def test_prices_are_refreshed_again_on_a_new_day(two_accounts, monkeypatch):
     from core import db as _db, prices
     at, _ = two_accounts

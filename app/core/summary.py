@@ -180,6 +180,12 @@ def shares_text(x: float) -> str:
     return f"{whole}.{rest.rstrip('0').ljust(4, '0')}"
 
 
+def shares_width(shares: pd.Series) -> int | None:
+    """The Shares column's width when a count is long, like 250123.4567: the table sizes a column without its one wide value, which would cut it off."""
+    longest = max((len(f"{x:.12g}") for x in shares.dropna()), default=0)
+    return max(100, 8 * longest + 20) if longest > 7 else None
+
+
 def small_prices(holdings: pd.DataFrame) -> bool:
     """Whether a price or average cost here doesn't fit in dollars and cents, like $0.0045."""
     x = pd.concat([holdings["price"], holdings["avg_cost"]]).astype(float)
