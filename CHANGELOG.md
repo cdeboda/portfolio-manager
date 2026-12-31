@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.17.1 (Dec 31)
 - **Fixed:** Buy only: "Use this amount" for getting everything within your drift threshold could leave a ticker or group outside it. Added cash now goes first to the ones outside the threshold.
 - **Fixed:** Sectors: with only a few bars, the chart squeezed them together and could leave out a name.
 - **Fixed:** Holdings showed $300 instead of $300.00 when the list had a coin that costs less than a cent.
