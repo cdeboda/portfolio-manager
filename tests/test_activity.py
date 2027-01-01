@@ -280,6 +280,7 @@ def test_an_older_backup_restores(app, tmp_path):
 
 def test_the_tabs_show_activity(app):
     from pathlib import Path
+    from conftest import latest_day
     from streamlit.testing.v1 import AppTest
     db.set_setting("use_internet", "0")
     db.replace_holdings(1, pd.DataFrame([dict(symbol="VTI", shares=10, price=110, avg_cost=100)]))
@@ -292,10 +293,10 @@ def test_the_tabs_show_activity(app):
     assert not at.exception
     text = " ".join(m.value for m in at.markdown)
     assert "Deposits" in text and "$300.00" in text and "\\$125.00 (+12.5%)" in text
-    assert any("$400.00 (+57.1%)" in c.value for c in at.caption)
+    assert latest_day(at)["since"] == "+$400.00 (+57.1%)"
     at.toggle(key="cfg_chart_flows").set_value(False).run()
     assert not at.exception and db.get_setting("chart_flows") == "0"
-    assert any("+$100.00 (+10.0%)" in c.value for c in at.caption)  # 700 -> 1,100, of which 300 was added
+    assert latest_day(at)["since"] == "+$100.00 (+10.0%)"  # 700 -> 1,100, of which 300 was added
 
 
 @pytest.mark.parametrize("text", [
@@ -1034,3 +1035,16 @@ def test_an_import_that_fails_changes_nothing_and_is_tried_again(app, monkeypatc
     assert not r["ok"] and "Nothing was changed" in r["message"] and db.holdings_df().empty
     assert autoimport.check()["ok"] and sorted(db.holdings_df()["symbol"]) == ["BND", "VTI"]
     assert autoimport.check() is None
+
+
+def test_a_new_row_in_the_table_waits_until_its_filled_in(app):
+    import json
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    db.set_setting("use_internet", "0")
+    activity.add(TODAY, 1, "dividend", 25, "VTI")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60).run()
+    assert not at.exception
+    columns = [json.loads(d.proto.columns) for d in at.dataframe if "Counts from" in d.proto.columns]
+    assert len(columns) == 1  # else an empty row counts as nothing to save, and goes away at once
+    assert {c for c, x in columns[0].items() if x.get("required")} == {"day", "account", "type", "amount"}
