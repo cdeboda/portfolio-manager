@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **New:** A filter box on Holdings: shows only the holdings whose ticker, name or group has what you type.
+- **New:** A filter box on Activity: shows only the entries whose ticker, type, account or note has what you type.
 - **Changed:** Value over time shows the day's value and changes at the top of the chart: the latest day's, or those of the day you hover over. This replaces the box that followed the pointer.
 - **Changed:** Dividend income shows more clearly who pays the most: Top payers has bars in its Share column, and the box you see when hovering over a month or year numbers the tickers.
 - **Changed:** Each sector has its own color in the Sectors chart, the same in the bars and the pie, whatever its rank.

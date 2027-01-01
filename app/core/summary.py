@@ -295,11 +295,11 @@ def sort_holdings(h: pd.DataFrame, by: str = "Value", largest_first: bool = True
     return h.sort_values("_v", ascending=not largest_first, kind="stable", na_position="last").drop(columns="_v")
 
 
-def matches_filter(h: pd.DataFrame, text: str, groups: dict[str, str]) -> pd.Series:
-    """Which holdings have every word of `text` in their ticker, name or group (any capitalization). All of them for an empty text."""
+def matches_filter(text: str, *columns: pd.Series) -> pd.Series:
+    """Which rows have every word of `text` somewhere in `columns` (any capitalization). All of them for an empty text."""
     words = text.lower().split()
-    found = [" ".join(str(x) for x in (s, n, groups.get(s)) if x is not None and pd.notna(x)).lower() for s, n in zip(h["symbol"], h["name"])]
-    return pd.Series([all(w in x for w in words) for x in found], index=h.index, dtype=bool)
+    found = [" ".join(str(x) for x in row if x is not None and pd.notna(x)).lower() for row in zip(*columns)]
+    return pd.Series([all(w in x for w in words) for x in found], index=columns[0].index, dtype=bool)
 
 
 def account_return(holdings: pd.DataFrame, dividends: dict[str, float] | None = None, sold: dict[str, dict] | None = None) -> dict:

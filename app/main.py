@@ -3158,7 +3158,7 @@ def _holdings_tab() -> None:
     h = summary.sort_holdings(h, _by, _big_first)
     h = h[[c for c in ("symbol", "name", "shares", "price", "avg_cost", "value", "dividends", "realized", "gain_text", "pct_text", "accounts")
            if c in h and c not in _unused]].reset_index(drop=True)
-    _match = summary.matches_filter(h, _filter, _group_of)
+    _match = summary.matches_filter(_filter, h["symbol"], h["name"], h["symbol"].map(_group_of))
     _rest = h[~_match]  # filtered out: not in the table, but still saved with it
     if len(_rest):
         if not _match.any():
@@ -3339,7 +3339,7 @@ def _activity_tab() -> None:
     _ask_unexplained(names)
     this_year = pd.Timestamp.now().year
     years = sorted({int(d[:4]) for d in acts["day"]} | {this_year}, reverse=True)
-    kind_pick, year_pick = "All types", "All years"
+    kind_pick, year_pick, _filter = "All types", "All years", ""
     kind_options = ["All types", *activity.TYPES]
     kind_options.insert(kind_options.index("sell") + 1, "no_gain")  # to find the ones to fill in
     kind_options += ["repeats", "typed"]
@@ -3347,10 +3347,12 @@ def _activity_tab() -> None:
         for key, all_, options in (("act_type_pick", kind_pick, kind_options), ("act_year_pick", year_pick, ["All years", *years])):
             if st.session_state.get(key, all_) not in options:
                 st.session_state[key] = all_  # that year's last entry is gone, or another account was picked
-        c1, c2, _ = st.columns([1.3, 1, 2])
+        c1, c2, c3 = st.columns([1.3, 1, 2])
         kind_pick = c1.selectbox("Show type", kind_options, key="act_type_pick", label_visibility="collapsed",
                                  format_func=lambda k: {"no_gain": "Sells with no realized gain", "repeats": "Possible repeats", "typed": "Added by you", **activity.TYPES}.get(k, k))
         year_pick = c2.selectbox("Show year", ["All years", *years], key="act_year_pick", label_visibility="collapsed")
+        _filter = c3.text_input("Filter", key=f"act_filter_{acct_id or 'all'}", placeholder="Filter by ticker, type, account or note",
+                                label_visibility="collapsed", icon=":material/search:").strip()
     year = None if year_pick == "All years" else year_pick
     t = activity.totals(acts, year)
     line = [f"{year_pick}: Deposits {{{{{money(t['deposit'])}}}}}", f"Withdrawals {{{{{money(t['withdrawal'])}}}}}"]
@@ -3431,6 +3433,13 @@ def _activity_tab() -> None:
         acts = acts[acts["type"] == kind_pick]
     if year_pick != "All years":
         acts = acts[acts["day"].str.startswith(f"{year_pick}-")]
+    if _filter and len(acts):
+        _listed = len(acts)
+        acts = acts[summary.matches_filter(_filter, acts["symbol"], acts["type"].map(activity.TYPES), acts["account_id"].map(names), acts["note"])]
+        if acts.empty:
+            st.info("No entries match this filter. Clear it to see them all.")
+            return
+        st.caption(f"Showing {len(acts)} of {_listed} entries. The totals above don't follow the filter.")
     acts = acts.reset_index(drop=True)  # only what's shown is saved, so entries that are filtered out can't be lost
     flows = acts["type"].isin(list(activity.FLOWS))
     trade_cols = ["shares", "gain"] if kind_pick in (*activity.TRADES, "no_gain") or acts["type"].isin(activity.TRADES).any() else \
@@ -3460,7 +3469,7 @@ def _activity_tab() -> None:
                              "counts_day": pd.Series(counts, index=e.index, dtype=object)})
 
     autosave_editor(
-        shown, f"act_edit_{acct_id or 'all'}_{kind_pick}_{year_pick}",
+        shown, f"act_edit_{acct_id or 'all'}_{kind_pick}_{year_pick}_{_filter}",
         save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
         check=lambda e: activity.problem(_entries(e)),
         row_id="id",
