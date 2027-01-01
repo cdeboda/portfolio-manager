@@ -2040,3 +2040,14 @@ def test_onedrive_copies_are_found(tmp_path, monkeypatch):
               "portfolio-2-mom-auto-2026-01-01.db", "portfolio-backup-2026-01-01.db", "portfolio-2026-01-01.db", "portfolio-LAPTOP.db-journal"):
         (tmp_path / n).write_bytes(b"")
     assert [n for n, _ in snapshots.conflict_copies()] == ["portfolio-LAPTOP-7-2.db", "portfolio-LAPTOP-7.db"]
+
+
+def test_holdings_filter():
+    from core.summary import matches_filter
+    h = pd.DataFrame({"symbol": ["VTI", "BND", "ZZZ"], "name": ["Vanguard Total Stock", "Vanguard Total Bond", None]})
+    groups = {"VTI": "US Stocks", "BND": "Bonds", "ZZZ": "Unassigned"}
+    found = lambda text: list(h["symbol"][matches_filter(h, text, groups)])  # noqa: E731
+    assert found("") == found("  ") == ["VTI", "BND", "ZZZ"]
+    assert found("vti") == ["VTI"] and found("vanguard bond") == ["BND"] and found("us stocks") == ["VTI"]
+    assert found("unassigned") == ["ZZZ"] and found("nothing") == []
+    assert list(matches_filter(h.iloc[:0], "x", groups)) == []

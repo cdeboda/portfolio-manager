@@ -3134,7 +3134,7 @@ def _holdings_tab() -> None:
         st.info("No holdings yet. Import them in [⚙️ Settings > Import](?go=settings-import), or pick an account in the sidebar to add them here.")
         return
     _unused = [c for c in ("dividends", "realized") if not any(h[c])]  # columns this account has nothing for
-    _by, _big_first = "Value", True
+    _by, _big_first, _filter = "Value", True, ""
     _hidden = hidden_columns()
     with st.container(horizontal=True, vertical_alignment="center", key="hold_sort_row"):
         if len(h) > 1:  # the table can't sort by its headers, as rows can be added to it
@@ -3147,6 +3147,8 @@ def _holdings_tab() -> None:
             _way = st.selectbox("Order", ["A to Z", "Z to A"] if _is_text else ["Highest first", "Lowest first"],
                                 key=f"hold_way_{'text' if _is_text else 'number'}", label_visibility="collapsed", width=160)
             _big_first = _way in ("Highest first", "Z to A")
+            _filter = st.text_input("Filter", key=f"hold_filter_{acct_id or 'all'}", placeholder="Filter by ticker, name or group",
+                                    label_visibility="collapsed", icon=":material/search:", width=270).strip()
         with st.container(horizontal=True, horizontal_alignment="right", width="stretch"), \
                 st.popover("Columns", icon=":material/view_column:", width="content", key="hold_cols"):
             for _c, _label in HOLDING_COLUMNS.items():
@@ -3156,6 +3158,14 @@ def _holdings_tab() -> None:
     h = summary.sort_holdings(h, _by, _big_first)
     h = h[[c for c in ("symbol", "name", "shares", "price", "avg_cost", "value", "dividends", "realized", "gain_text", "pct_text", "accounts")
            if c in h and c not in _unused]].reset_index(drop=True)
+    _match = summary.matches_filter(h, _filter, _group_of)
+    _rest = h[~_match]  # filtered out: not in the table, but still saved with it
+    if len(_rest):
+        if not _match.any():
+            st.info("No holdings match this filter. Clear it to see them all.")
+            return
+        st.caption(f"Showing {int(_match.sum())} of {len(h)} holdings. The amounts above are for all of them.")
+        h = h[_match].reset_index(drop=True)
     _up, _down = f"color: {by_theme('#15803d', '#4ade80')}", f"color: {by_theme('#dc2626', '#f87171')}"
     # A coin can cost less than a cent. A number column has one format for all its rows, so $0.0045 and $300.00 need text
     _price_column = (lambda label, **kw: st.column_config.TextColumn(label, alignment="right", validate=summary.PRICE_TYPED, **kw)) \
@@ -3198,6 +3208,7 @@ def _holdings_tab() -> None:
             e = e.assign(price=summary.typed_prices(e["price"], h["price"]), avg_cost=summary.typed_prices(e["avg_cost"], h["avg_cost"]))
         if _tiny:
             e = e.assign(shares=summary.typed_prices(e["shares"], h["shares"], summary.count_text))
+        e = pd.concat([x[["symbol", "shares", "price", "avg_cost"]] for x in (_rest, e) if len(x)] or [e], ignore_index=True)
         return f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}."
 
     def _check_holdings(e: pd.DataFrame) -> str | None:
@@ -3206,10 +3217,13 @@ def _holdings_tab() -> None:
             return "give the new row a symbol."
         if e["shares"].isna().any():
             return "enter a share count (for CASH, the dollar amount)."
+        _there = set(_rest["symbol"]) & set(e["symbol"].astype(str).str.strip().str.upper())
+        if _there:
+            return f"{min(_there)} is already in this account, but the filter hides it. Clear the filter to change it."
         return _listed_twice(e["symbol"])
 
     autosave_editor(
-        _shown, f"hold_edit_{acct_id}_{_by}_{_big_first}_{_small}_{_tiny}",  # edits are kept by row number, so another order needs a new table
+        _shown, f"hold_edit_{acct_id}_{_by}_{_big_first}_{_small}_{_tiny}_{_filter}",  # edits are kept by row number, so another order or filter needs a new table
         height="content",
         column_order=[c for c in h.columns if c not in _hidden],  # hidden ones stay in the data, so saving keeps them
         save=_save_holdings,
