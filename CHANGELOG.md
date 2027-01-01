@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.21.1 (Dec 31)
 - **Changed:** Value over time shows the day's value and changes at the top of the chart: the latest day's, or those of the day you hover over. This replaces the box that followed the pointer.
 - **Changed:** Dividend income shows more clearly who pays the most: Top payers has bars in its Share column, and the box you see when hovering over a month or year numbers the tickers.
 - **Changed:** Each sector has its own color in the Sectors chart, the same in the bars and the pie, whatever its rank.
