@@ -1274,9 +1274,9 @@ def _settings_accounts() -> None:
         "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: Overview's "
         "total includes it, but rebalancing and targets don't; choose how much to put in under Cash to add in the sidebar."
     )
-    if accounts.empty:
+    a_df = db.accounts_df()  # not the page's `accounts`, which can be older: saving deletes accounts that aren't in the table
+    if a_df.empty:
         st.warning("**Add an account to get started.** Type its name in the empty row below, then pick its tax type.")
-    a_df = accounts.copy()
     a_df["excluded"] = a_df["excluded"].astype(bool)
     a_df["whole_shares"] = a_df["whole_shares"].astype(bool)
     a_df["goal_date"] = pd.to_datetime(a_df["goal_date"], errors="coerce")
@@ -3453,10 +3453,11 @@ def _activity_tab() -> None:
         num_rows="dynamic", hide_index=True, width="stretch", height=rows_height(len(shown), 20),
         column_order=["day", *(["account"] if acct_id is None else []), "type", "symbol", "amount", *trade_cols, "note", *flow_cols],
         column_config={
-            "day": st.column_config.DateColumn("Date", format="MMM D, YYYY"),
-            "account": st.column_config.SelectboxColumn("Account", options=_all_names),
-            "type": st.column_config.SelectboxColumn("Type", options=list(activity.TYPES.values())),
-            "amount": st.column_config.NumberColumn("Amount", format="dollar"),
+            # required: a new row waits until they're filled in. Without it, it counts as empty and goes away at once.
+            "day": st.column_config.DateColumn("Date", format="MMM D, YYYY", required=True),
+            "account": st.column_config.SelectboxColumn("Account", options=_all_names, required=True),
+            "type": st.column_config.SelectboxColumn("Type", options=list(activity.TYPES.values()), required=True),
+            "amount": st.column_config.NumberColumn("Amount", format="dollar", required=True),
             "symbol": st.column_config.TextColumn("Ticker"),
             "shares": st.column_config.NumberColumn("Shares", format="%.12g", help="For buys and sells, and for coins you move in or out."),
             "gain": st.column_config.NumberColumn("Realized gain", format="dollar", help="For sells: your broker's figure. Empty when it isn't known."),

@@ -1035,3 +1035,16 @@ def test_an_import_that_fails_changes_nothing_and_is_tried_again(app, monkeypatc
     assert not r["ok"] and "Nothing was changed" in r["message"] and db.holdings_df().empty
     assert autoimport.check()["ok"] and sorted(db.holdings_df()["symbol"]) == ["BND", "VTI"]
     assert autoimport.check() is None
+
+
+def test_a_new_row_in_the_table_waits_until_its_filled_in(app):
+    import json
+    from pathlib import Path
+    from streamlit.testing.v1 import AppTest
+    db.set_setting("use_internet", "0")
+    activity.add(TODAY, 1, "dividend", 25, "VTI")
+    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app" / "main.py"), default_timeout=60).run()
+    assert not at.exception
+    columns = [json.loads(d.proto.columns) for d in at.dataframe if "Counts from" in d.proto.columns]
+    assert len(columns) == 1  # else an empty row counts as nothing to save, and goes away at once
+    assert {c for c, x in columns[0].items() if x.get("required")} == {"day", "account", "type", "amount"}

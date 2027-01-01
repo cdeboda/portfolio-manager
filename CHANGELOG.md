@@ -13,6 +13,8 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **Fixed:** A holdings import that failed partway could update only some of the accounts, and the file wasn't tried again.
 - **Fixed:** Rows in an activity file that share an id but have different details, such as an order filled in parts, were added only once.
 - **Fixed:** Activity dates with a time after them, such as 1/5/2026 10:00, were skipped.
+- **Fixed:** An account added elsewhere while Settings > Accounts was open could be deleted, with its holdings, by the next edit there.
+- **Fixed:** New entries couldn't be typed in the Activity table's empty row, only with Add an entry.
 
 ## 1.21.0 (Dec 31)
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.
