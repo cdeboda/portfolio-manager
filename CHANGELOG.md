@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **Changed:** Value over time shows the day's value and changes at the top of the chart: the latest day's, or those of the day you hover over. This replaces the box that followed the pointer.
+- **Changed:** Dividend income shows more clearly who pays the most: Top payers has bars in its Share column, and the box you see when hovering over a month or year numbers the tickers.
 
 ## 1.21.0 (Dec 31)
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.

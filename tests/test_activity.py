@@ -723,12 +723,12 @@ def test_dividend_hover(app):
         return {json.loads(a): json.loads(b) for a, b in re.findall(r"datum\.label === (.+?) \? (\{.*?\}) :", expr)}
 
     got = boxes("Months")
-    assert list(got["Mar"].items()) == [("Month", "Mar"), ("Total", "$80.00"), ("VTI", "$59.80 (75%)"), ("BND", "$20.00 (25%)"),
-                                        ("No ticker", "$0.20 (<1%)")]
-    assert got["Apr"] == {"Month": "Apr", "Total": "$5.00", "VTI": "$5.00 (100%)"}
+    assert list(got["Mar"].items()) == [("Month", "Mar"), ("Total", "$80.00"), ("1. VTI", "$59.80 (75%)"), ("2. BND", "$20.00 (25%)"),
+                                        ("3. No ticker", "$0.20 (<1%)")]
+    assert got["Apr"] == {"Month": "Apr", "Total": "$5.00", "1. VTI": "$5.00 (100%)"}
     assert "%" not in str(got["May"]) and got["May"]["Total"] == "$7.00"  # a correction
     assert set(got) == {"Mar", "Apr", "May"}
-    assert boxes("Months", most=2)["Mar"] == {"Month": "Mar", "Total": "$80.00", "VTI": "$59.80 (75%)", "Other (2)": "$20.20 (25%)"}
+    assert boxes("Months", most=2)["Mar"] == {"Month": "Mar", "Total": "$80.00", "1. VTI": "$59.80 (75%)", "Other (2)": "$20.20 (25%)"}
     assert boxes("Years")["2025"]["Total"] == "$92.00"
 
 

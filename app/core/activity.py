@@ -384,7 +384,8 @@ def dividend_income(df: pd.DataFrame, by: str, year: int | None = None, today: d
 
 
 def dividend_hover(bars: pd.DataFrame, what: str, most: int = 8) -> str:
-    """The chart expression for the hover box of a dividend_income bar: its total, then each ticker with its amount and percent.
+    """The chart expression for the hover box of a dividend_income bar: its total, then each ticker, numbered by rank, with its
+    amount and percent.
 
     Past `most` lines the smallest are added up as Other. what is "Month" or "Year". An expression, as every bar has its own
     tickers and a plain tooltip list has the same lines for all of them."""
@@ -395,7 +396,7 @@ def dividend_hover(bars: pd.DataFrame, what: str, most: int = 8) -> str:
     for label, total, paid in zip(bars["label"], bars["amount"], bars["paid"]):
         if not paid:
             continue
-        lines = list(paid.items())
+        lines = [(f"{n}. {name}", v) for n, (name, v) in enumerate(paid.items(), 1)]
         if len(lines) > most:
             rest = lines[most - 1:]
             lines = [*lines[:most - 1], (f"Other ({len(rest)})", sum(v for _, v in rest))]

@@ -718,7 +718,7 @@ def dividend_box() -> None:
             return
         st.markdown(amount_note(("" if picked_id is None else f"{picked} · ") + f"{span}: Dividends {{{{{money(payers['amount'].sum())}}}}}"), unsafe_allow_html=True)
         with st.container(key="div_row"):
-            left, right = st.columns([5, 2])
+            left, right = st.columns([2, 1])  # room for the Share bars
         hover = alt.ExprRef(activity.dividend_hover(bars, "Year" if by == "Years" else "Month"))
         base = alt.Chart(bars[["label", "amount"]].assign(text=bars["amount"].map(lambda v: f"${v:,.0f}" if v >= 0.5 else ""))).encode(
             x=alt.X("label:N", sort=list(bars["label"]), title=None, axis=alt.Axis(labelAngle=0, ticks=False, labelOverlap=True)),
@@ -731,7 +731,9 @@ def dividend_box() -> None:
             payers, hide_index=True, width="stretch", height=rows_height(len(payers), 6),
             column_config={"symbol": st.column_config.TextColumn("Top payers"),
                            "amount": st.column_config.NumberColumn("Dividends", format="dollar"),
-                           "share": st.column_config.NumberColumn("Share", format="%.1f%%", help="How much of these dividends the ticker paid.")})
+                           "share": st.column_config.ProgressColumn(
+                               "Share", format="%.1f%%", min_value=0, max_value=max(float(payers["share"].max()), 1.0), color="blue",
+                               help="How much of these dividends the ticker paid. The bars compare the tickers: the top payer's is full.")})
         st.caption("The dividends on the [Activity tab](?go=tab-activity), by date. Interest isn't included.")
 
 
