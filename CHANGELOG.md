@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.24.0 (Jan 1)
 - **New:** A suggested taxable sell at a gain says if it may be short or long term, going by the buys on Activity.
 - **Changed:** Activity asks about a dividend, interest or fee that a later file lists up to 5 days off, instead of adding it again.
 - **Changed:** Sectors' tables show each sector's chart color in front of its name.
