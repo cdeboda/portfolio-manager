@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.22.0 (Jan 1)
 - **New:** A filter box on Holdings: shows only the holdings whose ticker, name or group has what you type.
 - **New:** A filter box on Activity: shows only the entries whose ticker, type, account or note has what you type.
 - **New:** A sector filter for Full breakdown by ticker on Sectors: pick one or more sectors to see only their tickers, largest first, with the total.
