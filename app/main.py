@@ -652,13 +652,14 @@ def value_history_box() -> None:
             x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
             y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=56),  # the line stays below the day's numbers
                     axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
-        line = base.mark_line(color="#2f86e8", strokeWidth=2)
+        # tooltip=None on every mark, or Streamlit shows a box with the raw data
+        line = base.mark_line(color="#2f86e8", strokeWidth=2, tooltip=None)
         # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
         size, faint = (30, 1) if len(s) <= 95 else (70, 0)
-        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1).encode(
+        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1, tooltip=None).encode(
             size=alt.condition(hover, alt.value(80), alt.value(size)),
             opacity=alt.condition(hover, alt.value(1), alt.value(faint))).add_params(hover)
-        rule = base.mark_rule(color="gray", opacity=0.35).transform_filter(hover)
+        rule = base.mark_rule(color="gray", opacity=0.35, tooltip=None).transform_filter(hover)
         # The numbers of the day under the pointer, or of the newest day, across the top of the chart. Drawn by the chart itself, so
         # hovering doesn't rerun the app.
         shown = alt.Chart(s).transform_filter({"or": [
@@ -667,7 +668,7 @@ def value_history_box() -> None:
         top = []
         for left, width, label, value, color in ((0, 0.28, "date", "value", None), (0.3, 0.33, "label", "prev", "prev_color"),
                                                  (0.65, 0.35, "since_label", "since", "since_color")):
-            place = dict(align="left", baseline="top", x=alt.ExprRef(f"width * {left}"), limit=alt.ExprRef(f"width * {width}"))
+            place = dict(tooltip=None, align="left", baseline="top", x=alt.ExprRef(f"width * {left}"), limit=alt.ExprRef(f"width * {width}"))
             top.append(shown.mark_text(y=0, fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
             big = shown.mark_text(y=17, fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
             top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
