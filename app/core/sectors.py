@@ -131,13 +131,16 @@ def _fetch_yahoo(yf, symbol: str) -> dict[str, float] | None:
 
 
 def refresh(symbols: list[str], fetch=None) -> dict:
-    """Fetch and save sector data. Returns {'updated', 'total', 'missing', 'error'}."""
+    """Fetch and save sector data. Returns {'updated', 'total', 'missing', 'error'}.
+
+    An answer without sectors doesn't replace saved ones: the ticker keeps its data and its date, and is asked again later."""
     if fetch is None:
         yf = yf_setup()
         if yf is None:
             return {"updated": 0, "total": len(symbols), "missing": symbols,
                     "error": "The Yahoo Finance library is missing. Download the full app zip again to get it."}
         fetch = lambda s: _fetch_yahoo(yf, s)  # noqa: E731
+    saved = load_weights()
     updated, missing = 0, []
     with ThreadPoolExecutor(8) as pool:  # one or two requests each: a few at a time
         found = list(pool.map(fetch, symbols))
@@ -145,12 +148,16 @@ def refresh(symbols: list[str], fetch=None) -> dict:
         if w is None:  # offline / error: keep whatever was saved before
             missing.append(s)
             continue
+        had = saved.get(s)
+        if (not w or UNKNOWN in w) and had and UNKNOWN not in had:
+            missing.append(s)
+            continue
         save_weights(s, w)
         updated += 1
         if not w:
             missing.append(s)
     err = None
-    if symbols and updated == 0:
+    if symbols and all(w is None for w in found):
         err = "Couldn't get sector data from Yahoo Finance. Check your internet connection and try again."
     return {"updated": updated, "total": len(symbols), "missing": missing, "error": err}
 

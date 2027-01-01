@@ -787,12 +787,23 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
         "Chart", ["Bars", "Pie"], key="sector_chart_kind",
         on_change=lambda: db.set_setting("sector_chart_kind", st.session_state["sector_chart_kind"] or "Bars"),
     ) or "Bars"
-    sector_chart(summ, kind)
-    st.dataframe(summ, hide_index=True, width="stretch", column_config={"Value": MONEY, "%": PCT})
-    with st.expander("Full breakdown by ticker"):
+    with st.container():  # one place for the chart and the pie's caption: one element more or less above it closes the expander
+        sector_chart(summ, kind)
+    st.dataframe(summ, hide_index=True, width="stretch", height="content", column_config={"Value": MONEY, "%": PCT})
+    with st.expander("Full breakdown by ticker", key="sector_full_box"):
         total = expo["Value"].sum()
         full = expo.assign(**{"% of holdings": expo["Value"] / total * 100})
-        full = full.sort_values(["Sector", "Value"], ascending=[True, False])
+        names = list(summ["Sector"])
+        key = f"sector_filter_{'all' if len(accts) != 1 else accts['id'].iloc[0]}"
+        if key in st.session_state:  # a sector that's gone since, as its last holding was sold
+            st.session_state[key] = [s for s in st.session_state[key] if s in names]
+        only = st.multiselect("Sectors", names, key=key, placeholder="Filter by sector", label_visibility="collapsed")
+        if only:
+            full = full[full["Sector"].isin(only)].sort_values("Value", ascending=False)
+            st.markdown(amount_note(f"{', '.join(only)}: {{{{{money(full['Value'].sum())}}}}} · "
+                                    f"{{{{{full['% of holdings'].sum():.1f}%}}}} of holdings"), unsafe_allow_html=True)
+        else:
+            full = full.sort_values(["Sector", "Value"], ascending=[True, False])
         st.dataframe(full, hide_index=True, width="stretch",
                      column_config={"Value": MONEY, "% of holdings": PCT})
 
@@ -2084,8 +2095,11 @@ def _settings_market() -> None:
         if res["error"]:
             st.error(res["error"])
         elif res["missing"]:
-            st.warning(f"Updated {res['updated']} ticker(s). No sector data on Yahoo for: "
-                       + ", ".join(res["missing"]) + ". They show as Unknown.")
+            _known = {s for s, w in sectors.load_weights().items() if w}
+            _kept, _none = [s for s in res["missing"] if s in _known], [s for s in res["missing"] if s not in _known]
+            st.warning(f"Updated {res['updated']} ticker(s)."
+                       + (f" No sector data on Yahoo for: {', '.join(_none)}. They show as Unknown." if _none else "")
+                       + (f" Yahoo didn't send sectors for: {', '.join(_kept)}. They keep the data saved before." if _kept else ""))
         else:
             st.success(f"Updated sector data for {res['updated']} ticker(s).")
     _sts = sectors.last_updated(sectors.looked_up(db.holdings_df()))

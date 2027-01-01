@@ -89,6 +89,11 @@ def new_target_problem(tickers: pd.Series, targets: pd.Series, known: list[str])
         return "give the new row a ticker."
     if t.duplicated().any():
         return f"{t[t.duplicated()].iloc[0]} is in the table twice. Remove one of the rows."
+    cls = t.map(share_class)
+    for s, c in zip(t, cls):  # BRK-B typed below BRK.B
+        if s not in known and (cls == c).sum() > 1:
+            other = next(x for x, k in zip(t, cls) if k == c and x != s)
+            return f"{s} is already in the table as {other}. Set the target there and remove the {s} row."
     empty = t[~t.isin(known) & ~(targets.fillna(0) > 0)]
     return f"give {empty.iloc[0]} a target." if len(empty) else None
 

@@ -5,6 +5,11 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **New:** A filter box on Holdings: shows only the holdings whose ticker, name or group has what you type.
 - **New:** A filter box on Activity: shows only the entries whose ticker, type, account or note has what you type.
+- **New:** A sector filter for Full breakdown by ticker on Sectors: pick one or more sectors to see only their tickers, largest first, with the total.
+- **Changed:** The table under the Sectors chart shows every sector, without its own scrolling.
+- **Fixed:** A sector refresh could replace a ticker's saved sectors with nothing when Yahoo left them out, so it turned Unknown.
+- **Fixed:** A ticker target spelled differently from the holding, such as BRK-B for BRK.B, suggested selling one to buy the other.
+- **Fixed:** Full breakdown by ticker closed when you switched between bars and pie.
 
 ## 1.21.1 (Dec 31)
 - **Changed:** Value over time shows the day's value and changes at the top of the chart: the latest day's, or those of the day you hover over. This replaces the box that followed the pointer.

@@ -418,6 +418,9 @@ def test_sector_exposure_and_refresh(tmp_path, monkeypatch):
     assert summ.loc["Technology", "Biggest contributors"].startswith("VOO $3.3k, NVDA $3.0k")
     off = sectors.refresh(["VOO"], fetch=lambda s: None)
     assert off["error"] and sectors.load_weights()["VOO"]  # offline keeps saved data
+    gone = sectors.refresh(["VOO", "NVDA"], fetch=lambda s: {"VOO": {"Unknown": 0.99, "Cash Equivalents": 0.01}, "NVDA": {}}[s])
+    assert gone["missing"] == ["VOO", "NVDA"] and not gone["error"]  # so does an answer without sectors
+    assert sectors.load_weights()["VOO"] == data["VOO"] and sectors.load_weights()["NVDA"] == data["NVDA"]
 
 
 def test_broker_headers_schwab_style():
@@ -1139,6 +1142,7 @@ def test_new_target_row_waits_until_its_complete():
     assert check(["VOO", "BND", "gld"], [60, 40, None]) == "give GLD a target."
     assert check(["VOO", "BND", "GLD"], [50, 40, 10]) is None
     assert check(["VOO", "BND", " voo "], [60, 40, None]).startswith("VOO is in the table twice")
+    assert summary.new_target_problem(pd.Series(["BRK.B", "brk-b"]), pd.Series([0.0, 100.0]), ["BRK.B"]).startswith("BRK-B is already in the table as BRK.B")
 
 
 def test_change_text_and_one_week_range():
@@ -1938,6 +1942,11 @@ def test_share_classes_written_differently_are_the_same_ticker(tmp_path, monkeyp
     rows, _ = parse_holdings_csv("account,symbol,shares,price\nBrokerage,BRK-B,3,400\nBrokerage,VTI,1,300\n")
     autoimport.apply_import(rows.assign(account_id=1))
     assert set(db.holdings_df(1)["symbol"]) == {"BRK.B", "VTI"}
+    for scope in ("acct:1", db.COMBINED_SCOPE):  # a target typed the other way is for the shares held
+        db.save_ticker_targets(scope, {"BRK-B": 60, "VTI": 40})
+        assert db.get_ticker_targets(scope) == {"BRK.B": 60, "VTI": 40}
+    db.save_ticker_targets("acct:2", {"BRK-B": 100})
+    assert db.get_ticker_targets("acct:2") == {"BRK-B": 100}  # not held there: as typed
 
 
 def test_options_are_named_and_retirement_plans_are_traditional():

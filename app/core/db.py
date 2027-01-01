@@ -758,9 +758,16 @@ def set_target_by(account_id: int, target_by: str) -> None:
 
 
 def get_ticker_targets(scope: str) -> dict[str, float]:
+    """{ticker: target %}, spelled as the holdings are: a target for BRK-B is for the BRK.B you hold, not for another ticker
+    to buy by selling it."""
     with connect() as c:
         rows = c.execute("SELECT symbol, pct FROM ticker_targets WHERE scope = ?", (scope,)).fetchall()
-    return {r["symbol"]: r["pct"] for r in rows}
+        held = {r[0] for r in c.execute("SELECT symbol FROM holdings WHERE ? IN (?, 'acct:' || account_id)", (scope, COMBINED_SCOPE))}
+    by_class, out = {share_class(s): s for s in sorted(held)}, {}
+    for r in rows:
+        s = r["symbol"] if r["symbol"] in held else by_class.get(share_class(r["symbol"]), r["symbol"])
+        out[s] = out.get(s, 0.0) + r["pct"]
+    return out
 
 
 def save_ticker_targets(scope: str, targets: dict[str, float]) -> None:
