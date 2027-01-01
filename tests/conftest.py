@@ -22,6 +22,17 @@ def _init_db_with_examples(path=None):
             )
 
 
+def latest_day(at) -> dict:
+    """The newest day's texts at the top of Value over time, in an AppTest page."""
+    import pyarrow as pa
+    for chart in at.get("vega_lite_chart"):
+        for d in chart.proto.datasets:
+            df = pa.ipc.open_stream(d.data.data).read_pandas()
+            if "since_label" in df:
+                return df.iloc[-1].to_dict()
+    raise AssertionError("Value over time isn't on the page")
+
+
 @pytest.fixture(autouse=True)
 def _example_accounts(monkeypatch):
     monkeypatch.setattr(db, "init_db", _init_db_with_examples)

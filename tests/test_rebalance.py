@@ -1096,7 +1096,7 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     from pathlib import Path
     from streamlit.testing.v1 import AppTest
     from core import db as _db
-    from conftest import _real_init_db
+    from conftest import _real_init_db, latest_day
     monkeypatch.setattr(_db, "init_db", _real_init_db)
     _empty_install(tmp_path, monkeypatch)
     _db.set_setting("use_internet", "0")
@@ -1117,14 +1117,14 @@ def test_overview_saves_one_snapshot_per_day(tmp_path, monkeypatch):
     at = AppTest.from_file(app, default_timeout=60)
     at.run()
     assert not at.exception
-    assert any("since Jan 2, 2026" in c.value for c in at.caption)
+    assert latest_day(at)["since_label"].startswith("Since Jan 2")
     b = _db.add_account("Roth", "2222", "roth")
     _db.replace_holdings(b, pd.DataFrame([dict(symbol="VXUS", shares=10, price=60.0, avg_cost=None)]))
     at = AppTest.from_file(app, default_timeout=60)
     at.run()
     at.selectbox(key="acct_pick").select("Individual").run()
     assert not at.exception
-    assert any(c.value.startswith("Individual: <span class='chg-up'>+$1,100.00 (+55.0%)</span>") for c in at.caption)   # 2000 -> 3100, Roth left out
+    assert latest_day(at)["since"] == "+$1,100.00 (+55.0%)"   # 2000 -> 3100, Roth left out
     at.selectbox(key="acct_pick").select("Roth").run()
     assert any("Not enough days saved for Roth" in c.value for c in at.caption)
 
