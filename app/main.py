@@ -591,6 +591,10 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     st.altair_chart((bars + labels).properties(height=22 * len(data) + 75), width="stretch")
 
 
+# .chg-up and .chg-down for texts drawn in a chart, which has no CSS classes
+CHANGE_COLORS = {"+": "color-mix(in srgb, #16a34a 70%, currentColor)", "−": "color-mix(in srgb, #ef4444 70%, currentColor)"}
+
+
 def colored_change(text: str) -> str:
     """summary.change_text as HTML: green for an increase, red for a decrease (.chg-up and .chg-down)."""
     cls = {"+": "chg-up", "−": "chg-down"}.get(text[0], "")
@@ -637,23 +641,37 @@ def value_history_box() -> None:
             return
         from_start = s.attrs.get("from_start", False)
         hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
-        s, tip = summary.hover_lines(s)
-        tip = alt.ExprRef(tip)
+        s = summary.hover_lines(s)
+        s["newest"] = s["day"] == s["day"].max()
+        for col in ("prev", "since"):
+            s[f"{col}_color"] = s[col].str[:1].map(CHANGE_COLORS).fillna("currentColor")
         # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
         short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
         ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
         base = alt.Chart(s).encode(
             x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
-            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True),
+            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=56),  # the line stays below the day's numbers
                     axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
         line = base.mark_line(color="#2f86e8", strokeWidth=2)
         # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
         size, faint = (30, 1) if len(s) <= 95 else (70, 0)
-        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1, tooltip=tip).encode(
+        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1).encode(
             size=alt.condition(hover, alt.value(80), alt.value(size)),
             opacity=alt.condition(hover, alt.value(1), alt.value(faint))).add_params(hover)
-        rule = base.mark_rule(color="gray", opacity=0.35, tooltip=tip).transform_filter(hover)
-        st.altair_chart((line + rule + dots).properties(height=240), width="stretch")
+        rule = base.mark_rule(color="gray", opacity=0.35).transform_filter(hover)
+        # The numbers of the day under the pointer, or of the newest day, across the top of the chart. Drawn by the chart itself, so
+        # hovering doesn't rerun the app.
+        shown = alt.Chart(s).transform_filter({"or": [
+            {"param": hover.name, "empty": False},
+            {"and": ["datum.newest", {"param": hover.name, "empty": True}]}]})
+        top = []
+        for left, width, label, value, color in ((0, 0.28, "date", "value", None), (0.3, 0.33, "label", "prev", "prev_color"),
+                                                 (0.65, 0.35, "since_label", "since", "since_color")):
+            place = dict(align="left", baseline="top", x=alt.ExprRef(f"width * {left}"), limit=alt.ExprRef(f"width * {width}"))
+            top.append(shown.mark_text(y=0, fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
+            big = shown.mark_text(y=17, fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
+            top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
+        st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=290), width="stretch")
         first, last = s.iloc[0], s.iloc[-1]
         ch = summary.change_text(last["total"], first["total"], None if with_flows else summary.chained(s["ret"]))
         st.caption(("" if acct_id is None else f"{html.escape(picked)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. "
@@ -2634,12 +2652,6 @@ const setup = () => {
     const b = d.querySelector(".st-key-theme_changed button");
     if (b) b.click();
   }, 500));
-  // chart hover boxes: color the changes, e.g. +$5.00 (+0.1%), as the charts have no option for it
-  new MutationObserver(() => d.querySelectorAll("#vg-tooltip-element td.value").forEach(c => {
-    const s = c.textContent.trim().slice(0, 2);
-    c.classList.toggle("chg-up", s === "+$");
-    c.classList.toggle("chg-down", s === "\u2212$");
-  })).observe(d.body, {subtree: true, childList: true});
   d.addEventListener("click", (e) => {
     const t = e.target.closest && e.target.closest('a[href^="?go=tab-"]');
     if (t) {  // jump to a main tab, e.g. ?go=tab-targets
@@ -2942,8 +2954,8 @@ with tab_over:
                           help="Every account, including savings goals and accounts that aren't rebalanced, "
                                "plus uninvested cash.")
                 _days = summary.total_series(db.history_df())
-                if len(_days) > 1:  # the change since the last saved day, as in the Value over time hover box
-                    _last = summary.hover_lines(_days.tail(2))[0].iloc[-1]
+                if len(_days) > 1:  # the change since the last saved day, as at the top of Value over time
+                    _last = summary.hover_lines(_days.tail(2)).iloc[-1]
                     with st.container(key="total_change"):
                         st.caption(f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}", unsafe_allow_html=True)
                 with st.container(key="total_split"):

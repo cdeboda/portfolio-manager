@@ -121,12 +121,11 @@ def chained(rets) -> float:
     return out - 1
 
 
-def hover_lines(s: pd.DataFrame) -> tuple[pd.DataFrame, str]:
-    """total_series data with each day's changes added, and the chart expression for its hover box.
+def hover_lines(s: pd.DataFrame) -> pd.DataFrame:
+    """total_series data with the texts that Value over time shows for each day.
 
     Every day but the first shows its change from the last saved day and since the first one. The last saved day
-    is named when it isn't the day before (the app only saves on days it's open). It takes an expression because
-    a plain tooltip list has the same lines for every day, so some would be empty. With a `ret` column (the view
+    is named when it isn't the day before (the app only saves on days it's open). With a `ret` column (the view
     without deposits and withdrawals) the percentages are those returns.
     """
     def name(d: pd.Timestamp, year: int) -> str:
@@ -135,18 +134,13 @@ def hover_lines(s: pd.DataFrame) -> tuple[pd.DataFrame, str]:
     days, totals = list(s["day"]), list(s["total"].astype(float))
     pairs = list(zip(days, days[1:]))
     rets = list(s["ret"]) if "ret" in s else None
-    s = s.assign(
+    return s.assign(
+        date=[f"{d:%b} {d.day}, {d.year}" for d in days],
+        value=[f"{'−' if v < 0 else ''}${abs(v):,.2f}" for v in totals],
         label=[""] + ["From previous day" if (b - a).days == 1 else f"From {name(a, b.year)}" for a, b in pairs],
         prev=[""] + [change_text(b, a, rets and rets[i]) for i, (a, b) in enumerate(zip(totals, totals[1:]), 1)],
+        since_label=[""] + [f"Since {name(days[0], days[-1].year)}"] * len(pairs),
         since=[""] + [change_text(v, totals[0], rets and chained(rets[:i + 1])) for i, v in enumerate(totals[1:], 1)])
-    d = "(datum.datum || datum)"  # the hover areas around the points wrap the point's own data
-    what = "Without deposits/withdrawals" if rets else "Total value"
-    value = f"'Date': timeFormat({d}.day, '%b %-d, %Y'), '{what}': format({d}.total, '$,.2f')"
-    since = f"'Since {name(days[0], days[-1].year)}': {d}.since"
-    expr = f"{{{value}}}"
-    for lab in dict.fromkeys(s["label"][1:]):
-        expr = f"{d}.label === '{lab}' ? {{{value}, '{lab}': {d}.prev, {since}}} : {expr}"
-    return s, expr
 
 
 def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,

@@ -54,7 +54,7 @@ def test_with_no_activity_both_views_are_the_same(app):
     h = history(rows)
     a, b = summary.total_series(h), activity.series_without_flows(h, activity.entries())
     assert list(a["total"]) == list(b["total"]) and list(a["day"]) == list(b["day"])
-    ta, tb = summary.hover_lines(a)[0], summary.hover_lines(b)[0]
+    ta, tb = summary.hover_lines(a), summary.hover_lines(b)
     assert list(ta["prev"]) == list(tb["prev"]) and list(ta["since"]) == list(tb["since"])
 
 

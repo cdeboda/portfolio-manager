@@ -1159,11 +1159,12 @@ def test_hover_lines_name_the_last_saved_day_after_a_gap():
     from core import summary
     s = pd.DataFrame({"day": pd.to_datetime(["2026-12-20", "2026-12-21", "2026-12-28", "2027-01-04"]),
                       "total": [100.0, 110.0, 99.0, 99.0]})
-    out, expr = summary.hover_lines(s)
+    out = summary.hover_lines(s)
     assert list(out["label"]) == ["", "From previous day", "From Dec 21", "From Dec 28, 2026"]
     assert list(out["prev"]) == ["", "+$10.00 (+10.0%)", "−$11.00 (−10.0%)", "$0.00 (0.0%)"]
     assert list(out["since"])[2] == "−$1.00 (−1.0%)"
-    assert "'Since Dec 20, 2026'" in expr and all(f"'{x}':" in expr for x in out["label"][1:])
+    assert list(out["since_label"]) == [""] + ["Since Dec 20, 2026"] * 3
+    assert list(out["date"])[::3] == ["Dec 20, 2026", "Jan 4, 2027"] and list(out["value"])[1] == "$110.00"
 
 
 def test_renaming_a_group_keeps_its_tickers_and_targets(tmp_path, monkeypatch):
