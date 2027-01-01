@@ -13,6 +13,7 @@ import pandas as pd
 from . import activity, db, gains, profiles
 from .importer import normalize_last4, parse_holdings_csv, resolve_accounts, source_label  # noqa: F401
 from .prices import mark_prices_updated
+from .words import count
 
 DEFAULT_PATTERN = "holdings"
 ACTIVITY_PATTERN = "activity"
@@ -418,7 +419,7 @@ def check_activity(force: bool = False) -> dict | None:
             continue
         if not is_csv(f):
             r = gains.import_data(data, f.name, key, mtime, again=again)
-            if r["added"] or not again and (force or r["warnings"] or not r["ok"]):
+            if r["added"] or not again and (force or r["warnings"] or r["changed"] or not r["ok"]):
                 done.append(r)
             continue
         if cfg["pattern"].lower() in f.name.lower() and not activity.is_activity(data):
@@ -503,13 +504,13 @@ def _save_file(f: Path, mtime: float, parsed: pd.DataFrame, warns: list[str]) ->
     n = apply_import(parsed, replace=True)
     names = dict(zip(db.accounts_df()["id"], db.accounts_df()["name"]))
     accts = ", ".join(names.get(int(i), str(i)) for i in sorted(matched["account_id"].unique()))
-    msg = f"Imported {f.name} (saved {when}): " + (f"{n} holding(s) for {accts}" if len(matched) else "no rows matched an account")
+    msg = f"Imported {f.name} (saved {when}): " + (f"{count(n, 'holding')} for {accts}" if len(matched) else "no rows matched an account")
     if held:
-        msg += (f"; {held} row(s) with no matching account are waiting in "
+        msg += (f"; {count(held, 'row')} with no matching account {'is' if held == 1 else 'are'} waiting in "
                 "[Settings > Accounts](?go=settings-accounts--pending)")
     msg += "."
     if created:
-        msg += (f" Created {len(created)} account(s) from the file: {', '.join(created)}. Check each one's type "
+        msg += (f" Created {count(len(created), 'account')} from the file: {', '.join(created)}. Check each one's type "
                 "(Taxable, Traditional IRA or Roth) in [Settings > Accounts](?go=settings-accounts).")
     db.set_setting("auto_import_summary", msg)
     gone = _left_out(f, {int(i) for i in matched["account_id"].unique()}, names)

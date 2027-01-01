@@ -2,6 +2,17 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** *Show help text* in Settings > Appearance. Turn it off to put the long explanations behind a **?** that shows them when you hover over it.
+- **New:** A YTD button on Value over time.
+- **New:** When a gain/loss report has a different gain than a sell you have, Activity asks which one to keep.
+- **Changed:** Value over time shows the day's numbers beside the range buttons and the deposits switch, or below them in a narrow window.
+- **Changed:** On Rebalance, the tax type in each account's heading is smaller and gray.
+- **Changed:** Import mode in Settings > Import only shows for a holdings file.
+- **Changed:** Messages say "1 ticker" or "3 tickers" instead of "ticker(s)", and account types start with a capital in Settings > Accounts.
+- **Fixed:** A gain/loss report didn't fill in a sell that was placed as more than one order on a day. Its gain is now shared out by amount, as an estimate.
+- **Fixed:** The empty space at the top of Settings.
+
 ## 1.22.0 (Jan 1)
 - **New:** A filter box on Holdings: shows only the holdings whose ticker, name or group has what you type.
 - **New:** A filter box on Activity: shows only the entries whose ticker, type, account or note has what you type.

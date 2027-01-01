@@ -18,7 +18,7 @@ import pandas as pd
 
 from . import db
 from .importer import is_transactions, normalize_last4, resolve_accounts, split_account
-from .summary import RANGES
+from .summary import range_start
 
 TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
          "dividend": "Dividend", "interest": "Interest", "buy": "Buy", "sell": "Sell", "fee": "Fee"}
@@ -480,10 +480,9 @@ def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "
     v = (history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
          .pivot_table(index="day", columns="account_id", values="v", aggfunc="sum").sort_index().fillna(0.0))
     days = list(v.index)
-    off = RANGES.get(rng)
-    if off is not None:
-        first = f"{(today or pd.Timestamp.today().normalize()) - off:%Y-%m-%d}"
-        days = [d for d in days if d >= first]
+    first = range_start(rng, today)
+    if first is not None:
+        days = [d for d in days if d >= f"{first:%Y-%m-%d}"]
     if not days:
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
     moves = acts[acts["type"].isin(list(FLOWS)) & acts["counts"].notna()] if len(acts) else acts

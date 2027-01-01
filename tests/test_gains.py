@@ -152,3 +152,69 @@ def test_a_report_doesnt_change_how_later_deposits_count(app):
     autoimport.check_activity()
     with db.connect() as c:
         assert c.execute("SELECT COUNT(*) AS n FROM activity_imports WHERE read = 1").fetchone()["n"] == 0
+
+
+def test_a_sell_placed_as_two_orders_shares_the_gain(app):
+    sell("2026-03-03", "VTI", 150, 0.5)
+    sell("2026-03-03", "VTI", 300, 1)
+    sell("2026-04-02", "BRK.B", 400, 1, gain=30)    # one of the two was typed by hand: the other gets the rest
+    sell("2026-04-02", "BRK.B", 400, 1)
+    put(app / "1234.xlsx", REPORT)
+    r = autoimport.check_activity()
+    assert "estimate" in r["message"] and "VTI" in r["message"] and len(r["warnings"]) == 1 and gains.changed() == []
+    e = activity.entries()
+    assert sorted(e[e["symbol"] == "VTI"]["gain"]) == [-3.67, -1.83] and sorted(e[e["symbol"] == "BRK.B"]["gain"]) == [30, 70]
+    activity.undo_import(activity.last_import()["added_batch"])
+    assert sorted(activity.entries()["gain"].dropna()) == [30]
+
+
+def test_orders_of_two_days_or_other_amounts_are_not_one_sell(app):
+    sell("2026-03-02", "VTI", 150, 0.5)
+    sell("2026-03-03", "VTI", 300, 1)
+    sell("2026-04-02", "BRK.B", 400, 1)
+    sell("2026-04-02", "BRK.B", 390, 1)
+    m = gains.match(gains.parse(REPORT), account("Alpha"))
+    assert m["gains"] == [] and m["split"] == [] and len(m["left"]) == 3
+
+
+def test_two_orders_never_get_a_gain_over_their_amount(app):
+    sell("2026-04-02", "BRK.B", 10, 1, gain=-700)
+    sell("2026-04-02", "BRK.B", 790, 1)
+    m = gains.match(gains.parse(REPORT), account("Alpha"))
+    assert m["gains"] == [(m["gains"][0][0], 800)] if m["gains"] else "BRK-B" in [s["symbol"] for s in m["left"]]
+    assert all(g <= 790 for _, g in m["gains"])
+
+
+def test_a_different_gain_is_asked_about_and_never_changed_by_itself(app):
+    sell("2026-03-03", "VTI", 450, 1.5, gain=20)
+    sell("2026-04-02", "BRK.B", 800, 2, gain=99)
+    sell("2026-05-04", "GME", 20, 1, gain=5)        # the same gain: nothing to ask
+    put(app / "1234.xlsx", REPORT)
+    r = autoimport.check_activity()
+    assert r["ok"] and "2 sells have a different gain" in r["message"] and "tab-activity" in r["message"]
+    ask = gains.changed()
+    assert [(x["symbol"], x["was"], x["gain"]) for x in ask] == [("VTI", 20, -5.5), ("BRK.B", 99, 100)]
+    one = account("Alpha")
+    assert saved() == {("VTI", one): 20, ("BRK.B", one): 99, ("GME", one): 5}
+    gains.answer([x["id"] for x in ask], [ask[0]["id"]])
+    assert saved() == {("VTI", one): -5.5, ("BRK.B", one): 99, ("GME", one): 5} and gains.changed() == []
+    # the one kept isn't asked again, and undo takes back the one that changed
+    put(app / "1234.xlsx", REPORT + b"", later=60)
+    autoimport.check_activity()
+    assert gains.changed() == []
+    activity.undo_import(activity.last_import()["added_batch"])
+    assert saved()[("VTI", one)] == 20
+
+
+def test_a_question_goes_away_when_the_gain_is_edited_or_the_sell_deleted(app):
+    sell("2026-03-03", "VTI", 450, 1.5, gain=20)
+    sell("2026-04-02", "BRK.B", 800, 2, gain=99)
+    put(app / "1234.xlsx", REPORT)
+    autoimport.check_activity()
+    a, b = gains.changed()
+    with db.connect() as c:
+        c.execute("UPDATE activity SET gain = 7 WHERE id = ?", (a["id"],))
+        c.execute("DELETE FROM activity WHERE id = ?", (b["id"],))
+    assert gains.changed() == []
+    gains.answer([a["id"], b["id"]], [a["id"], b["id"]])
+    assert saved() == {("VTI", account("Alpha")): 7}

@@ -1,5 +1,5 @@
 """Robinhood's realized gain/loss report (an Excel file, one per account and year): fills in the realized gain of sells that are
-already on the Activity tab. It never adds a sell, and never changes a gain that's there.
+already on the Activity tab. It never adds a sell, and never changes a gain that's there by itself: when the report has another one, the user chooses (answer()).
 
 The report has a row for every lot sold, so a sell is all the rows with its ticker and date. A "Wash Sale Adj" row is a loss that
 moves to the replacement shares: it changes the gain, but its shares were counted already. The report doesn't say which account
@@ -19,6 +19,7 @@ import pandas as pd
 from . import activity, db
 from .classify import share_class
 from .importer import normalize_last4
+from .words import count
 
 NEEDED = ("closedate", "security", "sharessold", "proceeds")
 GAINS = ("stgainloss", "ltgainloss", "orgainloss")  # short term, long term, ordinary
@@ -138,9 +139,10 @@ def account_for(name: str, file: str, sells: list[dict]) -> int | None:
 
 # ---------- matching and saving ----------
 def match(sells: list[dict], account_id: int) -> dict:
-    """{'gains': [(entry id, gain)], 'had': how many have one already, 'left': the sells that fit no entry}."""
+    """{'gains': [(entry id, gain)], 'had': how many have one already, 'changed': the ones of those with another gain in the report,
+    'split': the sells placed as more than one order, 'left': the sells that fit no entry}."""
     with db.connect() as c:
-        have = [dict(r) for r in c.execute("SELECT id, day, symbol, amount, shares, gain FROM activity "
+        have = [dict(r) for r in c.execute("SELECT id, day, account_id, symbol, amount, shares, gain FROM activity "
                                            "WHERE type = 'sell' AND hidden = 0 AND account_id = ?", (int(account_id),))]
 
     def apart(s: dict, e: dict) -> int:
@@ -153,7 +155,17 @@ def match(sells: list[dict], account_id: int) -> dict:
             return False
         return not e["shares"] or abs(s["shares"] - float(e["shares"])) <= 1e-4
 
-    gains, had, left = [], 0, []
+    gains, had, left, changed, split = [], 0, [], [], []
+
+    def take(e: dict, gain: float) -> None:
+        nonlocal had
+        if e["gain"] is None:
+            gains.append((int(e["id"]), gain))
+            return
+        had += 1
+        if abs(float(e["gain"]) - gain) > 0.005:
+            changed.append({**{k: e[k] for k in ("id", "day", "account_id", "symbol", "amount")}, "was": float(e["gain"]), "gain": gain})
+
     pairs = sorted(((apart(s, e), abs(s["amount"] - float(e["amount"])), i, e["id"]) for i, s in enumerate(sells) for e in have if fits(s, e)))
     entry, used, done = {e["id"]: e for e in have}, set(), set()
     for _, _, i, eid in pairs:  # the closest ones first
@@ -161,14 +173,111 @@ def match(sells: list[dict], account_id: int) -> dict:
             continue
         done.add(i)
         used.add(eid)
-        if entry[eid]["gain"] is not None:
-            had += 1
-        elif sells[i]["gain"] <= float(entry[eid]["amount"]):
-            gains.append((int(eid), sells[i]["gain"]))
+        if sells[i]["gain"] <= float(entry[eid]["amount"]):
+            take(entry[eid], sells[i]["gain"])
         else:
             left.append(sells[i])
-    left += [s for i, s in enumerate(sells) if i not in done]
-    return {"gains": gains, "had": had, "left": sorted(left, key=lambda s: s["days"])}
+    for s in (s for i, s in enumerate(sells) if i not in done):
+        orders = _orders(s, [e for e in have if e["id"] not in used], apart)
+        shares = _shared_out(s["gain"], orders) if orders else []
+        if not orders or any(g > float(e["amount"]) for e, g in zip(orders, shares)):
+            left.append(s)
+            continue
+        used |= {e["id"] for e in orders}
+        split.append(s)
+        for e, g in zip(orders, shares):
+            take(e, g)
+    return {"gains": gains, "had": had, "changed": changed, "split": split, "left": sorted(left, key=lambda s: s["days"])}
+
+
+def _orders(s: dict, free: list[dict], apart) -> list[dict]:
+    """The entries of one day that are together this sell: the report adds up orders for the same ticker on the same day."""
+    days: dict[str, list[dict]] = {}
+    for e in free:
+        if share_class(s["symbol"]) == share_class(e["symbol"]) and e["shares"] and apart(s, e) <= activity.TRADE_DAYS:
+            days.setdefault(e["day"], []).append(e)
+    for es in sorted(days.values(), key=lambda es: apart(s, es[0])):
+        if (len(es) > 1 and abs(sum(float(e["shares"]) for e in es) - s["shares"]) <= 1e-4 * len(es)
+                and abs(sum(float(e["amount"]) for e in es) - s["amount"]) <= max(0.05 * len(es), 0.005 * s["amount"])):
+            return sorted(es, key=lambda e: e["id"])
+    return []
+
+
+def _shared_out(gain: float, orders: list[dict]) -> list[float]:
+    """One gain over the orders it's for, by amount. An order that has its gain keeps it, and the others share the rest. When all have
+    one and together they're this gain, they're right."""
+    known = [e for e in orders if e["gain"] is not None]
+    if len(known) == len(orders):
+        if abs(sum(float(e["gain"]) for e in known) - gain) <= 0.005 * len(orders):
+            return [float(e["gain"]) for e in orders]
+        known = []
+    rest = [e for e in orders if e not in known]
+    left, total, out = round(gain - sum(float(e["gain"]) for e in known), 2), sum(float(e["amount"]) for e in rest), {}
+    for e in rest[:-1]:
+        out[e["id"]] = round(left * float(e["amount"]) / total, 2)
+    out[rest[-1]["id"]] = round(left - sum(out.values()), 2)
+    return [out.get(e["id"], e["gain"]) for e in orders]
+
+
+def split_text(split: list[dict]) -> str:
+    who = ", ".join(dict.fromkeys(s["symbol"] for s in split))
+    return (f"{who} was sold in more than one order on a day. The report has one gain for them together, so it's shared out by amount: "
+            "the total is right, but each order's part is an estimate.")
+
+
+# ---------- gains that are different in a newer report ----------
+def _saved(key: str) -> list[dict]:
+    try:
+        return list(json.loads(db.get_setting(key, "") or "[]"))
+    except (ValueError, TypeError):
+        return []
+
+
+def _what(x: dict) -> tuple:
+    return x["id"], x["day"], x["symbol"], round(float(x["amount"]), 2), round(float(x["gain"]), 2)
+
+
+def changed_text(changed: list[dict]) -> str:
+    return f"{count(len(changed), 'sell')} {'has' if len(changed) == 1 else 'have'} a different realized gain in the report."
+
+
+def _ask(new: list[dict]) -> int:
+    """Remember the sells to ask about, but not ones where the user kept theirs. Returns how many of `new` are asked."""
+    kept = {_what(x) for x in _saved("gains_kept")}
+    new = [x for x in new if _what(x) not in kept]
+    if new:
+        ids = {x["id"] for x in new}
+        db.set_setting("gains_changed", json.dumps([*(x for x in _saved("gains_changed") if x["id"] not in ids), *new]))
+    return len(new)
+
+
+def changed() -> list[dict]:
+    """The sells to ask about: id, day, account_id, symbol, amount, was, gain. Not ones that were edited or deleted since."""
+    ask = _saved("gains_changed")
+    if not ask:
+        return []
+    with db.connect() as c:
+        now = {r["id"]: dict(r) for r in c.execute("SELECT id, day, account_id, symbol, amount, gain FROM activity WHERE type = 'sell' AND hidden = 0")}
+    return [x for x in ask if x["id"] in now and all(now[x["id"]][k] == x[k] for k in ("day", "account_id", "symbol", "amount"))
+            and now[x["id"]]["gain"] == x["was"]]
+
+
+def answer(asked: list[int], use: list[int]) -> None:
+    """Give the sells in `use` the report's gain, and keep the others of `asked` as they are. Undo the last import takes it back."""
+    ask = [x for x in changed() if x["id"] in asked]
+    take = [x for x in ask if x["id"] in use]
+
+    def put(c, batch: str) -> None:
+        for x in take:
+            c.execute("UPDATE activity SET gain = ? WHERE id = ?", (x["gain"], x["id"]))
+        log = [dict(id=x["id"], was={"gain": x["was"]}, now={"gain": x["gain"]}) for x in take]
+        c.execute("INSERT INTO settings(key, value) VALUES (?, ?)", (f"rebuilt:{batch}", json.dumps(log)))  # as a rebuild does, for undo_import
+
+    if take:
+        activity.save_import(pd.DataFrame(), "gain changes", 0.0, f"Changed the realized gain of {count(len(take), 'sell')} to the report's.",
+                             read=False, then=put)
+    db.set_setting("gains_kept", json.dumps([*_saved("gains_kept"), *(x for x in ask if x["id"] not in use)][-500:]))
+    db.set_setting("gains_changed", json.dumps([x for x in _saved("gains_changed") if x["id"] not in asked]))
 
 
 def left_text(left: list[dict]) -> str:
@@ -209,12 +318,17 @@ def import_data(data: bytes, name: str, file: str, mtime: float, account_id: int
     if acct is None:
         msg = f"{name} has realized gains, but not the account they're for. Choose it in [Settings > Import](?go=settings-import)."
         activity.save_import(empty, file, mtime, msg, unknown=1, read=False)
-        return {"file": file, "ok": False, "message": msg, "warnings": [], "added": 0}
+        return {"file": file, "ok": False, "message": msg, "warnings": [], "added": 0, "changed": 0}
     who = dict(zip(db.accounts_df()["id"], db.accounts_df()["name"]))[acct]
     m = match(sells, acct)
     n = len(m["gains"])
     msg = f"Imported {name}: " + (f"added the realized gain to {n} sell{'s' if n > 1 else ''} in {who}" if n else f"no new realized gains for {who}")
     msg += f", {m['had']} already had one." if m["had"] else "."
+    asked = _ask(m["changed"])
+    if asked:
+        msg += f" {count(asked, 'sell')} {'has' if asked == 1 else 'have'} a different gain in the report: choose which to keep on the [Activity tab](?go=tab-activity)."
+    if m["split"] and n:
+        msg += " " + split_text(m["split"])
     if n or not again:
         empty.attrs["gains"] = m["gains"]
         # read=False: it says nothing about deposits, and activity.save_import() goes by the last file that could have
@@ -223,4 +337,4 @@ def import_data(data: bytes, name: str, file: str, mtime: float, account_id: int
         if m["left"]:
             waiting[file] = batch if n else None
         db.set_setting("gains_waiting", json.dumps(waiting))
-    return {"file": file, "ok": True, "message": msg, "warnings": [left_text(m["left"])] if m["left"] else [], "added": n}
+    return {"file": file, "ok": True, "message": msg, "warnings": [left_text(m["left"])] if m["left"] else [], "added": n, "changed": asked}

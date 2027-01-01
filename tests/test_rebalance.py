@@ -684,7 +684,7 @@ def test_first_auto_import_creates_accounts(tmp_path, monkeypatch):
     assert set(acc.index) == {"Individual", "Roth IRA", "Binance US", "Account 4444"}
     assert acc.loc["Roth IRA", "tax_type"] == "roth" and acc.loc["Individual", "tax_type"] == "taxable"
     assert acc.loc["Individual", "number"] == "2222" and float(acc.loc["Individual", "cash"]) == 50
-    assert r["ok"] and "Created 4 account(s)" in r["message"] and _db.pending_df().empty
+    assert r["ok"] and "Created 4 accounts" in r["message"] and _db.pending_df().empty
     # Later imports never create accounts silently: a new account's rows wait in the holding area.
     import os, time
     f = tmp_path / "data" / "holdings2.csv"
@@ -1892,7 +1892,7 @@ def test_whole_shares_and_the_ira_show_on_rebalance(two_accounts):
     _db.save_accounts(df)
     _pick(at, "A")
     at.number_input(key=f"dep_{a}").set_value(777.0).run()
-    assert not at.exception and any("A · Traditional" in s.value for s in at.subheader)
+    assert not at.exception and any("A :gray[· Traditional" in s.value for s in at.subheader)
     t = next(t.value for t in at.dataframe if "Est. shares" in t.value.columns)
     assert len(t) and all(float(x) == int(x) for x in t["Est. shares"]) and t["Amount ($)"].sum() <= 777
     at.radio(key="mode_label").set_value(next(o for o in at.radio(key="mode_label").options if o.startswith("Buy only"))).run()

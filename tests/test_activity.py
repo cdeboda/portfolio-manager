@@ -216,7 +216,7 @@ def test_both_files_import_together_and_never_as_each_other(app):
     (app / "imports" / "holdings.csv").write_text("symbol,quantity,price,account\nVTI,3,300,Brokerage\n")
     write(app / "imports" / "holdings activity.csv", "2026-01-05,Brokerage,,dividend,VTI,9,,\n", later=30)  # newer, and matches both names
     r = autoimport.check_all()
-    assert r["ok"] and "holding(s)" in r["message"] and "1 new activity" in r["message"]
+    assert r["ok"] and "1 holding for" in r["message"] and "1 new activity" in r["message"]
     assert list(db.holdings_df()["symbol"]) == ["VTI"] and activity.dividends(1) == {"VTI": 9.0}
     from core.importer import parse_holdings_csv
     with pytest.raises(ValueError, match="activity file"):

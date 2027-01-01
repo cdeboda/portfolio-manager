@@ -7,6 +7,8 @@ import re
 
 import pandas as pd
 
+from .words import count
+
 ALIASES = {
     "account": ["account", "account name", "acct name", "account type", "account nickname", "account description",
                 "account name number", "account name and number", "brokerage account"],
@@ -164,7 +166,7 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
     if "symbol" not in cols or ("shares" not in cols and "value" not in cols):
         raise ValueError("The CSV needs at least a symbol and a shares (or quantity) column.")
     if h:
-        warnings.append(f"Skipped {h} line(s) above the column headers.")
+        warnings.append(f"Skipped {count(h, 'line')} above the column headers.")
 
     label = raw[cols["symbol"]].fillna("").astype(str).str.strip()
     sym = label.str.upper().str.replace(r"[*\s]+$", "", regex=True).str.replace(r"^[*\s]+", "", regex=True)
@@ -232,9 +234,9 @@ def parse_holdings_csv(data: bytes | str) -> tuple[pd.DataFrame, list[str]]:
     junk_named = junk & sym.ne("")
     bad = ~junk & ~options & (df["shares"].isna() | sym.eq(""))
     if junk_named.any():
-        warnings.append(f"Skipped {int(junk_named.sum())} total, pending or note row(s).")
+        warnings.append(f"Skipped {count(int(junk_named.sum()), 'total, pending or note row')}.")
     if bad.any():
-        warnings.append(f"Skipped {int(bad.sum())} row(s) without a symbol or share count.")
+        warnings.append(f"Skipped {count(int(bad.sum()), 'row')} without a symbol or share count.")
     if options.any():
         n = int(options.sum())
         warnings.append(f"Left out {n} option{'s' if n > 1 else ''} (calls or puts): options can't be tracked here.")

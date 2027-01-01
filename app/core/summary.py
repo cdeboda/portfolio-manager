@@ -76,7 +76,15 @@ def history_changed(saved_today: pd.DataFrame, rows: list[dict]) -> bool:
     return have != want
 
 
-RANGES = {"1W": pd.DateOffset(weeks=1), "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "1Y": pd.DateOffset(years=1), "All": None}
+RANGES = {"1W": pd.DateOffset(weeks=1), "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3), "YTD": "year", "1Y": pd.DateOffset(years=1), "All": None}
+
+
+def range_start(rng: str, today: pd.Timestamp | None = None) -> pd.Timestamp | None:
+    """The first day of a range, or None for all of it. Year to date starts at the last day of the year before, whose value it's compared with."""
+    today, off = today or pd.Timestamp.today().normalize(), RANGES.get(rng)
+    if off is None:
+        return None
+    return pd.Timestamp(today.year - 1, 12, 31) if isinstance(off, str) else today - off
 
 
 def new_target_problem(tickers: pd.Series, targets: pd.Series, known: list[str]) -> str | None:
@@ -158,10 +166,9 @@ def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | 
     h = history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
     s = h.groupby("day", as_index=False)["v"].sum().rename(columns={"v": "total"})
     s["day"] = pd.to_datetime(s["day"])
-    off = RANGES.get(rng)
-    if off is not None:
-        today = today or pd.Timestamp.today().normalize()
-        s = s[s["day"] >= today - off]
+    first = range_start(rng, today)
+    if first is not None:
+        s = s[s["day"] >= first]
     return s.sort_values("day").reset_index(drop=True)
 
 

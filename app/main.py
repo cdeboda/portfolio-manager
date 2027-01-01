@@ -23,6 +23,7 @@ from core import names as ticker_names
 from core.classify import is_coin, likely_coins, share_class, suggest_groups
 from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, normalize_last4, parse_holdings_csv, resolve_accounts
+from core.words import count
 from core.rebalance import (
     TAX_LABEL,
     UNASSIGNED,
@@ -167,10 +168,14 @@ def _sticky_tabs_css() -> None:
     /* Holdings: the table's own toolbar opens left of the Columns menu, not over it, and without its own column button */
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbar"] { right: 8.5rem; }
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbarButton"]:has([aria-label="Show/hide columns"]) { display: none; }
+    [data-testid="stLayoutWrapper"]:has(> .st-key-dsec_hist) { container: hist / inline-size; }
+    .st-key-hist_pick { position: relative; z-index: 1; width: fit-content !important; gap: .6rem; }  /* above the chart, which can start behind it */
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the range buttons */
     /* Rebalance: each account's status sits at the right end of its heading bar */
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; width: 100%; }
     [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > span { white-space: nowrap; }
+    [class*="st-key-dsec_acct_"] [data-testid="stHeading"] h3 > span > .stMarkdownColoredText {  /* its tax type, faded like the tab headings */
+        font-weight: 400; font-size: 0.72em; opacity: 0.65; color: inherit; margin: 0 auto 0 -0.6rem; }
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 > span { display: flex; justify-content: space-between; align-items: center; width: 100%; }  /* the links to their settings, at the right */
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a { font-size: 0.7em; text-decoration: none; opacity: 0.7; }
     :is(.st-key-dsec_all, .st-key-dsec_goals) [data-testid="stHeading"] h3 a:hover { opacity: 1; }
@@ -198,7 +203,7 @@ def _sticky_tabs_css() -> None:
        tab bar also sticks), and the hidden helpers above the tabs don't add gaps */
     [data-testid="stMainBlockContainer"] { padding-top: 3.75rem; padding-bottom: 1rem; }  /* and no empty scroll past the last section */
     [data-testid="stLayoutWrapper"]:has(> .st-key-settings_links),
-    [data-testid="stMainBlockContainer"] [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) { display: none; }
+    :is([data-testid="stMainBlockContainer"], [role="dialog"]) [data-testid="stElementContainer"]:has([data-testid="stMarkdownContainer"] > style:only-child) { display: none; }
     @media (max-width: 1100px) {  /* a narrow window: less empty space at the sides */
         [data-testid="stMainBlockContainer"] { padding-left: 2rem; padding-right: 2rem; }
     }
@@ -253,10 +258,32 @@ def _sticky_tabs_css() -> None:
     </style>""", unsafe_allow_html=True)
 
 
-def tab_heading(text: str, account: str | None = None) -> None:
-    """Sticky tab heading; `account` (the one picked in the sidebar) is shown after the title."""
+def show_help() -> bool:
+    """Settings > Appearance > Show help text. Off: the long explanations are behind a ? (warnings, results and questions always show)."""
+    return db.get_setting("show_help", "1") == "1"
+
+
+def tab_heading(text: str, account: str | None = None, about: str | None = None) -> None:
+    """Sticky tab heading; `account` (the one picked in the sidebar) is shown after the title. `about` explains the tab."""
     sub = f' <span class="tab-sub">· {html.escape(account)}</span>' if account else ""
     st.markdown(f'<h2 class="sticky-tab-heading">{text}{sub}</h2>', unsafe_allow_html=True)
+    if about:
+        help_note(about, f"About {text}")
+
+
+def settings_heading(title: str, about: str) -> None:
+    """A heading in Settings with a long explanation below it, or behind a ? (see show_help)."""
+    st.subheader(title, help=None if show_help() else about)
+    if show_help():
+        st.caption(about)
+
+
+def help_note(about: str, short: str) -> None:
+    """A long explanation, or just `short` with the rest behind a ? (see show_help)."""
+    if show_help():
+        st.caption(about)
+    else:
+        st.caption(short, help=about)
 
 
 _sticky_tabs_css()
@@ -627,12 +654,13 @@ def value_history_box() -> None:
             st.caption("This chart fills in as you use the app: it saves the total value of your accounts once a day, "
                        "so a line appears from your second day.")
             return
-        rng = st.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range", required=True,
-                                   label_visibility="collapsed") or "All"
+        pickers = st.container(key="hist_pick")  # the day's numbers are to the right of these, when there's room
+        rng = pickers.segmented_control("Range", list(summary.RANGES), default="All", key="hist_range", required=True,
+                                        label_visibility="collapsed") or "All"
         acct_id = picked_id
         acts = all_activity
         _cfg_widget_value("chart_flows", _flag("chart_flows", "1"))
-        with_flows = st.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
+        with_flows = pickers.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
                                on_change=lambda: db.set_setting("chart_flows", "1" if st.session_state["cfg_chart_flows"] else "0"),
                                help="Off shows only what your investments did: money you added or took out (the deposits, withdrawals and "
                                     "transfers on the Activity tab) doesn't count as change. The line ends at your real total. Earlier days are "
@@ -655,10 +683,18 @@ def value_history_box() -> None:
         # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
         short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
         ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
+        # The day's numbers go beside the range buttons and the switch: the chart is moved up behind them, and the numbers start right of
+        # them. In a narrow box they're below, in line with the buttons. The y axis has a fixed width, so where the box starts is known.
+        scale = FONT_SIZES.get(db.get_setting("font_size", "Default"), 16) / 16
+        axis = 14 + 7 * len(f"${s['total'].max():,.0f}")
+        beside, rows = round(345 * scale), round(76 * scale)  # the width and height of the buttons and the switch
+        wide = beside + 450  # the width of the box from where the numbers fit beside them
+        st.html(f"<style>@container hist (min-width: {wide + 10}px) {{ .st-key-hist_chart {{ margin-top: calc(-{rows}px - .6rem); }} }}</style>")
+        is_wide = f"width > {wide - axis}"
         base = alt.Chart(s).encode(
             x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
-            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=56),  # the line stays below the day's numbers
-                    axis=alt.Axis(format="$,.0f", grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
+            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=alt.ExprRef(f"{is_wide} ? {rows + 14} : 56")),  # the line stays below the day's numbers
+                    axis=alt.Axis(format="$,.0f", minExtent=axis, maxExtent=axis, grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
         # tooltip=None on every mark, or Streamlit shows a box with the raw data
         line = base.mark_line(color="#2f86e8", strokeWidth=2, tooltip=None)
         # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
@@ -673,13 +709,16 @@ def value_history_box() -> None:
             {"param": hover.name, "empty": False},
             {"and": ["datum.newest", {"param": hover.name, "empty": True}]}]})
         top = []
+        start = f"({is_wide} ? {beside - axis} : {-axis})"
         for left, width, label, value, color in ((0, 0.28, "date", "value", None), (0.3, 0.33, "label", "prev", "prev_color"),
                                                  (0.65, 0.35, "since_label", "since", "since_color")):
-            place = dict(tooltip=None, align="left", baseline="top", x=alt.ExprRef(f"width * {left}"), limit=alt.ExprRef(f"width * {width}"))
-            top.append(shown.mark_text(y=0, fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
-            big = shown.mark_text(y=17, fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
+            place = dict(tooltip=None, align="left", baseline="top", x=alt.ExprRef(f"{start} + (width - ({start})) * {left}"),
+                         limit=alt.ExprRef(f"(width - ({start})) * {width}"))
+            top.append(shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(21 * scale)} : 0"), fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
+            big = shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(56 * scale)} : 17"), fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
             top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
-        st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=290), width="stretch")
+        with st.container(key="hist_chart"):
+            st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=300), width="stretch")
         st.caption("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
                    "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."
                    + (" Most of the money was taken out, so the line starts at the real total instead of ending there." if from_start else ""))
@@ -741,8 +780,8 @@ def dividend_box() -> None:
 
 
 def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) -> None:
-    st.caption(f"What your holdings in {md_text(scope_label)} add up to by sector. Funds are split by their own sector mix; "
-               "bonds, cash equivalents, crypto and commodities are their own rows. View only: no targets or trades.")
+    help_note(f"What your holdings in {md_text(scope_label)} add up to by sector. Funds are split by their own sector mix; "
+              "bonds, cash equivalents, crypto and commodities are their own rows. View only: no targets or trades.", "About Sectors")
     h = holdings[holdings["account_id"].isin(accts["id"])]
     if h.empty or h["value"].sum() <= 0:
         st.info("No holdings to show yet.")
@@ -763,7 +802,7 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
         st.session_state[f"sector_new_{','.join(missing)}"] = True
         todo += [s for s in missing if s not in todo]
     if todo:
-        with st.spinner(f"Getting sector data for {len(todo)} ticker(s)..."):
+        with st.spinner(f"Getting sector data for {count(len(todo), 'ticker')}..."):
             res = sectors.refresh(todo)
         if res["error"]:
             st.error(res["error"])
@@ -776,9 +815,9 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
     else:
         st.caption("No sector data saved yet. Use **Refresh sector data** in [⚙️ Settings > Market data](?go=settings-market-data--sector).")
     if unknown:
-        st.info(f"{len(unknown)} ticker(s) count as Unknown: " + ", ".join(unknown[:12])
-                + (" ..." if len(unknown) > 12 else "") + ". **Refresh sector data** in [⚙️ Settings > Market data](?go=settings-market-data--sector) looks them up "
-                "again. A few, like some newer or specialty funds, may have no sector data on Yahoo at all.")
+        st.info(f"{count(len(unknown), 'ticker')} count{'s' if len(unknown) == 1 else ''} as Unknown: " + ", ".join(unknown[:12])
+                + (" ..." if len(unknown) > 12 else "") + ". **Refresh sector data** in [⚙️ Settings > Market data](?go=settings-market-data--sector) looks "
+                f"{'it' if len(unknown) == 1 else 'them'} up again. A few, like some newer or specialty funds, may have no sector data on Yahoo at all.")
     expo = sectors.exposure(h, sectors.load_weights())
     summ = sectors.summary(expo)
     if "sector_chart_kind" not in st.session_state:
@@ -855,7 +894,7 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
         table, labels, changed, lost = edits.merge(seen["data"], edited, labels, data, row_id)
         seen = ss[seen_key] = dict(key=key, data=data, table=table, labels=labels, kwargs=kwargs, draft=True, drawn=False) if changed else None
         if lost:
-            ss["flash"] = ("warning", f"{len(lost)} row(s) you changed aren't in the table any more, so those changes weren't saved.")
+            ss["flash"] = ("warning", f"{count(len(lost), 'row')} you changed {'isn' if len(lost) == 1 else 'aren'}'t in the table any more, so those changes weren't saved.")
         if drawn:
             st.rerun()
 
@@ -877,7 +916,7 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
         return edited
     removed = len(data) - sum(x is not None for x in labels)
     if confirm_deletes and removed:
-        st.warning(confirm_deletes.format(n=removed), icon="⚠️")
+        st.warning(confirm_deletes.format(n=removed, s="" if removed == 1 else "s", it="it" if removed == 1 else "them"), icon="⚠️")
         c1, c2, _ = st.columns([1, 1, 4])
         if c1.button("Yes, delete", key=f"{key}__yes", type="primary"):
             ss["saved_toast"] = save(edited)
@@ -1219,7 +1258,7 @@ def setup_steps() -> list[dict]:
              later_text="Import a holdings file in [⚙️ Settings > Import](?go=settings-import)."),
         dict(key="check", label="Check accounts", optional=False,
              done=not accounts.empty and pend.empty and db.get_setting("accounts_checked", "1") != "0",
-             next=(f"Choose an account for the {len(pend)} imported holding(s) waiting in "
+             next=(f"Choose an account for the {count(len(pend), 'imported holding')} waiting in "
                    "[⚙️ Settings > Accounts](?go=settings-accounts--pending)." if len(pend) else
                    f"Make sure each account's name and type (Taxable, Traditional IRA or Roth) are right in {acc_link}. "
                    "Types from an import are guessed from the name."),
@@ -1227,7 +1266,7 @@ def setup_steps() -> list[dict]:
              later_text="After your first import, check each account's name and type (Taxable, Traditional IRA or Roth) in "
                         f"{acc_link}, and choose an account for any holdings left waiting."),
         dict(key="groups", label="Assign groups", done=len(h) > 0 and not need_groups, optional=False,
-             next=f"Give your {len(need_groups)} ungrouped ticker(s) a group in [⚙️ Settings > Groups](?go=settings-groups). "
+             next=f"Give your {count(len(need_groups), 'ungrouped ticker')} a group in [⚙️ Settings > Groups](?go=settings-groups). "
                   "Suggest groups can do most of it.",
              done_text="Every ticker you hold has a group. Change them any time in [⚙️ Settings > Groups](?go=settings-groups).",
              later_text="Once your holdings are in, give each ticker a group in [⚙️ Settings > Groups](?go=settings-groups). "
@@ -1279,8 +1318,8 @@ def _settings_nav_css() -> None:
 
 
 def _settings_accounts() -> None:
-    st.subheader("Accounts")
-    st.caption(
+    settings_heading(
+        "Accounts",
         "Tax type labels every trade as Taxable, Traditional or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
         "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: Overview's "
         "total includes it, but rebalancing and targets don't; choose how much to put in under Cash to add in the sidebar."
@@ -1310,7 +1349,7 @@ def _settings_accounts() -> None:
     with _hl("accounts"):
         autosave_editor(
             a_df, "acct_edit", _save_accts, _check_accts, row_id="id",
-            confirm_deletes="Delete {n} account(s)? Their holdings are deleted too. This can't be undone "
+            confirm_deletes="Delete {n} account{s}, with the holdings in {it}? This can't be undone "
                             "(except from a backup in [⚙️ Settings > Backup](?go=settings-backup)).",
             num_rows="dynamic", hide_index=True, width="stretch",
             column_order=["name", "number", "tax_type", "excluded", "whole_shares", "cash"],
@@ -1318,7 +1357,7 @@ def _settings_accounts() -> None:
                 "name": st.column_config.TextColumn("Name", required=True),
                 "number": st.column_config.TextColumn("Last 4", help="Last 4 digits of the account number. Optional: "
                                                        "it helps imports match rows to this account."),
-                "tax_type": st.column_config.SelectboxColumn("Tax type", options=list(db.TAX_TYPES), required=True, default="taxable",
+                "tax_type": st.column_config.SelectboxColumn("Tax type", options=list(db.TAX_TYPES), format_func=str.title, required=True, default="taxable",
                                                                   help="Traditional is for a Traditional, rollover or other pre-tax IRA."),
                 "excluded": st.column_config.CheckboxColumn("Not rebalanced", default=False,
                                                          help="Never rebalanced: no targets, trades or Cash to add."),
@@ -1341,9 +1380,11 @@ def _goals_table() -> None:
     """Savings goals: one row per account; entering a goal amount makes the account a savings goal."""
     if accounts.empty:
         return
-    st.markdown("**Savings goals**")
-    st.caption("Enter a goal amount to track an account as a savings goal on the Overview tab. "
-               "The name and date are optional; with a date it shows how much to save each month.")
+    about = ("Enter a goal amount to track an account as a savings goal on the Overview tab. "
+             "The name and date are optional; with a date it shows how much to save each month.")
+    st.markdown("**Savings goals**", help=None if show_help() else about)
+    if show_help():
+        st.caption(about)
     g = accounts[["id", "name", "goal_name", "goal_amount", "goal_date"]].copy()
     g["goal_date"] = pd.to_datetime(g["goal_date"], errors="coerce")
 
@@ -1407,8 +1448,8 @@ def _pending_panel() -> None:
         return
     st.divider()
     with _hl("pending"):
-        st.warning(f"**{len(p)} imported holding(s) have no account yet.** They aren't counted anywhere until "
-                   "you choose where they go. Unsorted ones keep waiting.")
+        st.warning(f"**{count(len(p), 'imported holding')} {'has' if len(p) == 1 else 'have'} no account yet.** {'It isn' if len(p) == 1 else 'They aren'}'t counted anywhere until "
+                   f"you choose where {'it goes' if len(p) == 1 else 'they go'}. Unsorted ones keep waiting.")
         opts, new, suggest = _pending_plan_options(p)
         ss = st.session_state
         dest = ss.setdefault("pend_dest", {})  # pending_key -> option, so a choice can't move to another row
@@ -1471,7 +1512,7 @@ def _pending_panel() -> None:
                         dest[rk[int(rid)]] = d
             n_none = int((p["source"] == "").sum())
             if n_none:
-                st.caption(f"{n_none} holding(s) came with no account name. Sort them under **By ticker**.")
+                st.caption(f"{count(n_none, 'holding')} came with no account name. Sort {'it' if n_none == 1 else 'them'} under **By ticker**.")
         else:
             flt = st.text_input("Filter tickers", key="pending_filter", placeholder="Filter tickers",
                                 label_visibility="collapsed").strip().upper()
@@ -1525,7 +1566,7 @@ def _pending_panel() -> None:
                 disabled=["number"],
                 column_config={"name": st.column_config.TextColumn("Account name"),
                                "number": st.column_config.TextColumn("Last 4"),
-                               "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), required=True)})
+                               "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), format_func=str.title, required=True)})
             for k, nm, num, tt in zip(nd["key"], ned["name"], ned["number"], ned["tax_type"]):
                 nm = "" if nm is None or (isinstance(nm, float) and pd.isna(nm)) else str(nm)
                 typed[k] = {"name": nm, "tax_type": tt}
@@ -1550,8 +1591,8 @@ def _pending_panel() -> None:
                                      index=0 if a in fresh else 1, key=f"pending_overlap_{a}_{sig}",
                                      horizontal=True) == ADD
         label = " and ".join(x for x in [
-            f"create {len(final_new)} account(s)" if final_new else "",
-            f"move {n_move} holding(s)" if n_move else "",
+            f"create {count(len(final_new), 'account')}" if final_new else "",
+            f"move {count(n_move, 'holding')}" if n_move else "",
             f"delete {n_del}" if n_del else ""] if x) or "Move"
         if st.button(label[:1].upper() + label[1:], type="primary", disabled=not plan or bool(problems), key="pending_apply"):
             # A whole name from the file sent to one account is remembered for the next import
@@ -1566,11 +1607,11 @@ def _pending_panel() -> None:
             bump()
             left = len(db.pending_df())
             msg = ((f"Created {', '.join(res['created'])}. " if res["created"] else "")
-                   + (f"Moved {res['moved']} holding(s). " if res["moved"] else "")
+                   + (f"Moved {count(res['moved'], 'holding')}. " if res["moved"] else "")
                    + (f"Deleted {res['deleted']}. " if res["deleted"] else "")
                    + (f"{left} still waiting." if left else ""))
             if remember:
-                msg += f" Next time, {len(remember)} name(s) from your file go straight to their accounts."
+                msg += f" Next time, {count(len(remember), 'name')} from your file {'goes straight to its account' if len(remember) == 1 else 'go straight to their accounts'}."
             ss["flash"] = ("success", msg.strip())
             ss["settings_changed"] = True
             st.rerun()
@@ -1591,7 +1632,7 @@ def _links_panel() -> None:
         column_config={"label": "Name in the file", "account": "Goes to", "added": "Added",
                        "remove": st.column_config.CheckboxColumn("Remove", width="small")})
     gone = list(ed.loc[ed["remove"], "label"])
-    if st.button(f"Remove {len(gone) or ''} link(s)".replace("  ", " "), disabled=not gone, key="links_remove"):
+    if st.button(f"Remove {count(len(gone), 'link')}" if gone else "Remove links", disabled=not gone, key="links_remove"):
         db.delete_links(gone)
         st.session_state["links_ver"] = st.session_state.get("links_ver", 0) + 1
         st.rerun()
@@ -1604,20 +1645,20 @@ def _settings_groups() -> None:
     st.subheader("Groups")
     _need = sorted(sg.loc[sg["group"].isna(), "symbol"])
     if _need:
-        st.warning(f"**{len(_need)} ticker(s) have no group yet:** " + ", ".join(_need[:12])
+        st.warning(f"**{count(len(_need), 'ticker')} {'has' if len(_need) == 1 else 'have'} no group yet:** " + ", ".join(_need[:12])
                    + (f" and {len(_need) - 12} more" if len(_need) > 12 else "") + ". Use Suggest groups below to fill them in.")
     if not _need:
         _hl_clear("groups")
     with _hl("groups"), st.expander(f"Suggest groups automatically{f' ({len(_need)} need a group)' if _need else ''}",
                      icon=":material/auto_awesome:" if _need else None,
                      expanded=bool(_need) or bool(st.session_state.get("group_suggestions"))):
-        st.caption("Checks a built-in list of common ETFs and funds first, then Yahoo Finance's fund category "
-                   "(or the company's country for individual stocks). Nothing changes until you apply.")
+        help_note("Checks a built-in list of common ETFs and funds first, then Yahoo Finance's fund category "
+                  "(or the company's country for individual stocks). Nothing changes until you apply.", "Nothing changes until you apply.")
         recheck = st.checkbox("Also re-check tickers that already have a group")
         use_net = st.checkbox("Look up tickers that aren't in the built-in list on Yahoo Finance", value=use_internet,
                               disabled=not use_internet, help=NET_OFF if not use_internet else None)
         to_check = sorted(sg["symbol"]) if recheck else sorted(sg.loc[sg["group"].isna(), "symbol"])
-        st.caption(f"{len(to_check)} ticker(s) to check." if to_check else "Every ticker already has a group.")
+        st.caption(f"{count(len(to_check), 'ticker')} to check." if to_check else "Every ticker already has a group.")
         if st.button("Suggest groups", disabled=not to_check, type="primary" if _need else "secondary"):
             with st.spinner("Looking up tickers..."):
                 st.session_state["group_suggestions"] = suggest_groups(
@@ -1651,22 +1692,22 @@ def _settings_groups() -> None:
             chosen = s_edit[s_edit["Apply"] & s_edit["Suggested group"].notna()]
             new_groups = sorted(set(chosen["Suggested group"]) - set(groups["name"]))
             if new_groups:
-                st.caption("Applying will also create the group(s): " + ", ".join(new_groups) + ".")
+                st.caption(f"Applying will also create {'this group' if len(new_groups) == 1 else 'these groups'}: " + ", ".join(new_groups) + ".")
             _btns = st.container(horizontal=True, gap="small")
             if _btns.button("Apply checked", type="primary", disabled=chosen.empty, width="content"):
                 if new_groups:
                     db.save_groups(pd.concat([groups, pd.DataFrame({"name": new_groups})], ignore_index=True))
                 db.save_symbol_groups(chosen.rename(columns={"Ticker": "symbol", "Suggested group": "group"})[["symbol", "group"]])
                 del st.session_state["group_suggestions"]
-                st.success(f"Saved groups for {len(chosen)} ticker(s).")
+                st.success(f"Saved groups for {count(len(chosen), 'ticker')}.")
                 st.rerun()
             if _btns.button("Discard suggestions", width="content"):
                 del st.session_state["group_suggestions"]
                 st.rerun()
 
-    st.caption("A group is an asset class such as US Stocks. The preferred ticker is what buys go into "
-               "(leave blank to use the largest holding in that group). Uninvested cash is not a group; "
-               "use Cash Equivalents only for cash-like funds such as SGOV.")
+    help_note("A group is an asset class such as US Stocks. The preferred ticker is what buys go into "
+              "(leave blank to use the largest holding in that group). Uninvested cash is not a group; "
+              "use Cash Equivalents only for cash-like funds such as SGOV.", "About groups")
     def _check_groups(e: pd.DataFrame) -> str | None:
         if _blank(e["name"]).any():
             return "give the new group a name."
@@ -1683,7 +1724,7 @@ def _settings_groups() -> None:
         groups.assign(old_name=groups["name"]),  # hidden: tells a renamed group from a new one
         "groups_edit", _save_groups, _check_groups, row_id="old_name", num_rows="dynamic", hide_index=True,
         column_order=["name", "preferred_symbol"],
-        confirm_deletes="Delete {n} group(s)? Their targets are deleted too, and their tickers are left with no group.",
+        confirm_deletes="Delete {n} group{s}? The targets for {it} are deleted too, and the tickers in {it} are left with no group.",
         column_config={"name": st.column_config.TextColumn("Group", required=True, help="Renaming a group keeps its tickers "
                                                            "and targets. The Sectors tab knows Bonds, Cash Equivalents, Crypto and "
                                                            "Commodities by these names, so it's best to leave those four as they are."),
@@ -1723,7 +1764,7 @@ def _import_activity_file(up) -> None:
     for w in warns + more:
         st.warning(w)
     if len(unknown):
-        st.warning(f"{len(unknown)} row(s) name an account you don't have, so they're left out. Add the account first, or import its holdings.")
+        st.warning(f"{count(len(unknown), 'row')} for an account you don't have {'is' if len(unknown) == 1 else 'are'} left out. Add the account first, or import its holdings.")
     here = len(parsed) - len(new) - len(unknown)
     st.info(f"This is an activity file: **{len(new)} new** entr{'y' if len(new) == 1 else 'ies'}" + (f", {here} already here." if here else "."))
     ask = int(new["repeats"].notna().sum())
@@ -1773,10 +1814,12 @@ def _import_gains_report(up) -> None:
     m = gains.match(sells, acct)
     n = len(m["gains"])
     st.info(f"This is a realized gain/loss report. It has the gain of **{n}** sell{'' if n == 1 else 's'} you have without one"
-            + (f"; {m['had']} already {'has' if m['had'] == 1 else 'have'} one and won't change." if m["had"] else "."))
+            + (f"; {m['had']} already {'has' if m['had'] == 1 else 'have'} one." if m["had"] else "."))
     if m["left"]:
         st.warning(gains.left_text(m["left"]))
-    if n and st.button("Add the realized gains", type="primary"):
+    if m["changed"]:
+        st.info(f"{gains.changed_text(m['changed'])} You choose which to keep on the Activity tab, after the next step.")
+    if (n or m["changed"]) and st.button("Add the realized gains" if n else "Continue", type="primary"):
         r = gains.import_data(up.getvalue(), up.name, f"upload: {up.name}", pd.Timestamp.now().timestamp(), account_id=int(acct))
         _hl_clear("import")
         st.session_state["import_msg"] = r["message"]
@@ -1786,31 +1829,29 @@ def _import_gains_report(up) -> None:
 
 
 def _settings_import_file() -> None:
-    st.subheader("Import a file")
-    names = dict(zip(accounts["name"], accounts["id"]))
-    if not names:
-        st.info("You have no accounts yet. Importing a file creates the accounts it names (you check them first). "
-                "Rows with no account name wait in [Settings > Accounts](?go=settings-accounts) for you to sort.")
-    st.caption(
-        "Columns: symbol and shares are required; price, avg_cost, account, last_4 and group are optional. "
+    settings_heading(
+        "Import a file",
+        "**Holdings:** symbol and shares are required; price, avg_cost, account, last_4 and group are optional. "
         "Broker exports (Robinhood, Fidelity, Schwab, Vanguard, E*TRADE and others) usually import as-is: "
         "title lines, totals and disclaimer rows are skipped, and an account column like 'Roth IRA ••••5678' "
         "is split into name and last 4. "
         "Use the account column for the account name (e.g. Roth IRA) and last_4 for the last 4 digits "
         "of the account number (e.g. 1234). Either one is enough; last_4 wins if both are given. "
-        "Rows with symbol CASH become the account's cash."
-    )
-    st.caption("An activity file (deposits, withdrawals, transfers, dividends, interest, buys, sells and fees) goes here too. Its columns: "
-               "date, type, amount, and account or last_4; symbol, shares, price, realized_gain, note and id are optional. For a trade, or coins moved from "
-               "or to a wallet, shares and price can stand in for the amount. Only entries you don't have yet are added.")
-    st.caption("Robinhood's realized gain/loss report (.xlsx) goes here too. It fills in the gain of sells on the Activity tab that have none.")
+        "Rows with symbol CASH become the account's cash.\n\n"
+        "**Activity** (deposits, withdrawals, transfers, dividends, interest, buys, sells and fees): date, type, amount, and account or last_4 "
+        "are required; symbol, shares, price, realized_gain, note and id are optional. For a trade, or coins moved from "
+        "or to a wallet, shares and price can stand in for the amount. Only entries you don't have yet are added.\n\n"
+        "**Robinhood's realized gain/loss report** (.xlsx): fills in the gain of sells on the Activity tab that have none.")
+    names = dict(zip(accounts["name"], accounts["id"]))
+    if not names:
+        st.info("You have no accounts yet. Importing a file creates the accounts it names (you check them first). "
+                "Rows with no account name wait in [Settings > Accounts](?go=settings-accounts) for you to sort.")
     with st.container(horizontal=True):
         st.download_button("Holdings template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
         st.download_button("Activity template", activity.TEMPLATE, file_name="activity_template.csv", mime="text/csv")
     if "import_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
         st.success(st.session_state.pop("import_msg"))
     up = _hl("import").file_uploader("CSV file, or a gain/loss report", type=["csv", "xlsx"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
-    how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
     if up is not None and up.name.lower().endswith(".xlsx"):
         _import_gains_report(up)
         up = None
@@ -1826,13 +1867,14 @@ def _settings_import_file() -> None:
         for w in warns:
             st.warning(w)
         if parsed is not None:
+            how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
             no_acct = _blank(parsed["account"]) & _blank(parsed["last_4"])
             # A new install has no accounts yet: offer to create the ones the file names.
             to_make = autoimport.new_accounts(zip(parsed["account"], parsed["last_4"])) if accounts.empty else None
             made_ed = None
             if to_make is not None and len(to_make):
-                st.info(f"**These {len(to_make)} account(s) will be created from the file.** Check the names "
-                        "and types (Taxable, Traditional IRA or Roth); you can change them later in Settings > Accounts."
+                st.info(f"**{count(len(to_make), 'account')} will be created from the file.** Check the name "
+                        "and type (Taxable, Traditional IRA or Roth); you can change them later in Settings > Accounts."
                         + (" Accounts with no last 4 are matched by name, so if you rename one, later imports "
                            "that use the file's name won't find it." if to_make["number"].isna().any() else ""))
                 made_ed = st.data_editor(
@@ -1840,7 +1882,7 @@ def _settings_import_file() -> None:
                     key=f"imp_newacct_{st.session_state.get('upload_n', 0)}", disabled=["number"],
                     column_config={"name": st.column_config.TextColumn("Account name", required=True),
                                    "number": st.column_config.TextColumn("Last 4"),
-                                   "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), required=True,
+                                   "tax_type": st.column_config.SelectboxColumn("Type", options=list(db.TAX_TYPES), format_func=str.title, required=True,
                                                     help="Taxable, Traditional IRA or Roth. Guessed from the name; trades are labeled by it.")})
                 parsed["account_id"], acct_warns = pd.Series([None] * len(parsed), index=parsed.index, dtype=object), []
             else:
@@ -1852,7 +1894,7 @@ def _settings_import_file() -> None:
             if no_acct.any():
                 SKIP, LATER = "Skip these rows", "Decide later (keep them with no account)"
                 _syms = list(dict.fromkeys(parsed.loc[no_acct, "symbol"].astype(str)))
-                st.info(f"**{int(no_acct.sum())} row(s) have no account:** " + ", ".join(_syms[:15])
+                st.info(f"**{count(int(no_acct.sum()), 'row')} {'has' if no_acct.sum() == 1 else 'have'} no account:** " + ", ".join(_syms[:15])
                         + (" ..." if len(_syms) > 15 else "") + ". Which account should they go to?")
                 pick = st.selectbox("Account for rows with no account", [*names, LATER, SKIP],
                                     index=None if names else 0,
@@ -1882,9 +1924,9 @@ def _settings_import_file() -> None:
                     total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
                 held = int(keep["account_id"].isna().sum())
                 _hl_clear("import")
-                st.session_state["import_msg"] = ((f"Created {len(made)} account(s): {', '.join(made)}. " if made else "")
-                                                  + f"Imported {total} holding(s) from {up.name}."
-                                                  + (f" {held} row(s) with no account are waiting in Settings > Accounts."
+                st.session_state["import_msg"] = ((f"Created {count(len(made), 'account')}: {', '.join(made)}. " if made else "")
+                                                  + f"Imported {count(total, 'holding')} from {up.name}."
+                                                  + (f" {count(held, 'row')} with no account {'is' if held == 1 else 'are'} waiting in Settings > Accounts."
                                                      if held else ""))
                 st.session_state["upload_n"] = st.session_state.get("upload_n", 0) + 1  # clears the file box
                 st.rerun()
@@ -1911,8 +1953,7 @@ def _entry_text(r: dict, keys=("day", "amount", "shares", "gain")) -> str:
 
 def _settings_rebuild() -> None:
     """Make Activity match a file, after showing what would change (see core/rebuild.py)."""
-    st.subheader("Rebuild activity from a file")
-    st.caption("For when an earlier import had mistakes, such as wrong dates. It compares Activity with the file, shows what would change, and does "
+    settings_heading("Rebuild activity from a file", "For when an earlier import had mistakes, such as wrong dates. It compares Activity with the file, shows what would change, and does "
                "nothing until you confirm. Your data is backed up first. Holdings, targets, settings and the saved days of Value over time stay as they are.")
     if "rebuild_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
         st.success(st.session_state.pop("rebuild_msg"))
@@ -1937,7 +1978,7 @@ def _settings_rebuild() -> None:
     for w in warns + p.warnings:
         st.warning(w)
     if len(p.unknown):
-        st.warning(f"{len(p.unknown)} row(s) name an account you don't have, so they're left out.")
+        st.warning(f"{count(len(p.unknown), 'row')} for an account you don't have {'is' if len(p.unknown) == 1 else 'are'} left out.")
     names = dict(zip(accounts["id"].astype(int), accounts["name"]))
     same = p.same + len(p.gains)
     st.markdown(f"**{md_text(name)}:** {same} entr{'y' if same == 1 else 'ies'} already match{'es' if same == 1 else ''}.")
@@ -2105,6 +2146,8 @@ def _settings_appearance() -> None:
             st.session_state["_reload_for_theme"] = True  # the page reloads once to pick up the system theme
         st.session_state["settings_changed"] = True
 
+    st.toggle("Show help text", key=_cfg_widget_value("show_help", show_help()), on_change=_save_cfg, args=("show_help", "bool"),
+              help="Off puts the long explanations behind a ? that shows them when you hover over it. Warnings, results and questions always show.")
     st.radio("Theme", list(THEMES), key="cfg_theme", horizontal=True, on_change=_save_theme,
              help="Use system default follows your computer's light or dark setting.")
     st.radio("Theme color", list(THEME_COLORS), horizontal=True,
@@ -2150,18 +2193,18 @@ def _settings_market() -> None:
                   "showing as Unknown.")
     if _sector_clicked:
         _syms = sectors.looked_up(db.holdings_df())
-        with st.spinner(f"Getting sector data for {len(_syms)} ticker(s)..."):
+        with st.spinner(f"Getting sector data for {count(len(_syms), 'ticker')}..."):
             res = sectors.refresh(_syms)
         if res["error"]:
             st.error(res["error"])
         elif res["missing"]:
             _known = {s for s, w in sectors.load_weights().items() if w}
             _kept, _none = [s for s in res["missing"] if s in _known], [s for s in res["missing"] if s not in _known]
-            st.warning(f"Updated {res['updated']} ticker(s)."
+            st.warning(f"Updated {count(res['updated'], 'ticker')}."
                        + (f" No sector data on Yahoo for: {', '.join(_none)}. They show as Unknown." if _none else "")
                        + (f" Yahoo didn't send sectors for: {', '.join(_kept)}. They keep the data saved before." if _kept else ""))
         else:
-            st.success(f"Updated sector data for {res['updated']} ticker(s).")
+            st.success(f"Updated sector data for {count(res['updated'], 'ticker')}.")
     _sts = sectors.last_updated(sectors.looked_up(db.holdings_df()))
     if _sts:
         _t = pd.Timestamp(_sts)
@@ -2170,8 +2213,7 @@ def _settings_market() -> None:
 
 
 def _settings_profiles() -> None:
-    st.subheader("Profiles")
-    st.caption("Keep another set of accounts apart from yours, such as a parent's. Each profile has its own accounts, holdings, "
+    settings_heading("Profiles", "Keep another set of accounts apart from yours, such as a parent's. Each profile has its own accounts, holdings, "
                "targets, history, settings and backups, and nothing is combined. Only the look (Appearance) is shared.")
     if "profile_msg" in st.session_state:
         _ok, _msg = st.session_state["profile_msg"]
@@ -2901,9 +2943,9 @@ with tab_dash:
 
     _pend = db.pending_df()
     if len(_pend):
-        st.warning(f"{len(_pend)} imported holding(s) have no account, so they aren't counted: "
+        st.warning(f"{count(len(_pend), 'imported holding')} {'has' if len(_pend) == 1 else 'have'} no account, so {'it isn' if len(_pend) == 1 else 'they aren'}'t counted: "
                    + ", ".join(list(dict.fromkeys(_pend["symbol"]))[:12])
-                   + ". Move them to an account in [⚙️ Settings > Accounts](?go=settings-accounts--pending).")
+                   + f". Move {'it' if len(_pend) == 1 else 'them'} to an account in [⚙️ Settings > Accounts](?go=settings-accounts--pending).")
     if len(unassigned):
         st.warning(
             "These holdings have no group yet, so they are left out of rebalancing: "
@@ -2959,7 +3001,7 @@ with tab_dash:
             elif tg and value > 0:
                 n_out = int(allocation_table(cur, tg, threshold)["Out of band"].sum())
                 state = f" :small[:orange[{n_out} out of band]]" if n_out else " :small[:green[On target]]"
-            st.subheader(f"{md_text(a.name)} · {tax}{state}", anchor=False)
+            st.subheader(f"{md_text(a.name)} :gray[· {tax}]{state}", anchor=False)
             add = float(deposits.get(a.id, 0.0))
             cash_note = f"Invested {{{{{money(value)}}}}} · Uninvested cash {{{{{money(float(a.cash or 0))}}}}} (not counted)"
             if add:
@@ -3110,7 +3152,7 @@ with tab_over:
                         "</style><div class='acct-lines'>" + "".join(lines) + "</div>")
             _pend_o = db.pending_df()
             if len(_pend_o):
-                st.caption(f"{len(_pend_o)} imported holding(s) waiting for an account aren't counted. Sort them in "
+                st.caption(f"{count(len(_pend_o), 'imported holding')} waiting for an account {'isn' if len(_pend_o) == 1 else 'aren'}'t counted. Sort {'it' if len(_pend_o) == 1 else 'them'} in "
                            "[⚙️ Settings > Accounts](?go=settings-accounts--pending).")
 
     if len(accounts):
@@ -3166,8 +3208,8 @@ def _holdings_tab() -> None:
     acct_id, acct_name = picked_id, picked
     tab_heading("Holdings", picked)
     if acct_id is not None:
-        st.caption("To import a CSV, use [⚙️ Settings > Import](?go=settings-import). A row with symbol CASH sets the account's uninvested cash (shown in [⚙️ Settings > Accounts](?go=settings-accounts)) "
-                   "instead of becoming a holding.")
+        help_note("To import a CSV, use [⚙️ Settings > Import](?go=settings-import). A row with symbol CASH sets the account's uninvested cash (shown in [⚙️ Settings > Accounts](?go=settings-accounts)) "
+                  "instead of becoming a holding.", "About Holdings")
     _every = db.holdings_df()
     _small = summary.small_prices(_every if acct_id is None else _every[_every["account_id"] == acct_id])
     h = summary.combine_holdings(_every) if acct_id is None else db.holdings_df(acct_id)
@@ -3181,7 +3223,7 @@ def _holdings_tab() -> None:
     _todo = [x for x in ticker_names.missing(_every, acct_id) if (x, _group_of[x]) not in _tried] if use_internet else []
     if _todo:
         _tried.update((x, _group_of[x]) for x in _todo)
-        with st.spinner(f"Looking up the names of {len(_todo)} ticker(s)..."):
+        with st.spinner(f"Looking up the name{'' if len(_todo) == 1 else 's'} of {count(len(_todo), 'ticker')}..."):
             ticker_names.look_up(_every, _todo)
     h["name"] = h["symbol"].map(ticker_names.names(_every))
     h["shares"] = h["shares"].round(10)  # shown in full, so without a sum's stray digits (0.30000000000000004)
@@ -3283,7 +3325,7 @@ def _holdings_tab() -> None:
         if _tiny:
             e = e.assign(shares=summary.typed_prices(e["shares"], h["shares"], summary.count_text))
         e = pd.concat([x[["symbol", "shares", "price", "avg_cost"]] for x in (_rest, e) if len(x)] or [e], ignore_index=True)
-        return f"Saved {db.replace_holdings(acct_id, e)} holding(s) for {acct_name}."
+        return f"Saved {count(db.replace_holdings(acct_id, e), 'holding')} for {acct_name}."
 
     def _check_holdings(e: pd.DataFrame) -> str | None:
         e = e[~(_blank(e["symbol"]) & e["shares"].isna())]  # empty rows are ignored (not saved)
@@ -3378,6 +3420,26 @@ def _ask_repeats(names: dict[int, str]) -> None:
         st.caption(f"And {len(ask) - most} more, which show here as you answer these.")
 
 
+def _ask_gains(names: dict[int, str]) -> None:
+    """Sells whose realized gain is different in a newer gain/loss report."""
+    ask = [x for x in gains.changed() if x["account_id"] in names and picked_id in (None, x["account_id"])]
+    if not ask:
+        return
+    with st.container(border=True, key="act_gains"):
+        st.markdown(f"Robinhood's report has a different realized gain for **{count(len(ask), 'sell')}**, as when a later wash sale changed it. "
+                    "Tick the ones to change to the report's.")
+        t = pd.DataFrame([{"Use the report's": True, "Date": pd.Timestamp(x["day"]), "Account": names[x["account_id"]], "Ticker": x["symbol"],
+                           "Yours": x["was"], "In the report": x["gain"]} for x in ask])
+        e = st.data_editor(t, hide_index=True, width="stretch", key="gains_ask_" + "_".join(f"{x['id']}:{x['gain']}" for x in ask)[:200],
+                           disabled=[c for c in t if c != "Use the report's"],
+                           column_config={"Date": st.column_config.DateColumn(format="MMM D, YYYY"),
+                                          **{c: st.column_config.NumberColumn(format="dollar") for c in ("Yours", "In the report")}})
+        use = [x["id"] for x, yes in zip(ask, e["Use the report's"]) if yes]
+        label = "Keep all of mine" if not use else f"Use the report's for {count(len(use), 'sell')}" + (", keep the rest" if len(use) < len(ask) else "")
+        st.button(label, key="gains_answer", type="primary", on_click=gains.answer, args=([x["id"] for x in ask], use),
+                  help="You can take a change back with Undo the last import in Settings > Import.")
+
+
 def _ask_unexplained(names: dict[int, str]) -> None:
     """Money an import brought or took that no entry explains, such as a deposit that's still pending."""
     def answer(u: dict, key: str, kind: str | None) -> None:
@@ -3405,12 +3467,13 @@ def _activity_tab() -> None:
     acct_id, _all_names = picked_id, list(ids)
     acts = all_activity if acct_id is None else all_activity[all_activity["account_id"] == acct_id]
     acts = acts[acts["account_id"].isin(names)].reset_index(drop=True)  # a deleted account's entries only count in the graph
-    st.caption("Money you add, take out or earn, and trades and fees. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
+    help_note("Money you add, take out or earn, and trades and fees. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
                "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them. "
-               "Buys and sells are only a record: your shares come from Holdings.")
+              "Buys and sells are only a record: your shares come from Holdings.", "About Activity")
 
     _ask_repeats(names)
     _ask_unexplained(names)
+    _ask_gains(names)
     this_year = pd.Timestamp.now().year
     years = sorted({int(d[:4]) for d in acts["day"]} | {this_year}, reverse=True)
     kind_pick, year_pick, _filter = "All types", "All years", ""
@@ -3591,9 +3654,9 @@ def _targets_tab() -> None:
 
     if scope == COMBINED_SCOPE:
         target_by = "ticker" if all_ticker_accts else "group"
-        st.caption("Optional. Used by the Overall table on the Rebalance tab. Leave empty to use the mix of each account's targets. "
+        help_note("Optional. Used by the Overall table on the Rebalance tab. Leave empty to use the mix of each account's targets. "
                    + ("Every account targets tickers, so these are by ticker." if target_by == "ticker"
-                      else "These are by group (accounts that target tickers are rolled up by group there)."))
+                      else "These are by group (accounts that target tickers are rolled up by group there)."), "Optional.")
     else:
         acct_row = active[active["id"] == picked_id].iloc[0]
         target_by = target_by_radio(int(acct_row["id"]), acct_row["target_by"], "targets")

@@ -356,7 +356,7 @@ def symbol_trades(
             sym = buy_pick(group, holdings, preferred)
             price = prices.get(sym) if sym else None
             rows.append(
-                _row(account, label, "BUY", sym or f"(pick a {group} fund)", group, amt, price, None,
+                _row(account, label, "BUY", sym or f"(pick a fund for {group})", group, amt, price, None,
                      _buy_note(tax_type, sym, price))
             )
             continue
