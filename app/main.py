@@ -168,7 +168,7 @@ def _sticky_tabs_css() -> None:
     /* Holdings: the table's own toolbar opens left of the Columns menu, not over it, and without its own column button */
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbar"] { right: 8.5rem; }
     [class*="st-key-hold_edit_"] [data-testid="stElementToolbarButton"]:has([aria-label="Show/hide columns"]) { display: none; }
-    [data-testid="stLayoutWrapper"]:has(> .st-key-dsec_hist) { container: hist / inline-size; }
+    .st-key-dsec_hist { container: hist / inline-size; }  /* its width without the padding, as the chart in it has */
     .st-key-hist_pick { position: relative; z-index: 1; width: fit-content !important; gap: .6rem; }  /* above the chart, which can start behind it */
     .st-key-dsec_hist [data-testid="stElementToolbar"] { display: none; }  /* it would cover the range buttons */
     /* Rebalance: each account's status sits at the right end of its heading bar */
@@ -697,7 +697,7 @@ def value_history_box() -> None:
         # The day's numbers go beside the range buttons and the switch: the chart is moved up behind them, and the numbers start right of
         # them. In a narrow box they're below, in line with the buttons. The y axis has a fixed width, so where the box starts is known.
         scale = FONT_SIZES.get(db.get_setting("font_size", "Default"), 16) / 16
-        axis = 14 + 7 * len(f"${s['total'].max():,.0f}")
+        axis = round((14 + 7 * len(f"${s['total'].max():,.0f}")) * scale)
         beside, rows = round(345 * scale), round(76 * scale)  # the width and height of the buttons and the switch
         wide = beside + 450  # the width of the box from where the numbers fit beside them
         st.html(f"<style>@container hist (min-width: {wide + 10}px) {{ .st-key-hist_chart {{ margin-top: calc(-{rows}px - .6rem); }} }}</style>")
