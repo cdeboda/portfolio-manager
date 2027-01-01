@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import activity, db, profiles
+from . import activity, db, gains, profiles
 from .importer import normalize_last4, parse_holdings_csv, resolve_accounts, source_label  # noqa: F401
 from .prices import mark_prices_updated
 
@@ -207,6 +207,63 @@ def matching_files(folders: list[str], pattern: str) -> list[Path]:
     return [p for _, p in sorted(found, key=lambda x: x[0], reverse=True)]
 
 
+_report_seen: dict[tuple, bool] = {}  # (path, modified, size) -> whether an Excel file is a report, so others aren't read every minute
+
+
+def gain_reports(folders: list[str]) -> list[Path]:
+    """Every Robinhood realized gain/loss report in `folders`, whatever its name, newest first."""
+    found = []
+    for folder in folders:
+        try:
+            files = [p for p in Path(folder).iterdir() if p.suffix.lower() == ".xlsx" and not p.name.startswith("~$")]
+        except OSError:
+            continue
+        for p in files:
+            try:
+                s = p.stat()
+                k = (str(p), s.st_mtime, s.st_size)
+                if k not in _report_seen:
+                    _report_seen[k] = s.st_size < 5_000_000 and gains.is_report(p.read_bytes())
+            except OSError:  # open in Excel, or still being copied: tried again in a minute
+                continue
+            if _report_seen[k]:
+                found.append((s.st_mtime, p))
+    return [p for _, p in sorted(found, key=lambda x: x[0], reverse=True)]
+
+
+def activity_files(cfg: dict) -> list[Path]:
+    """What the activity import reads: activity CSVs and gain/loss reports, newest first."""
+    def when(f: Path) -> float:
+        try:
+            return f.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    return sorted([*matching_files(cfg["folders"], cfg["activity_pattern"]), *gain_reports(cfg["folders"])], key=when, reverse=True)
+
+
+def reports_without_account(cfg: dict) -> list[Path]:
+    """The gain/loss reports whose account isn't known: the user has to say."""
+    out = []
+    for f in gain_reports(cfg["folders"]):
+        try:
+            if gains.account_for(f.name, file_key(f), gains.parse(f.read_bytes())) is None:
+                out.append(f)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def import_report_for(f: Path, account_id: int) -> dict:
+    """The user said which account a report is for: remember it and read the report."""
+    try:
+        data, mtime = f.read_bytes(), f.stat().st_mtime
+    except OSError:
+        return {"file": str(f), "ok": False, "warnings": [], "message": IN_USE % f.name}
+    gains.choose_account(file_key(f), account_id)
+    return gains.import_data(data, f.name, file_key(f), mtime)
+
+
 def newest_holdings(cfg: dict) -> Path | None:
     """The newest holdings file. An activity file with "holdings" in its name isn't one."""
     for p in matching_files(cfg["folders"], cfg["pattern"]):
@@ -317,7 +374,7 @@ def leave_current_files() -> bool:
     cfg, left = settings(), False
     files = [("holdings", f) for f in [newest_holdings(cfg)] if f and cfg["enabled"]]
     if cfg["activity_enabled"]:
-        files += [("activity", f) for f in matching_files(cfg["folders"], cfg["activity_pattern"])]
+        files += [("activity", f) for f in activity_files(cfg)]
     for kind, f in files:
         try:
             mtime, key = f.stat().st_mtime, file_key(f)
@@ -334,27 +391,35 @@ def leave_current_files() -> bool:
 
 
 def check_activity(force: bool = False) -> dict | None:
-    """Import every activity CSV that is new or changed, oldest first. Unlike holdings, each one only adds entries.
+    """Import every activity CSV that is new or changed, oldest first, then the gain/loss reports, which need the sells to be
+    there. Unlike holdings, each one only adds.
 
     Returns None when there was nothing to say. With `force` the newest file is read again even if it hasn't changed."""
     cfg = settings()
     if not cfg["activity_enabled"] and not force:
         return None
     _make_folder(cfg)
-    files = matching_files(cfg["folders"], cfg["activity_pattern"])
+    files = activity_files(cfg)
     if not files:
         return {"file": "", "ok": False, "warnings": [],
-                "message": f"No CSV with \"{cfg['activity_pattern']}\" in its name in {cfg['folder']}."} if force else None
-    done = []
-    for f in reversed(files):
+                "message": f"No CSV with \"{cfg['activity_pattern']}\" in its name, and no realized gain/loss report, in {cfg['folder']}."} if force else None
+    done, added = [], False
+    is_csv = lambda f: f.suffix.lower() == ".csv"  # noqa: E731
+    for f in sorted(reversed(files), key=lambda f: not is_csv(f)):
         try:
             mtime, key = f.stat().st_mtime, file_key(f)
-            if activity.already_read(key, mtime) and not (force and f == files[0]):
+            again = activity.already_read(key, mtime) and not (force and f == files[0])
+            if again and (is_csv(f) or not added or not gains.try_again(key)):
                 continue
             data = f.read_bytes()
         except OSError:  # moved or still being written: tried again in a minute
             if force and f == files[0]:
                 done.append({"file": str(f), "ok": False, "warnings": [], "message": IN_USE % f.name})
+            continue
+        if not is_csv(f):
+            r = gains.import_data(data, f.name, key, mtime, again=again)
+            if r["added"] or not again and (force or r["warnings"] or not r["ok"]):
+                done.append(r)
             continue
         if cfg["pattern"].lower() in f.name.lower() and not activity.is_activity(data):
             continue  # a holdings file with "activity" in its name
@@ -363,6 +428,7 @@ def check_activity(force: bool = False) -> dict | None:
             done += [no] if no else []
             continue
         r = activity.import_data(data, f.name, key, mtime)
+        added = added or r["added"] > 0
         if force or r["added"] or not r["ok"]:
             done.append(r)
     if not done:

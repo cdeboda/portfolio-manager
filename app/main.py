@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import activity, autoimport, catchup, db, edits, profiles, rebuild, sectors, snapshots, summary
+from core import activity, autoimport, catchup, db, edits, gains, profiles, rebuild, sectors, snapshots, summary
 from core import quit as quit_app
 from core import updates
 from core.db import COMBINED_SCOPE
@@ -1754,6 +1754,37 @@ def _import_activity_file(up) -> None:
         st.rerun()
 
 
+def _import_gains_report(up) -> None:
+    """The file chosen in Import a file is an Excel file: Robinhood's gain/loss report. Show what it fills in, then do that."""
+    try:
+        sells = gains.parse(up.getvalue())
+    except ValueError as e:
+        st.error(f"Could not read that file: {e}")
+        return
+    if accounts.empty:
+        st.info("This is a realized gain/loss report. Import the sells it's for first: it only fills in their gains.")
+        return
+    names = dict(zip(accounts["id"], accounts["name"]))
+    guess = gains.account_for(up.name, f"upload: {up.name}", sells)
+    acct = st.selectbox("Which account is this report for?", list(names), index=list(names).index(guess) if guess in names else None,
+                        format_func=names.get, placeholder="Choose an account", key=f"gains_for_{st.session_state.get('upload_n', 0)}_{up.name}")
+    if acct is None:
+        return
+    m = gains.match(sells, acct)
+    n = len(m["gains"])
+    st.info(f"This is a realized gain/loss report. It has the gain of **{n}** sell{'' if n == 1 else 's'} you have without one"
+            + (f"; {m['had']} already {'has' if m['had'] == 1 else 'have'} one and won't change." if m["had"] else "."))
+    if m["left"]:
+        st.warning(gains.left_text(m["left"]))
+    if n and st.button("Add the realized gains", type="primary"):
+        r = gains.import_data(up.getvalue(), up.name, f"upload: {up.name}", pd.Timestamp.now().timestamp(), account_id=int(acct))
+        _hl_clear("import")
+        st.session_state["import_msg"] = r["message"]
+        st.session_state["upload_n"] = st.session_state.get("upload_n", 0) + 1  # clears the file box
+        st.session_state["settings_changed"] = True
+        st.rerun()
+
+
 def _settings_import_file() -> None:
     st.subheader("Import a file")
     names = dict(zip(accounts["name"], accounts["id"]))
@@ -1772,13 +1803,17 @@ def _settings_import_file() -> None:
     st.caption("An activity file (deposits, withdrawals, transfers, dividends, interest, buys, sells and fees) goes here too. Its columns: "
                "date, type, amount, and account or last_4; symbol, shares, price, realized_gain, note and id are optional. For a trade, or coins moved from "
                "or to a wallet, shares and price can stand in for the amount. Only entries you don't have yet are added.")
+    st.caption("Robinhood's realized gain/loss report (.xlsx) goes here too. It fills in the gain of sells on the Activity tab that have none.")
     with st.container(horizontal=True):
         st.download_button("Holdings template", TEMPLATE, file_name="holdings_template.csv", mime="text/csv")
         st.download_button("Activity template", activity.TEMPLATE, file_name="activity_template.csv", mime="text/csv")
     if "import_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
         st.success(st.session_state.pop("import_msg"))
-    up = _hl("import").file_uploader("CSV file", type=["csv"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
+    up = _hl("import").file_uploader("CSV file, or a gain/loss report", type=["csv", "xlsx"], key=f"csv_upload_{st.session_state.get('upload_n', 0)}")
     how = st.radio("Import mode", ["Replace the account's holdings", "Add / update only these symbols"], horizontal=True)
+    if up is not None and up.name.lower().endswith(".xlsx"):
+        _import_gains_report(up)
+        up = None
     if up is not None and activity.is_activity(up.getvalue()):
         _import_activity_file(up)
         up = None
@@ -1965,10 +2000,33 @@ def _settings_rebuild() -> None:
         st.rerun()
 
 
+def _ask_report_account(cfg: dict) -> None:
+    """Under Automatic import > Activity: which account a gain/loss report is for, when its name doesn't say."""
+    if "gains_msg" in st.session_state and not st.session_state.get("settings_changed"):  # as with import_msg
+        r = st.session_state.pop("gains_msg")
+        (st.success if r["ok"] else st.warning)(r["message"])
+        for w in r["warnings"]:
+            st.warning(w)
+    names = dict(zip(accounts["id"], accounts["name"]))
+    if not names or not cfg["activity_enabled"]:
+        return
+
+    def _chosen(f, key: str) -> None:
+        if st.session_state[key] is not None:
+            st.session_state["gains_msg"] = autoimport.import_report_for(f, int(st.session_state[key]))
+            st.session_state["settings_changed"] = True
+
+    for f in autoimport.reports_without_account(cfg):
+        key = f"gains_account_{f}"
+        st.selectbox(f"Which account is {md_text(f.name)} for?", list(names), index=None, format_func=names.get, key=key,
+                     placeholder="Choose an account", on_change=_chosen, args=(f, key),
+                     help="The report doesn't say. Starting the file's name with the account's last 4 digits, such as 1234-2026.xlsx, answers it too.")
+
+
 def _settings_autoimport() -> None:
     st.subheader("Automatic import")
     cfg = autoimport.settings()
-    st.caption("Save your CSVs in this folder. It's checked when the app opens and about once a minute.")
+    st.caption("Save your files in this folder. It's checked when the app opens and about once a minute.")
     st.text_input("Folder to watch", key=_cfg_widget_value("watch_folder", db.get_setting("watch_folder", "")),
                   placeholder=autoimport.imports_folder(), on_change=_save_cfg, args=("watch_folder",),
                   help="Leave blank for the imports folder inside the app's data folder. Files saved right in the data folder are read too.")
@@ -1981,7 +2039,8 @@ def _settings_autoimport() -> None:
              "Other accounts are left alone."),
             ("activity", "Activity", "activity_import", "activity_pattern",
              "Every new or changed matching CSV adds the money moved, earnings, trades and fees you don't have yet. "
-             "Nothing is replaced, so files can overlap.")):
+             "Nothing is replaced, so files can overlap. Robinhood's realized gain/loss reports (.xlsx) in the folder are read too, "
+             "whatever their name: they fill in the gain of sells that have none.")):
         on, pattern = (cfg["enabled"], cfg["pattern"]) if kind == "holdings" else (cfg["activity_enabled"], cfg["activity_pattern"])
         with st.container(border=True, key=f"autoimp_{kind}"):
             c1, c2, c3 = st.columns([3, 3, 1.6], vertical_alignment="bottom")
@@ -1989,7 +2048,7 @@ def _settings_autoimport() -> None:
             c2.text_input("File name contains", key=_cfg_widget_value(name_key, pattern), on_change=_save_cfg, args=(name_key,))
             now = c3.button("Import now", key=f"import_now_{kind}", help="Reads the newest matching file even if it hasn't changed.")
             newest = (autoimport.newest_holdings(cfg) if kind == "holdings"
-                      else next(iter(autoimport.matching_files(cfg["folders"], pattern)), None))
+                      else next(iter(autoimport.activity_files(cfg)), None))
             other = newest and on and autoimport.also_watched_by(newest, kind)
             if other:
                 st.warning(f"The profile {md_text(other)} watches this folder for the same files, so nothing is imported automatically here. "
@@ -2003,6 +2062,7 @@ def _settings_autoimport() -> None:
                 for w in (r or {}).get("warnings", []):
                     st.warning(w)
             if kind == "activity":
+                _ask_report_account(cfg)
                 last_act = activity.last_import()  # it may have just changed
                 if last_act and last_act["added"]:
                     st.button(f"Undo the last import ({last_act['added']} entr{'y' if last_act['added'] == 1 else 'ies'})", key="undo_activity",

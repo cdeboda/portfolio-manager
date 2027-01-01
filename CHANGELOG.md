@@ -6,6 +6,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 - **New:** A filter box on Holdings: shows only the holdings whose ticker, name or group has what you type.
 - **New:** A filter box on Activity: shows only the entries whose ticker, type, account or note has what you type.
 - **New:** A sector filter for Full breakdown by ticker on Sectors: pick one or more sectors to see only their tickers, largest first, with the total.
+- **New:** Robinhood's realized gain/loss reports (.xlsx) can be dropped in the import folder or uploaded: they fill in the gain of sells that have none.
 - **Changed:** The table under the Sectors chart shows every sector, without its own scrolling.
 - **Fixed:** A sector refresh could replace a ticker's saved sectors with nothing when Yahoo left them out, so it turned Unknown.
 - **Fixed:** A ticker target spelled differently from the holding, such as BRK-B for BRK.B, suggested selling one to buy the other.
