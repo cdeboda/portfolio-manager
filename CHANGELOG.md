@@ -5,6 +5,14 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 ## Unreleased
 - **Changed:** Value over time shows the day's value and changes at the top of the chart: the latest day's, or those of the day you hover over. This replaces the box that followed the pointer.
 - **Changed:** Dividend income shows more clearly who pays the most: Top payers has bars in its Share column, and the box you see when hovering over a month or year numbers the tickers.
+- **Changed:** Each sector has its own color in the Sectors chart, the same in the bars and the pie, whatever its rank.
+- **Changed:** Value over time no longer repeats the change since the first day below the chart, as it's now at the top.
+- **Fixed:** Ticker targets you were still typing were lost when prices changed.
+- **Fixed:** An edit on Holdings, Activity or Settings could be dropped if prices or an import changed the table just before it.
+- **Fixed:** Targets you were still typing could move to another group when you renamed one.
+- **Fixed:** A holdings import that failed partway could update only some of the accounts, and the file wasn't tried again.
+- **Fixed:** Rows in an activity file that share an id but have different details, such as an order filled in parts, were added only once.
+- **Fixed:** Activity dates with a time after them, such as 1/5/2026 10:00, were skipped.
 
 ## 1.21.0 (Dec 31)
 - **New:** Rebuild activity from a file, in Settings > Import: compares your Activity list with a file, shows what would be added, changed or removed, and does it once you confirm, after a backup.

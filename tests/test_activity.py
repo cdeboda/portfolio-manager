@@ -1000,3 +1000,37 @@ def test_a_second_deposit_isnt_taken_for_the_first(flat_db):
     ago = _flat_account(5)
     activity.add(ago(5), 1, "deposit", 2000)
     assert activity._Arrivals().in_time([dict(account_id=1, type="deposit", amount=2000.0, day=ago(5))]) == set()
+
+
+def test_rows_that_share_an_id_are_all_added(app):
+    text = ("date,account,last_4,type,amount,symbol,id,shares\n2026-06-01,Brokerage,,buy,100,VTI,A1,1\n"
+            "2026-06-01,Brokerage,,buy,200,VTI,A1,2\n2026-06-01,Brokerage,,buy,200,VTI,A1,2\n")
+    new, _, _ = activity.match(activity.parse(text)[0])
+    assert list(new["amount"]) == [100, 200]           # the third is the second again
+    activity.import_data(text.encode(), "a.csv", "a.csv", 1.0)
+    assert activity.match(activity.parse(text)[0])[0].empty
+
+
+def test_dates_with_a_time():
+    for text in ("1/5/2026 10:00", "1/5/2026, 9:30 AM", "2026-01-05T10:00:00", "01/05/26 9:30", " 2026-01-05 "):
+        assert activity._parse_day(text) == "2026-01-05"
+    assert activity._parse_day("Jan 5, 2026") is None and activity._parse_day("") is None
+
+
+def test_an_import_that_fails_changes_nothing_and_is_tried_again(app, monkeypatch):
+    import sqlite3
+    (app / "imports").mkdir()
+    f = app / "imports" / "holdings.csv"
+    f.write_text("account,symbol,shares,price\nBrokerage,VTI,10,100\nRoth IRA,BND,10,50\n")
+    real, calls = db.replace_holdings, []
+
+    def locked(*a, **k):
+        calls.append(a)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*a, **k)
+    monkeypatch.setattr(db, "replace_holdings", locked)
+    r = autoimport.check()
+    assert not r["ok"] and "Nothing was changed" in r["message"] and db.holdings_df().empty
+    assert autoimport.check()["ok"] and sorted(db.holdings_df()["symbol"]) == ["BND", "VTI"]
+    assert autoimport.check() is None

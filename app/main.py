@@ -15,7 +15,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import activity, autoimport, catchup, db, profiles, rebuild, sectors, snapshots, summary
+from core import activity, autoimport, catchup, db, edits, profiles, rebuild, sectors, snapshots, summary
 from core import quit as quit_app
 from core import updates
 from core.db import COMBINED_SCOPE
@@ -543,12 +543,18 @@ def show_current_only(current: pd.Series, label: str = "Group") -> None:
                  column_config={"Value": MONEY, "Current %": PCT})
 
 
-PIE_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]  # fixed order
-PIE_OTHER = "#8c8c8c"
+# Every sector keeps its color, whatever its rank, in the bars and the pie
+SECTOR_COLORS = {
+    "Technology": "#257de0", "Financials": "#008a17", "Health Care": "#ec4647", "Consumer Cyclical": "#f47230",
+    "Communication Services": "#6a4ce2", "Industrials": "#8a5a2b", "Consumer Defensive": "#00b894", "Energy": "#f2a600",
+    "Utilities": "#12b5d6", "Real Estate": "#ee7fac", "Basic Materials": "#8f9a1c",
+    "Bonds": "#4f6d9a", "Cash Equivalents": "#86c95f", "Crypto": "#b53cc4", "Commodities": "#c9a077", "Unknown": "#b4b4b4",
+}
+OTHER_COLOR = "#7a7a7a"  # the small sectors the pie puts together
 
 
 def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
-    """Bars: one hue, % label at each bar end. Pie: the 7 biggest sectors plus Other. Hover tooltips on both.
+    """Bars: % label at each bar end. Pie: the 7 biggest sectors plus Other. Hover tooltips on both, and the same color per sector.
 
     Text colors come from Streamlit's chart theme (the % labels: from the page) so they follow light/dark switches without a rerun.
     """
@@ -559,13 +565,13 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
     if kind == "Pie":
         data = summ[["Sector", "Value", "%"]].copy()
         folded = len(data) > 8
-        if folded:  # more slices than distinct colors: fold the smallest into Other
+        if folded:  # too many slices to tell apart: fold the smallest into Other
             top, rest = data.iloc[:7], data.iloc[7:]
             data = pd.concat([top, pd.DataFrame({"Sector": [f"Other ({len(rest)} sectors)"],
                                                  "Value": [rest["Value"].sum()], "%": [rest["%"].sum()]})],
                              ignore_index=True)
         data["Legend"] = data["Sector"] + "  " + data["%"].map(lambda v: f"{v:.1f}%")
-        colors = PIE_COLORS[:7] + [PIE_OTHER] if folded else PIE_COLORS[: len(data)]
+        colors = [SECTOR_COLORS.get(x, OTHER_COLOR) for x in data["Sector"]]
         chart = alt.Chart(data).mark_arc(innerRadius=70, padAngle=0.012, cornerRadius=3, strokeWidth=0).encode(
             theta=alt.Theta("Value:Q", stack=True),
             color=alt.Color("Legend:N", sort=list(data["Legend"]), title=None,
@@ -585,7 +591,8 @@ def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
         x=alt.X("%:Q", title="% of holdings", axis=alt.Axis(grid=True, gridOpacity=0.15, domain=False, tickCount=5)),
         tooltip=tip,
     )
-    bars = base.mark_bar(color="#2f86e8", cornerRadiusEnd=4, size=16)
+    bars = base.mark_bar(cornerRadiusEnd=4, size=16).encode(
+        color=alt.Color("Sector:N", legend=None, scale=alt.Scale(domain=order, range=[SECTOR_COLORS.get(x, OTHER_COLOR) for x in order])))
     # text marks aren't covered by Streamlit's chart theme (they'd be black): currentColor takes the page's text color
     labels = base.mark_text(align="left", dx=4, color="currentColor", opacity=0.75).encode(text="Label:N")
     st.altair_chart((bars + labels).properties(height=22 * len(data) + 75), width="stretch")
@@ -673,13 +680,9 @@ def value_history_box() -> None:
             big = shown.mark_text(y=17, fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
             top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
         st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=290), width="stretch")
-        first, last = s.iloc[0], s.iloc[-1]
-        ch = summary.change_text(last["total"], first["total"], None if with_flows else summary.chained(s["ret"]))
-        st.caption(("" if acct_id is None else f"{html.escape(picked)}: ") + f"{colored_change(ch)} since {first['day']:%b} {first['day'].day}, {first['day'].year}. "
-                   + ("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
-                      "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."
-                      + (" Most of the money was taken out, so the line starts at the real total instead of ending there." if from_start else "")),
-                   unsafe_allow_html=True)
+        st.caption("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
+                   "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."
+                   + (" Most of the money was taken out, so the line starts at the real total instead of ending there." if from_start else ""))
         waiting = acts[acts["counts"].isna()] if acct_id is None else acts[acts["counts"].isna() & (acts["account_id"] == acct_id)]
         if len(waiting) and not with_flows:
             st.caption(f"{len(waiting)} entr{'y is' if len(waiting) == 1 else 'ies are'} waiting for the account's next import or edit before counting here.")
@@ -795,7 +798,7 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
 
 
 def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None,
-                    faded: str | None = None, colored: tuple | None = None, **kwargs):
+                    faded: str | None = None, colored: tuple | None = None, *, row_id: str, **kwargs):
     """A data_editor that saves itself after each change (no Save button).
 
     `check(edited)` returns a reason the table can't be saved yet (e.g. a new row with no name), or None.
@@ -803,37 +806,84 @@ def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm
     With `confirm_deletes`, removing rows waits for a confirm click (used for accounts, which take holdings with them).
     `faded` is a read-only column to fade, so it doesn't look like one to fill in. `colored` is a list of read-only columns and
     a function that gives the style for each of its values.
+
+    Streamlit keeps edits by row number, and drops them when a table that rows can be added to gets other data. So when the data
+    changes under edits that aren't saved yet (a price refresh, an import, a renamed group), the table they were made in is read
+    once more, and they're put onto the new data by `row_id`, a column that is different for every row (see core/edits.py).
     """
-    ver_key = f"{key_base}__ver"
-    key = f"{key_base}__{st.session_state.get(ver_key, 0)}"
-    shown = data.style.set_properties(subset=[faded], color=faded_color()) if faded else data
-    if colored:
-        shown = data.style.map(colored[1], subset=colored[0])
-    edited = st.data_editor(shown, key=key, **kwargs)
-    state = st.session_state.get(key) or {}
-    if not (state.get("edited_rows") or state.get("added_rows") or state.get("deleted_rows")):
-        return edited
+    ss = st.session_state
+    ver_key, seen_key = f"{key_base}__ver", f"{key_base}__seen"
+
+    def _key() -> str:
+        return f"{key_base}__{ss.get(ver_key, 0)}"
 
     def _reset() -> None:
-        st.session_state[ver_key] = st.session_state.get(ver_key, 0) + 1
+        ss[ver_key] = ss.get(ver_key, 0) + 1
+
+    def _state(key: str) -> dict:
+        s = ss.get(key) or {}
+        return s if s.get("edited_rows") or s.get("added_rows") or s.get("deleted_rows") else {}
+
+    def _draw(table: pd.DataFrame, key: str, kw: dict) -> pd.DataFrame:
+        shown = table.style.set_properties(subset=[faded], color=faded_color()) if faded else table
+        if colored:
+            shown = table.style.map(colored[1], subset=colored[0])
+        return st.data_editor(shown, key=key, **kw)
+
+    key = _key()
+    seen = ss.get(seen_key)  # the table as last drawn; `draft`: it has unsaved edits in it, moved from older data
+    if seen and (seen["key"] != key or (seen["drawn"] and key not in ss)):
+        seen = None  # saved or undone since, or it wasn't on the page
+    if seen and (seen["draft"] or _state(key)) and not (seen["data"].equals(data) and seen["kwargs"] == kwargs):
+        drawn, edited, labels = seen["drawn"], seen["table"], seen["labels"]
+        if drawn:
+            edited = _draw(seen["table"], key, seen["kwargs"])
+            labels = edits.rows_left(labels, _state(key).get("deleted_rows"), len(edited))
+            _reset()
+            key = _key()
+        table, labels, changed, lost = edits.merge(seen["data"], edited, labels, data, row_id)
+        seen = ss[seen_key] = dict(key=key, data=data, table=table, labels=labels, kwargs=kwargs, draft=True, drawn=False) if changed else None
+        if lost:
+            ss["flash"] = ("warning", f"{len(lost)} row(s) you changed aren't in the table any more, so those changes weren't saved.")
+        if drawn:
+            st.rerun()
+
+    draft = bool(seen and seen["draft"])
+    table, labels = (seen["table"], seen["labels"]) if draft else (data, list(range(len(data))))
+    edited = _draw(table, key, kwargs)
+    ss[seen_key] = dict(key=key, data=data, table=table, labels=labels, kwargs=kwargs, draft=draft, drawn=True)
+    state = _state(key)
+    if not state and not draft:
+        return edited
+    labels = edits.rows_left(labels, state.get("deleted_rows"), len(edited))
+    if draft:
+        edited = edited.set_axis(edits.index_for(labels, len(data)), axis=0)  # `save` can find a row's old values by its label
 
     problem = check(edited) if check else None
     if problem:
         st.warning(f"Not saved yet: {problem}", icon="⏳")
         st.button("Undo changes", key=f"{key}__undo", on_click=_reset)
         return edited
-    if confirm_deletes and state.get("deleted_rows"):
-        st.warning(confirm_deletes.format(n=len(state["deleted_rows"])), icon="⚠️")
+    removed = len(data) - sum(x is not None for x in labels)
+    if confirm_deletes and removed:
+        st.warning(confirm_deletes.format(n=removed), icon="⚠️")
         c1, c2, _ = st.columns([1, 1, 4])
         if c1.button("Yes, delete", key=f"{key}__yes", type="primary"):
-            st.session_state["saved_toast"] = save(edited)
+            ss["saved_toast"] = save(edited)
             _reset()
             st.rerun()
         c2.button("Cancel", key=f"{key}__no", on_click=_reset)
         return edited
-    st.session_state["saved_toast"] = save(edited)
+    ss["saved_toast"] = save(edited)
     _reset()
     st.rerun()
+
+
+def _rename_in_targets(moved: dict[str, str]) -> None:
+    """Unsaved targets follow a group that gets another name."""
+    for k, seen in list(st.session_state.items()):
+        if str(k).endswith("__seen") and seen and "Group" in seen["data"]:
+            seen.update({part: seen[part].assign(Group=seen[part]["Group"].map(lambda g: moved.get(g, g))) for part in ("data", "table")})
 
 
 # The columns of the Holdings table that can be hidden
@@ -1248,7 +1298,7 @@ def _settings_accounts() -> None:
 
     with _hl("accounts"):
         autosave_editor(
-            a_df, "acct_edit", _save_accts, _check_accts,
+            a_df, "acct_edit", _save_accts, _check_accts, row_id="id",
             confirm_deletes="Delete {n} account(s)? Their holdings are deleted too. This can't be undone "
                             "(except from a backup in [⚙️ Settings > Backup](?go=settings-backup)).",
             num_rows="dynamic", hide_index=True, width="stretch",
@@ -1293,7 +1343,7 @@ def _goals_table() -> None:
 
     with _hl("goals"):
         autosave_editor(
-            g, "goal_edit", _save_goals, None,
+            g, "goal_edit", _save_goals, None, row_id="id",
             hide_index=True, width="stretch", num_rows="fixed",
             column_order=["name", "goal_name", "goal_amount", "goal_date"],
             disabled=["name"],
@@ -1615,11 +1665,12 @@ def _settings_groups() -> None:
 
     def _save_groups(e: pd.DataFrame) -> str:
         db.save_groups(e)
+        _rename_in_targets({o: str(n).strip() for o, n in zip(e["old_name"], e["name"]) if isinstance(o, str)})
         return "Groups saved."
 
     autosave_editor(
         groups.assign(old_name=groups["name"]),  # hidden: tells a renamed group from a new one
-        "groups_edit", _save_groups, _check_groups, num_rows="dynamic", hide_index=True,
+        "groups_edit", _save_groups, _check_groups, row_id="old_name", num_rows="dynamic", hide_index=True,
         column_order=["name", "preferred_symbol"],
         confirm_deletes="Delete {n} group(s)? Their targets are deleted too, and their tickers are left with no group.",
         column_config={"name": st.column_config.TextColumn("Group", required=True, help="Renaming a group keeps its tickers "
@@ -1641,7 +1692,7 @@ def _settings_groups() -> None:
         return _listed_twice(e["symbol"])
 
     autosave_editor(
-        sg, "sg_edit", _save_sg, _check_sg,
+        sg, "sg_edit", _save_sg, _check_sg, row_id="symbol",
         hide_index=True, num_rows="dynamic",
         column_config={"symbol": st.column_config.TextColumn("Ticker"),
                        "group": st.column_config.SelectboxColumn("Group", options=list(groups["name"]))},
@@ -1775,13 +1826,14 @@ def _settings_import_file() -> None:
             if not ready:
                 st.caption("Choose an account above (or Skip these rows) to import.")
             if st.button("Import", type="primary", disabled=not ready):
-                made_map = (autoimport.create_accounts_by_key(made_ed.assign(key=to_make["key"].values))
-                            if made_ed is not None else {})
-                made = list(made_map.values())
-                if made:  # rows go to the account made for their key (works even if a name was edited)
-                    parsed["account_id"] = autoimport.assign_new_accounts(parsed, made_map)
-                keep = parsed[~skip]
-                total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
+                with db.transaction():  # the new accounts and their holdings, or neither
+                    made_map = (autoimport.create_accounts_by_key(made_ed.assign(key=to_make["key"].values))
+                                if made_ed is not None else {})
+                    made = list(made_map.values())
+                    if made:  # rows go to the account made for their key (works even if a name was edited)
+                        parsed["account_id"] = autoimport.assign_new_accounts(parsed, made_map)
+                    keep = parsed[~skip]
+                    total = autoimport.apply_import(keep, replace=how.startswith("Replace"), replace_pending=False)
                 held = int(keep["account_id"].isna().sum())
                 _hl_clear("import")
                 st.session_state["import_msg"] = ((f"Created {len(made)} account(s): {', '.join(made)}. " if made else "")
@@ -3162,6 +3214,7 @@ def _holdings_tab() -> None:
         column_order=[c for c in h.columns if c not in _hidden],  # hidden ones stay in the data, so saving keeps them
         save=_save_holdings,
         check=_check_holdings,
+        row_id="symbol",
         num_rows="dynamic",
         hide_index=True,
         width="stretch",
@@ -3396,6 +3449,7 @@ def _activity_tab() -> None:
         shown, f"act_edit_{acct_id or 'all'}_{kind_pick}_{year_pick}",
         save=lambda e: activity.save(acts[activity.COLUMNS], _entries(e)),
         check=lambda e: activity.problem(_entries(e)),
+        row_id="id",
         num_rows="dynamic", hide_index=True, width="stretch", height=rows_height(len(shown), 20),
         column_order=["day", *(["account"] if acct_id is None else []), "type", "symbol", "amount", *trade_cols, "note", *flow_cols],
         column_config={
@@ -3484,7 +3538,7 @@ def _targets_tab() -> None:
         t_df = pd.DataFrame({"Group": groups["name"],
                              "Current %": [float(_cur_pct.get(g, 0.0)) for g in groups["name"]],
                              "Target %": [current_t.get(g, 0.0) for g in groups["name"]]})
-        t_edit = autosave_editor(t_df, f"t_edit_{scope}_{copy_from}", _save_targets, _check_targets,
+        t_edit = autosave_editor(t_df, f"t_edit_{scope}_{copy_from}", _save_targets, _check_targets, row_id="Group",
                                  hide_index=True, disabled=["Group", "Current %"], faded="Current %",
                                  column_config={"Current %": cur_col, "Target %": pct_col})
     else:
@@ -3495,7 +3549,7 @@ def _targets_tab() -> None:
                              "Target %": [current_t.get(x, 0.0) for x in syms]})
         st.caption("Add a row to target a ticker you don't own yet; buys go straight into it. "
                    "Leave a ticker at 0 to sell out of it in a full rebalance.")
-        t_edit = autosave_editor(t_df, f"tt_edit_{scope}_{copy_from}", _save_targets, _check_targets,
+        t_edit = autosave_editor(t_df, f"tt_edit_{scope}_{copy_from}", _save_targets, _check_targets, row_id="Ticker",
                                  hide_index=True, num_rows="dynamic", disabled=["Current %"], faded="Current %",
                                  column_config={"Ticker": st.column_config.TextColumn(required=True),
                                                 "Current %": cur_col, "Target %": pct_col})

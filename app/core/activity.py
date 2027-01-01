@@ -613,9 +613,11 @@ def parse(data: bytes | str, today: date | None = None) -> tuple[pd.DataFrame, l
 
 
 def _parse_day(text: str) -> str | None:
+    """A date as YYYY-MM-DD, or None. A time after it is ignored."""
+    day = re.split(r"[\s,T]", text.strip(), maxsplit=1)[0][:10]
     for f in ("%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y"):
         try:
-            return datetime.strptime(text.strip()[:10], f).strftime("%Y-%m-%d")
+            return datetime.strptime(day, f).strftime("%Y-%m-%d")
         except ValueError:
             continue
     return None
@@ -685,7 +687,8 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
 
     A row is already here when its id is, or when as many identical entries are: same day, account, type, ticker and
     amount (and shares, for a buy or sell). The note doesn't count, as it can be worded differently each time. Two equal
-    rows in one file both count. When a sell that's here has no realized gain and the file now does, the new rows'
+    rows in one file both count, and so do rows that share an id but differ in the rest (an order filled in parts).
+    When a sell that's here has no realized gain and the file now does, the new rows'
     attrs["gains"] has it: [(entry id, gain)].
     The new ones have a `repeats` column: the id of the saved entry they may repeat (see _repeats), or None."""
     if parsed.empty:
@@ -697,13 +700,18 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     left: dict[str, list[dict]] = {}  # key -> the saved entries not matched yet
     for r in have:
         left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), []).append(r)
-    new, gains = [], []
+    new, gains, seen = [], [], set()
 
     def here(saved: dict, r) -> None:
         if saved["type"] == "sell" and saved["gain"] is None and not saved["hidden"] and _num(r["gain"]) is not None and r["gain"] <= saved["amount"]:
             gains.append((int(saved["id"]), float(r["gain"])))
 
     for i, r in p.iterrows():
+        if r["ref"]:
+            row = (r["ref"], _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]))
+            if row in seen:  # the same row twice
+                continue
+            seen.add(row)
         same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), [])
         if not same and r["type"] in FLOWS and _num(r["shares"]):  # saved before 1.17.0, without its number of coins
             same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
@@ -726,8 +734,6 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
             here(mine, r)
             continue
         new.append(i)
-        if r["ref"]:
-            refs.add((int(r["account_id"]), r["ref"]))
     out = p.loc[new].assign(repeats=_repeats(p, new, [x for xs in left.values() for x in xs]))
     out.attrs["gains"] = gains
     return out, unknown, warns

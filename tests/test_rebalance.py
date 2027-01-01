@@ -174,7 +174,6 @@ def test_db_roundtrip_and_9012_excluded(tmp_path, monkeypatch):
     accts = db.accounts_df()
     savings = accts[accts["number"] == "9012"].iloc[0]
     assert savings["excluded"] == 1
-    assert db.find_account("...9012") == savings["id"]
     db.replace_holdings(int(savings["id"]), pd.DataFrame([{"symbol": "sgov", "shares": 10, "price": 100}]))
     h = db.holdings_df(int(savings["id"]))
     assert h.loc[0, "group"] == "Cash Equivalents" and h.loc[0, "value"] == 1000
@@ -623,7 +622,7 @@ def test_rows_with_no_account_are_held_then_moved(tmp_path, monkeypatch):
     autoimport.apply_import(parsed, replace=True)  # importing again doesn't duplicate
     assert len(db.pending_df()) == 3
     ids = list(p.loc[p["symbol"].isin(["VOO", "CASH"]), "id"])
-    db.move_pending(ids, 1)
+    db.apply_pending_plan({int(i): 1 for i in ids}, {}, {}, "Jan 1")
     h = db.holdings_df(1)
     assert set(h["symbol"]) == {"VTI", "VOO"}  # added; the account's other holdings stay
     assert float(db.accounts_df().set_index("id").loc[1, "cash"]) == 50

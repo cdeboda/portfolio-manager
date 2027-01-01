@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
@@ -165,30 +166,32 @@ def apply_import(parsed: pd.DataFrame, replace: bool = True, keep_unmatched: boo
     """Write parsed rows (with an account_id column) to the database. Returns the number of holdings saved.
 
     Rows with no account_id are kept in the no-account holding area (Settings > Accounts) when
-    keep_unmatched is set. With replace=True that area is replaced, so a re-import doesn't duplicate it."""
+    keep_unmatched is set. With replace=True that area is replaced, so a re-import doesn't duplicate it.
+    Either all of it is saved or, if something fails, none."""
     total = 0
-    parsed = parsed.assign(symbol=db.saved_spelling(parsed["symbol"]))
-    if keep_unmatched:
-        un = parsed[parsed["account_id"].isna()].copy()
-        un["source"] = [source_label(r) for r in un.to_dict("records")]
-        rp = replace if replace_pending is None else replace_pending
-        if rp or len(un):
-            db.save_pending(un, replace=rp)
-    db.set_last_import_accounts(parsed["account_id"].dropna())  # even none: sorting waiting rows defaults from it
-    for aid, part in parsed.dropna(subset=["account_id"]).groupby("account_id"):
-        part = db.combine_rows(part)  # two names in the file linked to one account: the same ticker adds up
-        total += db.replace_holdings(int(aid), part, fill_missing=True) if replace else db.upsert_holdings(int(aid), part, imported=True)
-    grp = parsed.dropna(subset=["account_id", "group"])
-    grp = grp[grp["group"].astype(str).str.len() > 0]
-    if len(grp):
-        existing = set(db.groups_df()["name"])
-        new = sorted(set(grp["group"]) - existing)
-        if new:
-            g = db.groups_df()
-            db.save_groups(pd.concat([g, pd.DataFrame({"name": new})], ignore_index=True))
-        db.save_symbol_groups(grp[["symbol", "group"]])
-    if parsed["price"].notna().any():
-        mark_prices_updated("CSV import")
+    with db.transaction():
+        parsed = parsed.assign(symbol=db.saved_spelling(parsed["symbol"]))
+        if keep_unmatched:
+            un = parsed[parsed["account_id"].isna()].copy()
+            un["source"] = [source_label(r) for r in un.to_dict("records")]
+            rp = replace if replace_pending is None else replace_pending
+            if rp or len(un):
+                db.save_pending(un, replace=rp)
+        db.set_last_import_accounts(parsed["account_id"].dropna())  # even none: sorting waiting rows defaults from it
+        for aid, part in parsed.dropna(subset=["account_id"]).groupby("account_id"):
+            part = db.combine_rows(part)  # two names in the file linked to one account: the same ticker adds up
+            total += db.replace_holdings(int(aid), part, fill_missing=True) if replace else db.upsert_holdings(int(aid), part, imported=True)
+        grp = parsed.dropna(subset=["account_id", "group"])
+        grp = grp[grp["group"].astype(str).str.len() > 0]
+        if len(grp):
+            existing = set(db.groups_df()["name"])
+            new = sorted(set(grp["group"]) - existing)
+            if new:
+                g = db.groups_df()
+                db.save_groups(pd.concat([g, pd.DataFrame({"name": new})], ignore_index=True))
+            db.save_symbol_groups(grp[["symbol", "group"]])
+        if parsed["price"].notna().any():
+            mark_prices_updated("CSV import")
     return total
 
 
@@ -397,18 +400,35 @@ def check(force: bool = False) -> dict | None:
         data = f.read_bytes()
     except OSError:  # in use, as by OneDrive, or just moved: tried again in a minute
         return {"file": str(f), "ok": False, "warnings": [], "message": IN_USE % f.name} if force else None
-    # Record the attempt first so a file that can't be read isn't retried every minute.
-    db.set_setting("auto_import_file", file_key(f))
-    db.set_setting("auto_import_mtime", repr(mtime))
-    db.set_setting("auto_import_at", datetime.now().isoformat(timespec="minutes"))
-    saved = datetime.fromtimestamp(mtime)
-    when = f"{saved:%b} {saved.day}, {saved.hour % 12 or 12}:{saved:%M} {saved:%p}"
+
+    def record() -> None:
+        db.set_setting("auto_import_file", file_key(f))
+        db.set_setting("auto_import_mtime", repr(mtime))
+        db.set_setting("auto_import_at", datetime.now().isoformat(timespec="minutes"))
+
     try:
         parsed, warns = parse_holdings_csv(data)
     except Exception as e:  # noqa: BLE001
+        record()  # so a file that can't be read isn't tried again every minute
         msg = f"Couldn't read {f.name}: {e} Nothing was changed."
         db.set_setting("auto_import_summary", msg)
         return {"file": str(f), "ok": False, "message": msg, "warnings": []}
+    try:
+        with db.transaction():
+            record()
+            return _save_file(f, mtime, parsed, warns)
+    except sqlite3.OperationalError as e:  # such as a database that's in use: not recorded, so it's tried again in a minute
+        return {"file": str(f), "ok": False, "warnings": [],
+                "message": f"{f.name} couldn't be saved ({e}). Nothing was changed, and the app tries again in a minute."}
+    except Exception:
+        record()  # it would fail every time
+        raise
+
+
+def _save_file(f: Path, mtime: float, parsed: pd.DataFrame, warns: list[str]) -> dict:
+    """The part of check() that changes the database: import the rows and say what was done."""
+    saved = datetime.fromtimestamp(mtime)
+    when = f"{saved:%b} {saved.day}, {saved.hour % 12 or 12}:{saved:%M} {saved:%p}"
     created = accounts_from_file(parsed)
     ids, acct_warns = resolve_accounts(parsed, db.accounts_df(), default_id=None, links=db.links())
     parsed["account_id"] = ids

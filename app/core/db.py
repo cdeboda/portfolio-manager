@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -166,9 +167,32 @@ def _settings_path(key: str) -> str:
     return main_path() if key in SHARED_SETTINGS else db_path()
 
 
+_open = threading.local()  # the transaction() this thread is in: conn and path
+
+
+@contextmanager
+def transaction():
+    """Save everything done inside to the profile's database, or nothing if it fails: until the end, connect() gives the same connection."""
+    if getattr(_open, "conn", None):
+        yield
+        return
+    path = db_path()
+    with connect(path) as c:
+        c.execute("BEGIN IMMEDIATE")  # waits here if the database is in use, before anything is changed
+        _open.conn, _open.path = c, path
+        try:
+            yield
+        finally:
+            _open.conn = None
+
+
 @contextmanager
 def connect(path: str | None = None):
-    conn = sqlite3.connect(path or db_path())
+    path = path or db_path()
+    if getattr(_open, "conn", None) and path == _open.path:
+        yield _open.conn  # saved at the end of transaction()
+        return
+    conn = sqlite3.connect(path)
     conn.execute("PRAGMA foreign_keys = ON")
     conn.row_factory = sqlite3.Row
     try:
@@ -385,26 +409,6 @@ def save_goals(df: pd.DataFrame) -> None:
                       (name, amt if amt and amt > 0 else None, date, int(r["id"])))
 
 
-def find_account(key: str) -> int | None:
-    """Match an account by number (e.g. '1234') or name, case-insensitive."""
-    key = str(key).strip()
-    if not key:
-        return None
-    with connect() as c:
-        row = c.execute(
-            "SELECT id FROM accounts WHERE number = ? OR lower(name) = lower(?) LIMIT 1", (key, key)
-        ).fetchone()
-        if row:
-            return row["id"]
-        # also accept "...1234" style masked numbers
-        digits = "".join(ch for ch in key if ch.isdigit())
-        if len(digits) >= 4:
-            row = c.execute("SELECT id FROM accounts WHERE number = ?", (digits[-4:],)).fetchone()
-            if row:
-                return row["id"]
-    return None
-
-
 # ---------- holdings ----------
 
 def holdings_df(account_id: int | None = None) -> pd.DataFrame:
@@ -573,21 +577,6 @@ def save_pending(df: pd.DataFrame, replace: bool = True) -> int:
                           [(r[0], r[4]) for r in rows])
         c.executemany("INSERT INTO pending_holdings(symbol, shares, price, avg_cost, source) VALUES (?,?,?,?,?)", rows)
     return len(rows)
-
-
-def move_pending(ids: list[int], account_id: int) -> int:
-    """Add held rows to an account (adds / updates those symbols; the account's other holdings stay)."""
-    p = pending_df()
-    p = p[p["id"].isin([int(i) for i in ids])]
-    if p.empty:
-        return 0
-    if (p["symbol"].map(is_cash_symbol)).any():
-        cash = cash_total(p)
-        with connect() as c:  # held cash adds to the account's cash
-            c.execute("UPDATE accounts SET cash = cash + ? WHERE id = ?", (cash or 0.0, account_id))
-    n = upsert_holdings(account_id, p[~p["symbol"].map(is_cash_symbol)])
-    delete_pending(list(p["id"]))
-    return n
 
 
 def delete_pending(ids: list[int]) -> None:
