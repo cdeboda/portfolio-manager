@@ -2,7 +2,7 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
-## Unreleased
+## 1.23.0 (Jan 1)
 - **New:** *Show help text* in Settings > Appearance. Turn it off to put the long explanations behind a **?** that shows them when you hover over it.
 - **New:** Settings can be moved by its title and resized by its bottom right corner. The browser remembers it, and a double-click on the title puts it back.
 - **New:** A YTD button on Value over time.
