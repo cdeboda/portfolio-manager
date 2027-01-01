@@ -4,6 +4,7 @@ Newest first. The installed version is shown in Settings > About (and in `app\VE
 
 ## Unreleased
 - **New:** *Show help text* in Settings > Appearance. Turn it off to put the long explanations behind a **?** that shows them when you hover over it.
+- **New:** Settings can be moved by its title and resized by its bottom right corner. The browser remembers it, and a double-click on the title puts it back.
 - **New:** A YTD button on Value over time.
 - **New:** When a gain/loss report has a different gain than a sell you have, Activity asks which one to keep.
 - **Changed:** Value over time shows the day's numbers beside the range buttons and the deposits switch, or below them in a narrow window.

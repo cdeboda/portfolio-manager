@@ -237,6 +237,17 @@ def _sticky_tabs_css() -> None:
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer { gap: .2rem; }
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
     .st-key-about_version hr { margin: 0; }
+    /* Settings can be moved and resized (the page script sets data-box: normal until then, own after that) */
+    [data-box="normal"] h2, [data-box="own"] h2 { cursor: move; user-select: none; touch-action: none; }
+    [data-box="normal"]::after, [data-box="own"]::after { content: ""; position: absolute; right: 4px; bottom: 4px; width: 12px; height: 12px; cursor: nwse-resize;
+        touch-action: none; opacity: .5; background: linear-gradient(135deg, transparent 50%, currentColor 50% 58%, transparent 58% 72%, currentColor 72% 80%, transparent 80%); }
+    [data-box="own"] { position: fixed !important; margin: 0 !important; max-width: none !important; left: var(--pm-box-x); top: var(--pm-box-y);
+        width: var(--pm-box-w) !important; height: var(--pm-box-h); max-height: var(--pm-box-most); }
+    [data-box="own"] > [role="dialog"] { width: 100%; max-height: inherit; min-height: 0; }
+    [data-box="own"] > [role="dialog"] > h2 + div { overflow: auto; min-height: 0; }
+    [data-box="own"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-settings_nav) { flex-wrap: nowrap; }  /* the sections stay beside the menu */
+    [data-box="own"] [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-settings_nav) > [data-testid="stColumn"] { min-width: 0; }
+    [data-box="own"] [data-testid="stColumn"]:has(.st-key-settings_nav) { flex-shrink: 0; min-width: 7.5rem !important; }
     /* The question before an update: a popup over Settings, in the dialog's own background color */
     [role="dialog"]:has(.st-key-update_ask), [role="dialog"] *:has(.st-key-update_ask) { background-color: inherit; }
     .st-key-update_ask { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 1000;
@@ -2841,10 +2852,84 @@ const setup = () => {
     if (b) b.click();
   }, true);
 };
+// Settings can be dragged by its title and resized by its bottom right corner. The box is kept in this browser;
+// a double-click on the title puts it back. The styles for [data-box] are with the page's other styles.
+const settingsBox = () => {
+  const d = document, root = d.documentElement, KEY = "pm-settings-box", GAP = 8, LEAST_W = 560, LEAST_H = 280;
+  let box = null;  // {x, y, w, h}; h is null while the height follows the content
+  try { box = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
+  if (!box || ![box.x, box.y, box.w].every(Number.isFinite) || !(box.h === null || Number.isFinite(box.h))) box = null;
+  const save = () => { try { box ? localStorage.setItem(KEY, JSON.stringify(box)) : localStorage.removeItem(KEY); } catch (e) {} };
+  const clamp = (v, low, high) => Math.max(low, Math.min(v, Math.max(low, high)));
+  const popup = () => {
+    const m = d.querySelector('[data-testid="stDialog"] > div');
+    const t = m && m.querySelector('[role="dialog"] > h2');
+    const name = t ? t.textContent.trim() : "";  // the title comes a moment after the popup, which should be in place by then
+    return m && (name === "" || name === "Settings") ? m : null;
+  };
+  const show = () => {  // always inside the window, whatever size it has now; a small window keeps the normal popup
+    const m = popup();
+    if (!m) return;
+    const state = innerWidth < LEAST_W + 80 ? "off" : box ? "own" : "normal";
+    if (m.dataset.box !== state) m.dataset.box = state;
+    if (state !== "own") return;
+    const w = clamp(box.w, LEAST_W, innerWidth - 2 * GAP), x = clamp(box.x, GAP, innerWidth - w - GAP);
+    const y = clamp(box.y, GAP, innerHeight - Math.min(box.h || LEAST_H, LEAST_H) - GAP), most = innerHeight - y - GAP;
+    const px = {x, y, w, most, h: box.h === null ? null : Math.min(Math.max(box.h, LEAST_H), most)};
+    for (const k in px) root.style.setProperty("--pm-box-" + k, px[k] === null ? "auto" : Math.round(px[k]) + "px");
+  };
+  const title = (e, m) => {  // the strip with the title, above the content
+    const body = m.querySelector('[role="dialog"] > h2 + div');
+    return body && m.contains(e.target) && !e.target.closest("button") && e.clientY < body.getBoundingClientRect().top;
+  };
+  const corner = (e, m) => {
+    const r = m.getBoundingClientRect();
+    return m.contains(e.target) && e.clientX > r.right - 18 && e.clientX <= r.right && e.clientY > r.bottom - 18 && e.clientY <= r.bottom;
+  };
+  d.addEventListener("pointerdown", (e) => {
+    const m = popup();
+    if (!m || e.button !== 0 || m.dataset.box === "off" || !e.target.closest) return;
+    const size = corner(e, m);
+    if (!size && !title(e, m)) return;
+    e.preventDefault(); e.stopPropagation();
+    const r = m.getBoundingClientRect(), from = {x: r.left, y: r.top, w: r.width, h: box ? box.h : null};
+    let moved = false;
+    const move = (n) => {
+      const dx = n.clientX - e.clientX, dy = n.clientY - e.clientY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      moved = true;
+      const w = clamp(from.w + dx, LEAST_W, innerWidth - r.left - GAP), h = clamp(r.height + dy, LEAST_H, innerHeight - r.top - GAP);
+      box = size ? {...from, w, h} : {...from, x: clamp(from.x + dx, GAP, innerWidth - from.w - GAP), y: clamp(from.y + dy, GAP, innerHeight - LEAST_H - GAP)};
+      show();
+    };
+    const end = () => {
+      removeEventListener("pointermove", move, true);
+      ["pointerup", "pointercancel", "blur"].forEach(n => removeEventListener(n, end, true));
+      if (!moved) return;
+      save();
+      const no = (c) => { c.preventDefault(); c.stopPropagation(); };  // letting go outside the popup would count as a click that closes it
+      addEventListener("click", no, {capture: true, once: true});
+      setTimeout(() => removeEventListener("click", no, true), 0);
+    };
+    addEventListener("pointermove", move, true);
+    ["pointerup", "pointercancel", "blur"].forEach(n => addEventListener(n, end, true));
+  }, true);
+  d.addEventListener("mousedown", (e) => {  // no text selection while dragging
+    const m = popup();
+    if (m && m.dataset.box !== "off" && e.target.closest && (corner(e, m) || title(e, m))) e.preventDefault();
+  }, true);
+  d.addEventListener("dblclick", (e) => {
+    const m = popup();
+    if (m && m.dataset.box === "own" && e.target.closest && title(e, m)) { box = null; save(); show(); }
+  }, true);
+  addEventListener("resize", show);
+  new MutationObserver(show).observe(d.body, {subtree: true, childList: true});  // it's in place before it's first drawn
+  show();
+};
 if (!page.__pageScript) {
   page.__pageScript = true;
   const s = page.createElement("script");
-  s.textContent = "(" + setup + ")()";
+  s.textContent = "(" + setup + ")();(" + settingsBox + ")()";
   page.head.appendChild(s);
 }
 </script>""", height=1)
