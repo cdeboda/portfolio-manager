@@ -17,7 +17,7 @@ def app(tmp_path, monkeypatch):
     (tmp_path / "data" / "imports").mkdir(parents=True)
     monkeypatch.setenv("PORTFOLIO_DB", str(tmp_path / "data" / "portfolio.db"))
     db.init_db()
-    db.add_account("Brokerage", "1234", "taxable")
+    db.add_account("Alpha", "1234", "taxable")
     db.add_account("Second", "5678", "taxable")
     return tmp_path / "data" / "imports"
 
@@ -63,7 +63,7 @@ REPORT = xlsx(
     [None] * 15, [None, None, None, "Total:", None, None, 1270, "1,000.50", None, 1, 1, 1, None, None, None])
 
 
-def sell(day, symbol, amount, shares, acct="Brokerage", gain=None):
+def sell(day, symbol, amount, shares, acct="Alpha", gain=None):
     activity.add(day, account(acct), "sell", amount, symbol=symbol, shares=shares, gain=gain)
 
 
@@ -94,9 +94,9 @@ def test_dropped_in_the_folder_it_fills_in_only_empty_gains(app):
     sell("2026-03-03", "VTI", 450, 1.5, acct="Second")    # the same sell in another account
     put(app / "1234-2026-rgl.xlsx", REPORT)
     r = autoimport.check_activity()
-    assert r["ok"] and "1 sell in Brokerage, 1 already had one" in r["message"]
+    assert r["ok"] and "1 sell in Alpha, 1 already had one" in r["message"]
     assert len(r["warnings"]) == 1 and "GME on May 4, 2026" in r["warnings"][0]
-    one, two = account("Brokerage"), account("Second")
+    one, two = account("Alpha"), account("Second")
     assert saved() == {("VTI", one): -5.5, ("BRK.B", one): 99, ("VTI", two): None}
     assert autoimport.check_activity() is None
     # a sell that comes later gets its gain from the report that was read already
@@ -123,17 +123,17 @@ def test_it_asks_for_the_account_when_the_name_doesnt_say(app):
     f = app / "gains 2026.xlsx"
     put(f, REPORT)
     r = autoimport.check_activity()
-    assert not r["ok"] and "not the account" in r["message"] and saved() == {("VTI", account("Brokerage")): None}
+    assert not r["ok"] and "not the account" in r["message"] and saved() == {("VTI", account("Alpha")): None}
     assert autoimport.check_activity() is None             # said once
     assert autoimport.reports_without_account(autoimport.settings()) == [f]
-    assert autoimport.import_report_for(f, account("Brokerage"))["added"] == 1
-    assert autoimport.reports_without_account(autoimport.settings()) == [] and saved() == {("VTI", account("Brokerage")): -5.5}
+    assert autoimport.import_report_for(f, account("Alpha"))["added"] == 1
+    assert autoimport.reports_without_account(autoimport.settings()) == [] and saved() == {("VTI", account("Alpha")): -5.5}
 
 
 def test_the_account_in_the_files_name(app):
     sells = gains.parse(REPORT)
     db.add_account("Year", "2026", "taxable")
-    for name, who in (("1234-2026-rgl.xlsx", "Brokerage"), ("2026 5678.xlsx", "Second"), ("2026-2026.xlsx", "Year"),
+    for name, who in (("1234-2026-rgl.xlsx", "Alpha"), ("2026 5678.xlsx", "Second"), ("2026-2026.xlsx", "Year"),
                       ("2026.xlsx", None), ("9999-2026.xlsx", None), ("1234 5678.xlsx", None), ("report.xlsx", None)):
         assert gains.account_for(name, name, sells) == (account(who) if who else None), name
 
@@ -142,7 +142,7 @@ def test_what_counts_as_the_same_sell(app):
     sell("2026-03-09", "VTI", 450, 1.5)    # 6 days after
     sell("2026-04-02", "BRK.B", 800, 1)    # other shares
     sell("2026-05-04", "GME", 30, 1)       # other amount
-    m = gains.match(gains.parse(REPORT), account("Brokerage"))
+    m = gains.match(gains.parse(REPORT), account("Alpha"))
     assert m["gains"] == [] and [s["symbol"] for s in m["left"]] == ["VTI", "BRK-B", "GME"]
 
 
