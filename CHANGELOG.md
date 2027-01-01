@@ -2,6 +2,18 @@
 
 Newest first. The installed version is shown in Settings > About (and in `app\VERSION.txt`). Versions are numbered like 1.0.0 starting after #44; earlier updates were numbered #1 to #44.
 
+## Unreleased
+- **New:** A suggested taxable sell at a gain says if it may be short or long term, going by the buys on Activity.
+- **Changed:** Activity asks about a dividend, interest or fee that a later file lists up to 5 days off, instead of adding it again.
+- **Changed:** Sectors' tables show each sector's chart color in front of its name.
+- **Changed:** Value over time's numbers are closer together and centered beside the range buttons.
+- **Changed:** Invested, Cash and the sidebar's available amounts are bold.
+- **Changed:** Long help texts are split into paragraphs, and Settings has less empty space around its divider lines.
+- **Changed:** Pages redraw faster, as Value over time's chart is reused while its numbers are the same.
+- **Fixed:** An activity file that writes BRK-B for BRK.B no longer adds the same entry twice.
+- **Fixed:** YTD left out the change before the year's first saved day when Dec 31 wasn't saved.
+- **Fixed:** Drift on Rebalance uses a real minus sign.
+
 ## 1.23.0 (Jan 1)
 - **New:** *Show help text* in Settings > Appearance. Turn it off to put the long explanations behind a **?** that shows them when you hover over it.
 - **New:** Settings can be moved by its title and resized by its bottom right corner. The browser remembers it, and a double-click on the title puts it back.

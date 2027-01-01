@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 from . import db
-from .activity import FLOWS, REPEAT_DAYS, SIGNED, TRADES, _Arrivals, _alike, _days_apart, _entry_key, _num, _text, match_accounts, save_import
+from .classify import share_class
+from .activity import FLOWS, REPEAT_DAYS, SIGNED, TRADES, _Arrivals, _alike, _days_apart, _entry_key, _num, _text, match_accounts, same_key, save_import
 
 MINE, FILE, BOTH = "Keep mine", "Use the file's", "Keep both"
 _FIELDS = ("day", "amount", "symbol", "note", "shares", "gain")
@@ -36,6 +37,10 @@ def typed(entry: dict) -> bool:
 
 def _as_file_had_it(entry: dict) -> bool:
     return not typed(entry) and entry["file_key"] == _entry_key(entry)
+
+
+def _match_key(entry: dict) -> str:
+    return same_key(_entry_key(entry))
 
 
 def _clean(r: dict) -> dict:
@@ -65,7 +70,7 @@ def _by(entries: list[dict], key) -> dict:
 def _nearest(rows: list[dict], left: list[dict]) -> list[tuple[dict, dict]]:
     """Pair rows with entries that could be the same with the date moved, the closest dates first."""
     def group(x: dict) -> tuple:
-        return x["account_id"], x["type"], (x["symbol"] or "").upper() if x["type"] in (*TRADES, *SIGNED) else ""
+        return x["account_id"], x["type"], share_class(x["symbol"]) if x["type"] in (*TRADES, *SIGNED) else ""
 
     pool = _by(left, group)
     pairs = [(_days_apart(r["day"], x["day"]), i, x["id"], r, x) for i, r in enumerate(rows)
@@ -105,29 +110,29 @@ def plan(parsed: pd.DataFrame) -> Plan:
         return (x["account_id"], x["type"], x["ref"]) if x["ref"] else None
 
     left = pair(rows, _by(shown, ref), ref)                 # the broker's own id
-    left = pair(left, _by(shown, _entry_key), _entry_key)   # the same in every way that counts
-    left = pair(left, _by(shown, lambda x: x["file_key"]), _entry_key)  # the same when it was imported, and edited since
+    left = pair(left, _by(shown, _match_key), _match_key)   # the same in every way that counts
+    left = pair(left, _by(shown, lambda x: x["file_key"] and same_key(x["file_key"])), _match_key)  # the same when it was imported, and edited since
     near = _nearest(left, [x for x in shown if not x["_used"]])
     paired = {id(r) for r, _ in near}
     left = [r for r in left if id(r) not in paired]
-    old = _by(hidden, lambda x: x["file_key"])
+    old = _by(hidden, lambda x: x["file_key"] and same_key(x["file_key"]))
     for r, mine in sorted(pairs + near, key=lambda q: q[0]["day"], reverse=True):
-        at = {"note"} if _entry_key(r) == _entry_key(mine) else set()  # notes can be worded differently each time
+        at = {"note"} if _match_key(r) == _match_key(mine) else set()  # notes can be worded differently each time
         if at and r["shares"] and r["type"] in FLOWS:
             at.add("amount")  # so can what coins were worth that day
-        changes = {k: r[k] for k in _FIELDS if r[k] is not None and r[k] != mine[k] and k not in at}
+        changes = {k: r[k] for k in _FIELDS if r[k] is not None and r[k] != mine[k] and k not in at and not (k == "symbol" and share_class(r[k]) == share_class(mine[k]))}
         if set(changes) == {"gain"} and mine["gain"] is None and r["type"] == "sell":
             p.gains.append((mine["id"], r["gain"]))
             changes = {}
         if not set(changes) - {"note"}:
             p.same += 1
             continue
-        before = _take(old, _entry_key(r), r) if mine["file_key"] != _entry_key(r) else None
+        before = _take(old, _match_key(r), r) if not mine["file_key"] or same_key(mine["file_key"]) != _match_key(r) else None
         answered = before is not None and before["hidden"] == 1  # "Same one, leave it out", some time ago
         by_file = _as_file_had_it(mine) and not answered and not ("gain" in changes and mine["gain"] is not None)
         p.changed.append(dict(row=r, mine=mine, changes=changes, saved=before, choice=FILE if by_file else MINE))
     for r in sorted(left, key=lambda r: r["day"], reverse=True):
-        before = _take(old, _entry_key(r), r)
+        before = _take(old, _match_key(r), r)
         if before is not None and before["hidden"] == 1:
             p.hidden.append(dict(row=r, saved=before))
         else:  # (a possible repeat that waits for an answer, with nothing left that it could repeat, is new too)
@@ -137,7 +142,7 @@ def plan(parsed: pd.DataFrame) -> Plan:
         first[r["account_id"]] = min(r["day"], first.get(r["account_id"], r["day"]))
     for x in sorted((x for x in shown if not x["_used"]), key=lambda x: (x["day"], x["id"]), reverse=True):
         if x["account_id"] in first and first[x["account_id"]] <= x["day"] <= last:
-            like = [r for r in p.new if (r["account_id"], r["type"], r["symbol"]) == (x["account_id"], x["type"], _text(x["symbol"]))
+            like = [r for r in p.new if (r["account_id"], r["type"], share_class(r["symbol"])) == (x["account_id"], x["type"], share_class(x["symbol"]))
                     and _days_apart(r["day"], x["day"]) <= REPEAT_DAYS]
             p.missing.append({**x, "similar": min(like, key=lambda r: (_days_apart(r["day"], x["day"]), abs(r["amount"] - x["amount"])), default=None)})
     return p
@@ -179,14 +184,14 @@ def apply(p: Plan, name: str, file: str, mtime: float, choices: list[str] | None
         for i in restore:
             keep(p.hidden[i]["row"], p.hidden[i]["saved"], 0)
         for x, choice in zip(p.changed, choices):
-            mine, key = x["mine"], _entry_key(x["row"])
+            mine, key = x["mine"], _match_key(x["row"])
             if choice == FILE:
                 new = {**x["changes"], "file_key": mine["file_key"] or _entry_key(mine)}  # under how it was, as in replace_repeats
                 new["counts_day"] = arrivals.keep(mine, {**mine, **new})
                 update(mine, new)
             if choice == BOTH:
                 keep(x["row"], x["saved"], 0)
-            elif mine["file_key"] != key and _entry_key(mine) != key:
+            elif (not mine["file_key"] or same_key(mine["file_key"]) != key) and _match_key(mine) != key:
                 keep(x["row"], x["saved"], 1)
         for x in p.missing:
             if x["id"] not in remove:

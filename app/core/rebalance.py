@@ -18,6 +18,7 @@ from .classify import share_class
 
 UNASSIGNED = "Unassigned"
 TAX_LABEL = {"taxable": "Taxable", "traditional": "Traditional", "roth": "Roth"}
+GAIN_NOTE = "Taxable gain: check if it's short or long term."
 IRAS = ("traditional", "roth")  # no tax on their trades, and a wash sale that ends in one loses the loss for good
 
 
@@ -380,12 +381,25 @@ def symbol_trades(
             elif gain is None:
                 note = "Taxable sale: add average cost to see the gain."
             elif gain >= 0:
-                note = "Taxable gain: check if it's short or long term."
+                note = GAIN_NOTE
             else:
                 note = "Taxable loss: wash-sale rules apply if you rebuy within 30 days."
             rows.append(_row(account, label, "SELL", r.symbol, group, -take, r.price, gain, note, shares if whole else None))
     cols = ["Account", "Tax", "Action", "Symbol", "Group", "Amount ($)", "Est. shares", "Price", "Est. gain ($)", "Note"]
     return pd.DataFrame(rows, columns=cols)
+
+
+def term_note(buys: dict | None) -> str:
+    """The note for a taxable sale at a gain, from activity.last_year_buys() of its ticker in the account. Only a hint: the
+    broker decides which shares are sold, and buys that aren't recorded aren't known."""
+    if not buys:
+        return GAIN_NOTE
+    if buys["latest"]:
+        d = pd.Timestamp(buys["latest"])
+        when = f"the past year (last on {d:%b} {d.day}, {d.year})."
+        return ("Taxable gain: part may be short term, as you bought some in " if buys["older"] else
+                "Taxable gain: may be short term, as all your recorded buys are from ") + when
+    return "Taxable gain: likely long term, with no buys recorded in the past year" + (" (reinvested dividends may be short term)." if buys["paid"] else ".")
 
 
 def buy_pick(group: str, holdings: pd.DataFrame, preferred: dict[str, str | None]) -> str | None:

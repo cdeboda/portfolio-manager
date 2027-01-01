@@ -17,8 +17,9 @@ import numpy as np
 import pandas as pd
 
 from . import db
+from .classify import share_class
 from .importer import is_transactions, normalize_last4, resolve_accounts, split_account
-from .summary import range_start
+from .summary import days_in_range
 
 TYPES = {"deposit": "Deposit", "withdrawal": "Withdrawal", "transfer_in": "Transfer in", "transfer_out": "Transfer out",
          "dividend": "Dividend", "interest": "Interest", "buy": "Buy", "sell": "Sell", "fee": "Fee"}
@@ -27,7 +28,7 @@ SIGNED = ("dividend", "interest")  # can be negative, as a correction; for the o
 FLOWS = {"deposit": 1, "withdrawal": -1, "transfer_in": 1, "transfer_out": -1}
 ON_ITS_WAY = 10   # days: how late an import can still bring money that was pending
 REPEAT_DAYS = 10  # days: how far a deposit's date can move between two files, as a pending one can take a holiday week to settle
-TRADE_DAYS = 5    # days: the same for a buy or sell, which settles sooner
+TRADE_DAYS = 5    # days: the same for a buy or sell, which settles sooner, and for a dividend, interest or a fee, which can come every week
 COLUMNS = ["id", "day", "account_id", "type", "amount", "symbol", "note", "counts_day", "shares", "gain"]
 TEMPLATE = ("date,account,last_4,type,symbol,shares,price,amount,realized_gain,note,id\n"
             "2026-01-05,Brokerage,1234,deposit,,,,500.00,,,\n"
@@ -212,6 +213,13 @@ def _key(day: str, account_id: int, kind: str, symbol, amount: float, shares=Non
     return f"{key}|{round(_num(shares) or 0, 8):g}" if kind in TRADES else key  # partial fills can have equal amounts
 
 
+def same_key(key: str) -> str:
+    """A _key with one spelling for its ticker, to compare: a file can write BRK-B where an older one had BRK.B. Saved keys
+    (file_key) stay as they are, so an older version of the app still knows them."""
+    day, account, kind, symbol, *rest = key.split("|")
+    return "|".join([day, account, kind, share_class(symbol), *rest])
+
+
 def problem(e: pd.DataFrame, today: date | None = None) -> str | None:
     """Why edited rows can't be saved yet, or None."""
     today = f"{today or date.today():%Y-%m-%d}"
@@ -299,7 +307,7 @@ def add(day, account_id: int, kind: str, amount: float, symbol=None, note=None, 
 def same_entries(acts: pd.DataFrame) -> pd.DataFrame:
     """Entries that are the same as another one in every way that counts, side by side. Equal rows in one file are all kept,
     as they can be real (two equal buys on one day), so these are only shown."""
-    same = acts.assign(symbol=acts["symbol"].fillna(""), amount=acts["amount"].astype(float).round(2), shares=acts["shares"].astype(float).round(6))
+    same = acts.assign(symbol=acts["symbol"].fillna("").map(share_class), amount=acts["amount"].astype(float).round(2), shares=acts["shares"].astype(float).round(6))
     cols = ["day", "account_id", "type", "symbol", "amount", "shares"]
     same = same[same.duplicated(cols, keep=False)].sort_values([*cols, "id"], ascending=[False] + [True] * len(cols))
     return acts.loc[same.index]
@@ -341,6 +349,27 @@ def recent_trades(days: int = 30, today: date | None = None) -> list[dict]:
     with db.connect() as c:
         return [dict(r) for r in c.execute("SELECT account_id, type, symbol, day, gain FROM activity WHERE hidden = 0 AND type IN ('buy', 'sell') "
                                            "AND symbol IS NOT NULL AND day >= ? ORDER BY day", (since,))]
+
+
+def last_year_buys(today: date | None = None) -> dict[tuple[int, str], dict]:
+    """{(account id, share class): what its recorded buys say about how long the shares were held}, for tickers with a buy:
+    `latest`, the newest buy of the past year (None without one), `older`, whether there's one from before it, and `paid`, whether it
+    paid dividends in the past year, which can have been reinvested. A gain is long term after more than a year, so a buy of
+    exactly a year ago still counts as the past year."""
+    since = f"{pd.Timestamp(today or date.today()) - pd.DateOffset(years=1):%Y-%m-%d}"
+    out: dict[tuple[int, str], dict] = {}
+    with db.connect() as c:
+        rows = c.execute("SELECT account_id, type, symbol, day FROM activity WHERE hidden = 0 AND type IN ('buy', 'dividend') "
+                         "AND symbol IS NOT NULL ORDER BY day").fetchall()
+    for r in rows:
+        x = out.setdefault((int(r["account_id"]), share_class(r["symbol"])), dict(latest=None, older=False, paid=False))
+        if r["type"] == "dividend":
+            x["paid"] = x["paid"] or r["day"] >= since
+        elif r["day"] >= since:
+            x["latest"] = r["day"]
+        else:
+            x["older"] = True
+    return {k: x for k, x in out.items() if x["latest"] or x["older"]}
 
 
 def newer_trades(days: dict[int, str]) -> dict[int, list[dict]]:
@@ -479,10 +508,7 @@ def series_without_flows(history: pd.DataFrame, acts: pd.DataFrame, rng: str = "
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
     v = (history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
          .pivot_table(index="day", columns="account_id", values="v", aggfunc="sum").sort_index().fillna(0.0))
-    days = list(v.index)
-    first = range_start(rng, today)
-    if first is not None:
-        days = [d for d in days if d >= f"{first:%Y-%m-%d}"]
+    days = days_in_range(list(v.index), rng, today)
     if not days:
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float), "ret": pd.Series(dtype=float)})
     moves = acts[acts["type"].isin(list(FLOWS)) & acts["counts"].notna()] if len(acts) else acts
@@ -638,34 +664,32 @@ def _alike(a: dict, b: dict) -> bool:
     amounts = [float(x["amount"]) for x in (a, b)]
     coins = [_num(x["shares"]) if a["type"] in FLOWS and _text(x["symbol"]) else None for x in (a, b)]
     if any(coins):
-        symbols = [(_text(x["symbol"]) or "").upper() for x in (a, b)]
+        symbols = [share_class(_text(x["symbol"])) for x in (a, b)]
         if all(symbols) and symbols[0] != symbols[1]:
             return False
         if not (abs(coins[0] - coins[1]) <= 1e-8 if all(coins) else abs(amounts[0] - amounts[1]) <= 0.1 * max(amounts)):
             return False
     elif round(amounts[0] * 100) != round(amounts[1] * 100):
         return False
-    if a["type"] in SIGNED and (_text(a["symbol"]) or "").upper() != (_text(b["symbol"]) or "").upper():
+    if a["type"] in SIGNED and share_class(_text(a["symbol"])) != share_class(_text(b["symbol"])):
         return False
     if a["type"] in TRADES:
         shares = [_num(x["shares"]) for x in (a, b)]
-        if (_text(a["symbol"]) or "").upper() != (_text(b["symbol"]) or "").upper() or (all(shares) and abs(shares[0] - shares[1]) > 1e-8):
+        if share_class(_text(a["symbol"])) != share_class(_text(b["symbol"])) or (all(shares) and abs(shares[0] - shares[1]) > 1e-8):
             return False
     return _days_apart(a["day"], b["day"]) <= (TRADE_DAYS if a["type"] in TRADES else REPEAT_DAYS)
 
 
 def _repeats(p: pd.DataFrame, new: list, left: list[dict]) -> pd.Series:
-    """For each new row, the id of a saved entry it may repeat, or None: a deposit, withdrawal, transfer, buy or sell like
-    it a few days apart (see _alike), as when a pending deposit settles. `left` are saved entries this file doesn't list,
+    """For each new row, the id of a saved entry it may repeat, or None: one like it a few days apart (see _alike), as when
+    a pending deposit settles or a dividend is listed by the day it was paid instead of the day it was due. `left` are saved entries this file doesn't list,
     so two that are both in the file aren't mistaken for one."""
     out = pd.Series([None] * len(new), index=new, dtype=object)
-    can = {*FLOWS, *TRADES}
-    left = [r for r in left if r["type"] in can and not r["hidden"]]
+    left = [r for r in left if not r["hidden"]]
     for i in new:
         r = p.loc[i]
-        if r["type"] not in can:
-            continue
-        twins = [x for x in left if _alike(x, r) and not (x["ref"] and r["ref"])]
+        most = REPEAT_DAYS if r["type"] in FLOWS else TRADE_DAYS
+        twins = [x for x in left if _alike(x, r) and not (x["ref"] and r["ref"]) and _days_apart(x["day"], r["day"]) <= most]
         if twins:
             twin = min(twins, key=lambda x: _days_apart(x["day"], r["day"]))
             left.remove(twin)
@@ -698,7 +722,7 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     refs = {(int(r["account_id"]), r["ref"]) for r in have if r["ref"]}
     left: dict[str, list[dict]] = {}  # key -> the saved entries not matched yet
     for r in have:
-        left.setdefault(r["file_key"] or _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), []).append(r)
+        left.setdefault(same_key(r["file_key"] or _entry_key(r)), []).append(r)
     new, gains, seen = [], [], set()
 
     def here(saved: dict, r) -> None:
@@ -707,13 +731,13 @@ def match(parsed: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
 
     for i, r in p.iterrows():
         if r["ref"]:
-            row = (r["ref"], _key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]))
+            row = (r["ref"], same_key(_entry_key(r)))
             if row in seen:  # the same row twice
                 continue
             seen.add(row)
-        same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"], r["shares"]), [])
+        same = left.get(same_key(_entry_key(r)), [])
         if not same and r["type"] in FLOWS and _num(r["shares"]):  # saved before 1.17.0, without its number of coins
-            same = left.get(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"]), [])
+            same = left.get(same_key(_key(r["day"], r["account_id"], r["type"], r["symbol"], r["amount"])), [])
         if r["ref"] and (int(r["account_id"]), r["ref"]) in refs:
             mine = next((x for x in same if x["ref"] == r["ref"]), None) or next((x for x in same if x["ref"]), None)
             if mine:
@@ -757,7 +781,7 @@ def repeats() -> list[dict]:
         if r["like"]:
             taken.add(r["like"]["id"])
             r["changes"] = {k: r[k] for k in ("day", "amount", "symbol", "note", "shares", "gain")
-                            if r[k] is not None and r[k] != r["like"][k]}
+                            if r[k] is not None and r[k] != r["like"][k] and not (k == "symbol" and share_class(r[k]) == share_class(r["like"][k]))}
     return rows
 
 

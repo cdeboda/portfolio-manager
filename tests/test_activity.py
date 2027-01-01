@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from core import activity, autoimport, db, summary
+from core.rebalance import GAIN_NOTE, term_note
 
 TODAY = f"{date.today():%Y-%m-%d}"
 
@@ -375,7 +376,9 @@ def test_a_deposit_whose_date_moved_is_asked_about(app):
     ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Brokerage,,withdrawal,,100,,\n"),
     ("2026-01-05,Brokerage,,deposit,,100,,\n", "2026-01-06,Roth IRA,,deposit,,100,,\n"),
     ("2026-01-05,Brokerage,,deposit,,100,,a1\n", "2026-01-06,Brokerage,,deposit,,100,,a2\n"),  # the broker says they're two
-    ("2026-01-05,Brokerage,,dividend,VTI,5,,\n", "2026-01-06,Brokerage,,dividend,VTI,5,,\n"),
+    ("2026-01-05,Brokerage,,dividend,VTI,5,,\n", "2026-01-06,Brokerage,,dividend,BND,5,,\n"),     # another ticker
+    ("2026-01-05,Brokerage,,dividend,VTI,5,,\n", "2026-01-11,Brokerage,,dividend,VTI,5,,\n"),     # weekly ones are their own
+    ("2026-01-05,Brokerage,,fee,,5,,\n", "2026-01-06,Brokerage,,fee,,6,,\n"),
 ])
 def test_what_is_not_asked_about(app, saved, file):
     f = app / "imports" / "activity.csv"
@@ -1048,3 +1051,54 @@ def test_a_new_row_in_the_table_waits_until_its_filled_in(app):
     columns = [json.loads(d.proto.columns) for d in at.dataframe if "Counts from" in d.proto.columns]
     assert len(columns) == 1  # else an empty row counts as nothing to save, and goes away at once
     assert {c for c, x in columns[0].items() if x.get("required")} == {"day", "account", "type", "amount"}
+
+
+@pytest.mark.parametrize("kind, symbol", [("dividend", "VTI"), ("interest", ""), ("fee", "")])
+def test_income_whose_date_moved_is_asked_about(app, kind, symbol):
+    f = app / "imports" / "activity.csv"
+    write(f, f"2026-01-05,Brokerage,,{kind},{symbol},5,,\n")
+    autoimport.check_activity()
+    write(f, f"2026-01-09,Brokerage,,{kind},{symbol},5,,\n", later=10)
+    autoimport.check_activity()
+    ask, = activity.repeats()
+    assert ask["like"]["day"] == "2026-01-05" and len(activity.entries()) == 1
+    activity.answer_repeats([ask["id"]], same=True)
+    autoimport.check_activity(force=True)
+    assert not activity.repeats() and len(activity.entries()) == 1
+
+
+def test_a_ticker_spelled_another_way_is_the_same_entry(app):
+    f = app / "imports" / "activity.csv"
+    trades(f, "2026-01-05,Brokerage,buy,BRK.B,2,500,1000,,\n2026-01-06,Brokerage,dividend,BRK.B,,,5,,\n")
+    autoimport.check_activity()
+    keys = sorted(activity.entries()["symbol"])
+    trades(f, "2026-01-05,Brokerage,buy,BRK-B,2,500,1000,,\n2026-01-06,Brokerage,dividend,BRK/B,,,5,,\n", later=10)
+    autoimport.check_activity()
+    assert sorted(activity.entries()["symbol"]) == keys == ["BRK.B", "BRK.B"] and not activity.repeats()
+    trades(f, "2026-01-07,Brokerage,buy,BRK-B,2,500,1000,,\n", later=20)   # and its date moved
+    autoimport.check_activity()
+    ask, = activity.repeats()
+    assert ask["like"]["symbol"] == "BRK.B" and "symbol" not in ask["changes"]
+
+
+def test_year_to_date_without_dec_31_starts_at_the_day_before_it(app):
+    h = history([("2025-12-20", 1, 90), ("2025-12-29", 1, 100), ("2026-01-05", 1, 110), ("2026-01-06", 1, 111)])
+    today = pd.Timestamp("2026-01-06")
+    for s in (summary.total_series(h, "YTD", today), activity.series_without_flows(h, activity.entries(), "YTD", today)):
+        assert [f"{d:%m-%d}" for d in s["day"]] == ["12-29", "01-05", "01-06"] and list(s["total"]) == [100, 110, 111]
+    assert len(summary.total_series(h[h["day"] > "2026"], "YTD", today)) == 2   # nothing saved before this year
+    assert len(summary.total_series(h, "1W", today)) == 2                          # the other ranges stay as they were
+
+
+def test_last_year_buys_say_if_a_gain_is_short_or_long_term(app):
+    today = date(2026, 6, 1)
+    for day, kind, symbol in (("2025-05-31", "buy", "VTI"), ("2025-06-01", "buy", "BRK.B"), ("2024-01-02", "buy", "BND"), ("2026-02-03", "buy", "BND"),
+                              ("2024-01-02", "buy", "SCHD"), ("2026-03-03", "dividend", "SCHD"), ("2026-03-03", "dividend", "QQQ")):
+        activity.add(day, 1, kind, 10, symbol)
+    b = activity.last_year_buys(today)
+    assert sorted(b) == [(1, "BND"), (1, "BRK.B"), (1, "SCHD"), (1, "VTI")]
+    assert "likely long term, with no buys" in term_note(b[1, "VTI"]) and "dividends" not in term_note(b[1, "VTI"])
+    assert "may be short term, as all" in term_note(b[1, "BRK.B"]) and "Jun 1, 2025" in term_note(b[1, "BRK.B"])
+    assert "part may be short term" in term_note(b[1, "BND"])
+    assert "reinvested dividends may be short" in term_note(b[1, "SCHD"])
+    assert term_note(None) == GAIN_NOTE

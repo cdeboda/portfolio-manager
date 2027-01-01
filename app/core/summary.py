@@ -87,6 +87,18 @@ def range_start(rng: str, today: pd.Timestamp | None = None) -> pd.Timestamp | N
     return pd.Timestamp(today.year - 1, 12, 31) if isinstance(off, str) else today - off
 
 
+def days_in_range(days: list[str], rng: str, today: pd.Timestamp | None = None) -> list[str]:
+    """The saved days (YYYY-MM-DD, oldest first) in a range. Year to date starts at the last one of the year before, also when
+    Dec 31 itself wasn't saved, or the change before the first day saved this year would be missing."""
+    first = range_start(rng, today)
+    if first is None:
+        return days
+    start = f"{first:%Y-%m-%d}"
+    if RANGES[rng] == "year":
+        start = max((d for d in days if d <= start), default=start)
+    return [d for d in days if d >= start]
+
+
 def new_target_problem(tickers: pd.Series, targets: pd.Series, known: list[str]) -> str | None:
     """Why the ticker targets table can't be saved yet because of a row being added, or None.
 
@@ -156,6 +168,19 @@ def hover_lines(s: pd.DataFrame) -> pd.DataFrame:
         since=[""] + [change_text(v, totals[0], rets and chained(rets[:i + 1])) for i, v in enumerate(totals[1:], 1)])
 
 
+def number_places(s: pd.DataFrame, gap: int = 36) -> tuple[list[tuple[int, int]], int]:
+    """Where the three texts of hover_lines go above Value over time: (left, width) of each in pixels, and the width of all three.
+    Wide enough for the longest text of any day, so they stay in place while hovering."""
+    def width(label: str, value: str, size: float) -> int:
+        return math.ceil(max(6.4 * s[label].str.len().max(), size * s[value].str.len().max()))
+
+    places, at = [], 0
+    for w in (width("date", "value", 10), width("label", "prev", 8.2), width("since_label", "since", 8.2)):
+        places.append((at, w))
+        at += w + gap
+    return places, at - gap
+
+
 def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | None = None,
                  account_id: int | None = None) -> pd.DataFrame:
     """Total value per day (every account, or just `account_id`), as columns day (Timestamp) and total, in the range."""
@@ -165,11 +190,8 @@ def total_series(history: pd.DataFrame, rng: str = "All", today: pd.Timestamp | 
         return pd.DataFrame({"day": pd.Series(dtype="datetime64[ns]"), "total": pd.Series(dtype=float)})
     h = history.assign(v=history["invested"].fillna(0) + history["cash"].fillna(0))
     s = h.groupby("day", as_index=False)["v"].sum().rename(columns={"v": "total"})
-    s["day"] = pd.to_datetime(s["day"])
-    first = range_start(rng, today)
-    if first is not None:
-        s = s[s["day"] >= first]
-    return s.sort_values("day").reset_index(drop=True)
+    s = s[s["day"].isin(days_in_range(sorted(s["day"]), rng, today))]
+    return s.assign(day=pd.to_datetime(s["day"])).sort_values("day").reset_index(drop=True)
 
 
 def price_text(x: float) -> str:

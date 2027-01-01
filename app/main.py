@@ -25,6 +25,7 @@ from core.prices import prices_as_of, prices_source, refresh_prices
 from core.importer import TEMPLATE, normalize_last4, parse_holdings_csv, resolve_accounts
 from core.words import count
 from core.rebalance import (
+    GAIN_NOTE,
     TAX_LABEL,
     UNASSIGNED,
     adds_up,
@@ -44,6 +45,7 @@ from core.rebalance import (
     goal_progress,
     plan_group_trades,
     symbol_trades,
+    term_note,
 )
 
 APP_DIR = Path(__file__).resolve().parent
@@ -236,6 +238,7 @@ def _sticky_tabs_css() -> None:
     /* Row spacing matches RFP Builder; this beats the sidebar-wide 0.6rem block gap above */
     [data-testid="stSidebar"] [data-testid="stVerticalBlock"].st-key-sb_footer { gap: .2rem; }
     /* Small, faded version line at the bottom of the sidebar (a button that opens Settings > About) */
+    [role="dialog"] hr { margin: .5rem 0; }  /* Settings: Streamlit leaves 2rem above and below a line */
     .st-key-about_version hr { margin: 0; }
     /* Settings can be moved and resized (the page script sets data-box: normal until then, own after that) */
     [data-box="normal"] h2, [data-box="own"] h2 { cursor: move; user-select: none; touch-action: none; }
@@ -481,7 +484,12 @@ st.html("<style>" + "".join(f'.st-key-{box} [data-testid="stProgress"] [role="pr
 
 MONEY = st.column_config.NumberColumn(format="dollar")
 PCT = st.column_config.NumberColumn(format="%.1f%%")
-PTS = st.column_config.NumberColumn(format="%+.1f")
+
+
+def signed_points(x: float) -> str:
+    """Drift like +5.3 or −1.9, and 0.0 without a sign."""
+    x = 0.0 if abs(x) < 0.05 else x
+    return f"{x:+.1f}".replace("-", "−") if x else "0.0"
 
 
 def money(x: float) -> str:
@@ -517,12 +525,9 @@ def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
         cols.remove("Target value")
         cols.insert(cols.index("Value") + 1, "Target value")
     if "After trades %" in cols:
-        # Current and after-trades values share a cell: "12.8% → 50.0%", "-37.2 → 0.0"; Target % comes first.
-        def _n(x: float, sign: bool = False) -> str:
-            x = 0.0 if abs(x) < 0.05 else x
-            return f"{x:+.1f}" if sign and x else f"{x:.1f}"
-        t["Current → after %"] = [f"{_n(c)}% → {_n(a)}%" for c, a in zip(t["Current %"], t["After trades %"])]
-        t["Drift → after (pts)"] = [f"{_n(d, True)} → {_n(a, True)}" for d, a in zip(t["Drift (pts)"], t["After drift (pts)"])]
+        # Current and after-trades values share a cell: "12.8% → 50.0%", "−37.2 → 0.0"; Target % comes first.
+        t["Current → after %"] = [f"{c:.1f}% → {a:.1f}%" for c, a in zip(t["Current %"], t["After trades %"])]
+        t["Drift → after (pts)"] = [f"{signed_points(d)} → {signed_points(a)}" for d, a in zip(t["Drift (pts)"], t["After drift (pts)"])]
         for c in ("Current %", "After trades %", "Drift (pts)", "After drift (pts)"):
             cols.remove(c)
         i = cols.index("Target %") + 1
@@ -536,7 +541,7 @@ def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
         return [warn if out and c in (drift_col, "Status") else faded if c == "Status" else "" for c in row.index]
 
     st.dataframe(
-        t[cols].style.apply(_row_style, axis=1),
+        t[cols].style.apply(_row_style, axis=1).format({c: signed_points for c in ("Drift (pts)",) if c in cols}),
         hide_index=True,
         width="stretch",
         column_config={
@@ -544,9 +549,6 @@ def show_allocation(table: pd.DataFrame, label: str = "Group") -> None:
             "Target value": MONEY,
             "Current %": PCT,
             "Target %": PCT,
-            "Drift (pts)": PTS,
-            "After trades %": PCT,
-            "After drift (pts)": PTS,
             "Current → after %": st.column_config.TextColumn(alignment="right", 
                 help="Share of the account now → once every suggested trade below is placed."),
             "Drift → after (pts)": st.column_config.TextColumn(alignment="right", 
@@ -589,6 +591,16 @@ SECTOR_COLORS = {
     "Bonds": "#4f6d9a", "Cash Equivalents": "#86c95f", "Crypto": "#b53cc4", "Commodities": "#c9a077", "Unknown": "#b4b4b4",
 }
 OTHER_COLOR = "#7a7a7a"  # the small sectors the pie puts together
+
+
+SWATCH = st.column_config.TextColumn(" ", width=28, pinned=True)  # only a pinned column keeps its width when the others stretch
+
+
+def sector_swatches(table: pd.DataFrame):
+    """A table with a Sector column, with each sector's color from the chart in a narrow column before it."""
+    table = table.reset_index(drop=True)
+    table.insert(0, "Color", "")
+    return table.style.apply(lambda _: [f"background-color: {SECTOR_COLORS.get(x, OTHER_COLOR)}" for x in table["Sector"]], subset=["Color"])
 
 
 def sector_chart(summ: pd.DataFrame, kind: str = "Bars") -> None:
@@ -653,10 +665,55 @@ def fold_box(label: str, key: str):
     return st.expander(label, key=key, on_change=lambda: db.set_setting(f"{key}_open", "1" if st.session_state[key] else "0"))
 
 
-def value_history_box() -> None:
-    """Overview: total value over time, of every account or the one picked in the sidebar."""
+@st.cache_data(show_spinner=False, max_entries=16)
+def _history_chart(s: pd.DataFrame, scale: float, beside: int, rows: int, wide: int, places: list[tuple[int, int]], room: int) -> None:
+    """Value over time's line with the day's numbers above it. Kept and shown again while its data is the same, as making it is slow."""
     import altair as alt
 
+    hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
+    s = s.copy()
+    s["newest"] = s["day"] == s["day"].max()
+    for col in ("prev", "since"):
+        s[f"{col}_color"] = s[col].str[:1].map(CHANGE_COLORS).fillna("currentColor")
+    # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
+    short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
+    ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
+    # The day's numbers go beside the range buttons and the switch: the chart is moved up behind them, and the numbers are centered right of
+    # them. In a narrow box they're centered below. The y axis has a fixed width, so where the box starts is known.
+    axis = round((14 + 7 * len(f"${s['total'].max():,.0f}")) * scale)
+    is_wide = f"width > {wide - axis}"
+    base = alt.Chart(s).encode(
+        x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
+        y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=alt.ExprRef(f"{is_wide} ? {rows + 14} : 56")),  # the line stays below the day's numbers
+                axis=alt.Axis(format="$,.0f", minExtent=axis, maxExtent=axis, grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
+    # tooltip=None on every mark, or Streamlit shows a box with the raw data
+    line = base.mark_line(color="#2f86e8", strokeWidth=2, tooltip=None)
+    # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
+    size, faint = (30, 1) if len(s) <= 95 else (70, 0)
+    dots = base.mark_point(color="#2f86e8", filled=True, opacity=1, tooltip=None).encode(
+        size=alt.condition(hover, alt.value(80), alt.value(size)),
+        opacity=alt.condition(hover, alt.value(1), alt.value(faint))).add_params(hover)
+    rule = base.mark_rule(color="gray", opacity=0.35, tooltip=None).transform_filter(hover)
+    # The numbers of the day under the pointer, or of the newest day, across the top of the chart. Drawn by the chart itself, so
+    # hovering doesn't rerun the app.
+    shown = alt.Chart(s).transform_filter({"or": [
+        {"param": hover.name, "empty": False},
+        {"and": ["datum.newest", {"param": hover.name, "empty": True}]}]})
+    top = []
+    start = f"({is_wide} ? {beside - axis} : {-axis})"
+    avail = f"(width - ({start}))"
+    fit = f"min(1, {avail} / {room})"  # closer together when there isn't room for all of it
+    for (left, width), label, value, color in zip(places, ("date", "label", "since_label"), ("value", "prev", "since"), (None, "prev_color", "since_color")):
+        place = dict(tooltip=None, align="left", baseline="top", x=alt.ExprRef(f"{start} + max(0, ({avail} - {room}) / 2) + {left} * {fit}"),
+                     limit=alt.ExprRef(f"{width} * {fit}"))
+        top.append(shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(21 * scale)} : 0"), fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
+        big = shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(56 * scale)} : 17"), fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
+        top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
+    st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=300), width="stretch")
+
+
+def value_history_box() -> None:
+    """Overview: total value over time, of every account or the one picked in the sidebar."""
     with st.container(border=True, key="dsec_hist"):
         st.subheader(f"Value over time :gray[· {picked.replace(']', '\\]')}]")  # the account shown, faded like the tab headings
         hist = db.history_df()
@@ -674,11 +731,11 @@ def value_history_box() -> None:
         with_flows = pickers.toggle("Include deposits and withdrawals", key="cfg_chart_flows",
                                on_change=lambda: db.set_setting("chart_flows", "1" if st.session_state["cfg_chart_flows"] else "0"),
                                help="Off shows only what your investments did: money you added or took out (the deposits, withdrawals and "
-                                    "transfers on the Activity tab) doesn't count as change. The line ends at your real total. Earlier days are "
+                                    "transfers on the Activity tab) doesn't count as change. Dividends and interest stay in, as they're earnings. "
+                                    "An account you add later counts as money added.\n\nThe line ends at your real total. Earlier days are "
                                     "raised by the money you added after them, or lowered by what you took out, so they aren't what you had then. "
-                                    "Dividends and interest stay in, as they're earnings. An account you add later counts as money added. The percent is worked "
-                                    "out day by day, so a large deposit doesn't distort it. When more was taken out than is left, the line starts at your "
-                                    "real total instead of ending there.")
+                                    "When more was taken out than is left, the line starts at your real total instead of ending there.\n\n"
+                                    "The percent is worked out day by day, so a large deposit doesn't distort it.")
         s = (summary.total_series(hist, rng, account_id=acct_id) if with_flows
              else activity.series_without_flows(hist, acts, rng, account_id=acct_id))
         if len(s) < 2:
@@ -686,50 +743,14 @@ def value_history_box() -> None:
             st.caption(f"Not enough days saved{who} in this range yet." + (" Choose All to see everything." if rng != "All" else ""))
             return
         from_start = s.attrs.get("from_start", False)
-        hover = alt.selection_point(fields=["day"], nearest=True, on="pointerover", empty=False, clear="pointerout")
-        s = summary.hover_lines(s)
-        s["newest"] = s["day"] == s["day"].max()
-        for col in ("prev", "since"):
-            s[f"{col}_color"] = s[col].str[:1].map(CHANGE_COLORS).fillna("currentColor")
-        # Up to a week: one date label per day. Left to itself the chart would add labels within a day, repeating the date.
-        short = (pd.to_datetime(s["day"].max()) - pd.to_datetime(s["day"].min())).days <= 7
-        ticks = alt.TimeIntervalStep(interval="day", step=1) if short else 6
-        # The day's numbers go beside the range buttons and the switch: the chart is moved up behind them, and the numbers start right of
-        # them. In a narrow box they're below, in line with the buttons. The y axis has a fixed width, so where the box starts is known.
         scale = FONT_SIZES.get(db.get_setting("font_size", "Default"), 16) / 16
-        axis = round((14 + 7 * len(f"${s['total'].max():,.0f}")) * scale)
+        s = summary.hover_lines(s)
         beside, rows = round(345 * scale), round(76 * scale)  # the width and height of the buttons and the switch
-        wide = beside + 450  # the width of the box from where the numbers fit beside them
+        places, room = summary.number_places(s)
+        wide = beside + max(450, room)  # the width of the box from where the numbers fit beside them
         st.html(f"<style>@container hist (min-width: {wide + 10}px) {{ .st-key-hist_chart {{ margin-top: calc(-{rows}px - .6rem); }} }}</style>")
-        is_wide = f"width > {wide - axis}"
-        base = alt.Chart(s).encode(
-            x=alt.X("day:T", title=None, axis=alt.Axis(format="%b %-d", grid=False, tickCount=ticks, labelOverlap=True)),
-            y=alt.Y("total:Q", title=None, scale=alt.Scale(zero=False, nice=True, rangeMax=alt.ExprRef(f"{is_wide} ? {rows + 14} : 56")),  # the line stays below the day's numbers
-                    axis=alt.Axis(format="$,.0f", minExtent=axis, maxExtent=axis, grid=True, gridOpacity=0.15, domain=False, ticks=False, tickCount=4)))
-        # tooltip=None on every mark, or Streamlit shows a box with the raw data
-        line = base.mark_line(color="#2f86e8", strokeWidth=2, tooltip=None)
-        # A dot per saved day, bigger under the pointer. On a long range they'd merge into a thick line, so only that one shows.
-        size, faint = (30, 1) if len(s) <= 95 else (70, 0)
-        dots = base.mark_point(color="#2f86e8", filled=True, opacity=1, tooltip=None).encode(
-            size=alt.condition(hover, alt.value(80), alt.value(size)),
-            opacity=alt.condition(hover, alt.value(1), alt.value(faint))).add_params(hover)
-        rule = base.mark_rule(color="gray", opacity=0.35, tooltip=None).transform_filter(hover)
-        # The numbers of the day under the pointer, or of the newest day, across the top of the chart. Drawn by the chart itself, so
-        # hovering doesn't rerun the app.
-        shown = alt.Chart(s).transform_filter({"or": [
-            {"param": hover.name, "empty": False},
-            {"and": ["datum.newest", {"param": hover.name, "empty": True}]}]})
-        top = []
-        start = f"({is_wide} ? {beside - axis} : {-axis})"
-        for left, width, label, value, color in ((0, 0.28, "date", "value", None), (0.3, 0.33, "label", "prev", "prev_color"),
-                                                 (0.65, 0.35, "since_label", "since", "since_color")):
-            place = dict(tooltip=None, align="left", baseline="top", x=alt.ExprRef(f"{start} + (width - ({start})) * {left}"),
-                         limit=alt.ExprRef(f"(width - ({start})) * {width}"))
-            top.append(shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(21 * scale)} : 0"), fontSize=12, color="currentColor", opacity=0.6, **place).encode(text=f"{label}:N"))
-            big = shown.mark_text(y=alt.ExprRef(f"{is_wide} ? {round(56 * scale)} : 17"), fontSize=14 if color else 17, fontWeight=600, color="currentColor", **place).encode(text=f"{value}:N")
-            top.append(big.encode(color=alt.Color(f"{color}:N", scale=None, legend=None)) if color else big)
         with st.container(key="hist_chart"):
-            st.altair_chart(alt.layer(line, rule, *top, dots).properties(height=300), width="stretch")
+            _history_chart(s, scale, beside, rows, wide, places, room)
         st.caption("Cash you add or take out counts as change, so this is your total value, not your investment return." if with_flows else
                    "Deposits, withdrawals and transfers on the [Activity tab](?go=tab-activity) are left out, so this is what your investments did."
                    + (" Most of the money was taken out, so the line starts at the real total instead of ending there." if from_start else ""))
@@ -839,7 +860,7 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
     ) or "Bars"
     with st.container():  # one place for the chart and the pie's caption: one element more or less above it closes the expander
         sector_chart(summ, kind)
-    st.dataframe(summ, hide_index=True, width="stretch", height="content", column_config={"Value": MONEY, "%": PCT})
+    st.dataframe(sector_swatches(summ), hide_index=True, width="stretch", height="content", column_config={"Color": SWATCH, "Value": MONEY, "%": PCT})
     with st.expander("Full breakdown by ticker", key="sector_full_box"):
         total = expo["Value"].sum()
         full = expo.assign(**{"% of holdings": expo["Value"] / total * 100})
@@ -854,8 +875,8 @@ def show_sectors(holdings: pd.DataFrame, accts: pd.DataFrame, scope_label: str) 
                                     f"{{{{{full['% of holdings'].sum():.1f}%}}}} of holdings"), unsafe_allow_html=True)
         else:
             full = full.sort_values(["Sector", "Value"], ascending=[True, False])
-        st.dataframe(full, hide_index=True, width="stretch",
-                     column_config={"Value": MONEY, "% of holdings": PCT})
+        st.dataframe(sector_swatches(full), hide_index=True, width="stretch",
+                     column_config={"Color": SWATCH, "Value": MONEY, "% of holdings": PCT})
 
 
 def autosave_editor(data: pd.DataFrame, key_base: str, save, check=None, confirm_deletes: str | None = None,
@@ -1331,8 +1352,8 @@ def _settings_nav_css() -> None:
 def _settings_accounts() -> None:
     settings_heading(
         "Accounts",
-        "Tax type labels every trade as Taxable, Traditional or Roth. Tick **Not rebalanced** to keep an account out of rebalancing "
-        "(it still shows on Overview and Holdings). Savings goals are set in the table below. Cash is uninvested cash: Overview's "
+        "Tax type labels every trade as Taxable, Traditional or Roth.\n\nTick **Not rebalanced** to keep an account out of rebalancing "
+        "(it still shows on Overview and Holdings). Savings goals are set in the table below.\n\nCash is uninvested cash: Overview's "
         "total includes it, but rebalancing and targets don't; choose how much to put in under Cash to add in the sidebar."
     )
     a_df = db.accounts_df()  # not the page's `accounts`, which can be older: saving deletes accounts that aren't in the table
@@ -1842,10 +1863,10 @@ def _import_gains_report(up) -> None:
 def _settings_import_file() -> None:
     settings_heading(
         "Import a file",
-        "**Holdings:** symbol and shares are required; price, avg_cost, account, last_4 and group are optional. "
+        "**Holdings:** symbol and shares are required; price, avg_cost, account, last_4 and group are optional.\n\n"
         "Broker exports (Robinhood, Fidelity, Schwab, Vanguard, E*TRADE and others) usually import as-is: "
         "title lines, totals and disclaimer rows are skipped, and an account column like 'Roth IRA ••••5678' "
-        "is split into name and last 4. "
+        "is split into name and last 4.\n\n"
         "Use the account column for the account name (e.g. Roth IRA) and last_4 for the last 4 digits "
         "of the account number (e.g. 1234). Either one is enough; last_4 wins if both are given. "
         "Rows with symbol CASH become the account's cash.\n\n"
@@ -1965,7 +1986,7 @@ def _entry_text(r: dict, keys=("day", "amount", "shares", "gain")) -> str:
 def _settings_rebuild() -> None:
     """Make Activity match a file, after showing what would change (see core/rebuild.py)."""
     settings_heading("Rebuild activity from a file", "For when an earlier import had mistakes, such as wrong dates. It compares Activity with the file, shows what would change, and does "
-               "nothing until you confirm. Your data is backed up first. Holdings, targets, settings and the saved days of Value over time stay as they are.")
+               "nothing until you confirm.\n\nYour data is backed up first. Holdings, targets, settings and the saved days of Value over time stay as they are.")
     if "rebuild_msg" in st.session_state and not st.session_state.get("settings_changed"):  # else the page is drawn again first, and would lose it
         st.success(st.session_state.pop("rebuild_msg"))
     cfg, n = autoimport.settings(), st.session_state.get("rebuild_n", 0)
@@ -2693,7 +2714,7 @@ with st.sidebar:
             n_col.markdown(f'<div class="cash-acct">{html.escape(a.name)} ($)</div>', unsafe_allow_html=True)
             links = c_col.container(horizontal=True, horizontal_alignment="right", gap="small", key=f"cashlinks_{a.id}")
             links.button(
-                f"{money(float(a.cash or 0))} available", key=f"usecash_{a.id}", type="tertiary",
+                f"**\\{money(float(a.cash or 0))}** available", key=f"usecash_{a.id}", type="tertiary",
                 on_click=_set_cash_to_add, args=(a.id, float(a.cash or 0)), disabled=not a.cash,
                 help="Uninvested cash in this account. Click to put it in the box below.",
             )
@@ -2976,6 +2997,7 @@ with tab_dash:
     _sg = db.symbol_groups_df().dropna(subset=["group"])
     sym_group = dict(zip(_sg["symbol"], _sg["group"]))
     per_acct = {}
+    _bought = activity.last_year_buys()
     unassigned_parts = []
     for a in active.itertuples():
         ha = holdings[holdings["account_id"] == a.id]
@@ -3015,6 +3037,9 @@ with tab_dash:
             if a.whole_shares and len(trades):
                 trades = whole_share_trades(trades, h, cash_in=float(deposits.get(a.id, 0.0)), min_trade=min_trade, exempt=is_coin)
                 why += " Trades are in whole shares, so some cash can be left over."
+            _gains = trades["Note"] == GAIN_NOTE
+            if _gains.any():  # say what the recorded buys tell about short or long term
+                trades.loc[_gains, "Note"] = [term_note(_bought.get((int(a.id), share_class(s)))) for s in trades.loc[_gains, "Symbol"]]
             changes = changes or planned
         per_acct[a.id] = dict(no_price=no_price, changes=changes, why=why, trades=trades,
                               a=a, h=h, cur=cur, tg=tg, pref=pref, ignored=ignored,
@@ -3215,7 +3240,7 @@ with tab_over:
                     with st.container(key="total_change"):
                         st.caption(f"{colored_change(_last['prev'])} {_last['label'].replace('From', 'from')}", unsafe_allow_html=True)
                 with st.container(key="total_split"):
-                    st.caption(f"Invested {money(_sum['invested'])} · Cash {money(_sum['cash'])}")
+                    st.caption(amount_note(f"Invested {{{{{money(_sum['invested'])}}}}} · Cash {{{{{money(_sum['cash'])}}}}}"), unsafe_allow_html=True)
             with right:
                 lines = []
                 for r in _sum["rows"]:
@@ -3485,10 +3510,12 @@ def _ask_repeats(names: dict[int, str]) -> None:
         trade, coins = r["type"] in activity.TRADES, bool(r["symbol"] and r["shares"]) and r["type"] in activity.FLOWS
         if trade or coins:
             what += f" of {r['shares']:.12g} {md_text(r['symbol'])}" if r["shares"] else f" of {md_text(r['symbol'])}"
-        text = f"The file has a {what} {'for' if trade else 'worth' if coins else 'of'} **{md_text(money(r['amount']))}** in {md_text(names[int(r['account_id'])])} on {d:%b} {d.day}, {d.year}."
+        elif r["symbol"]:
+            what += f" from {md_text(r['symbol'])}"
+        text = f"The file has {'' if r['type'] == 'interest' else 'a '}{what} {'for' if trade else 'worth' if coins else 'of'} **{md_text(money(r['amount']))}** in {md_text(names[int(r['account_id'])])} on {d:%b} {d.day}, {d.year}."
         if r["like"]:
             e = pd.Timestamp(r["like"]["day"])
-            text += f" You already have one on {e:%b} {e.day}, {e.year}. Is it the same {'trade' if trade else 'money'}?"
+            text += f" You already have one on {e:%b} {e.day}, {e.year}. Is it the same {'trade' if trade else 'money' if r['type'] in activity.FLOWS else 'one'}?"
         else:
             text += " It looked like one you had, which isn't here any more. Should it be added?"
         with st.container(border=True, key=f"act_repeat_{r['id']}"):
@@ -3553,7 +3580,7 @@ def _activity_tab() -> None:
     acts = all_activity if acct_id is None else all_activity[all_activity["account_id"] == acct_id]
     acts = acts[acts["account_id"].isin(names)].reset_index(drop=True)  # a deleted account's entries only count in the graph
     help_note("Money you add, take out or earn, and trades and fees. Import it with an activity CSV in [⚙️ Settings > Import](?go=settings-import), or add it "
-               "here. Deposits, withdrawals and transfers let the Value over time graph show what your investments did without them. "
+               "here.\n\nDeposits, withdrawals and transfers let the Value over time graph show what your investments did without them. "
               "Buys and sells are only a record: your shares come from Holdings.", "About Activity")
 
     _ask_repeats(names)
